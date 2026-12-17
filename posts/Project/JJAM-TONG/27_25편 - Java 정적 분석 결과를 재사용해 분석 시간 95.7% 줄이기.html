@@ -1,0 +1,85 @@
+<!-- tags: Java 정적 분석, 캐시 무효화, 호출 그래프, JavaParser, WALA -->
+<!-- lead: 같은 Java 10만 줄을 다시 분석하는 데 0.229초가 걸렸어요. 그런데 메서드 이름 하나를 바꾸자 5.642초가 걸렸어요. 이전 결과를 언제까지 써도 되는지 실험했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 25편</div>
+  <b>25편. Java 정적 분석 결과를 재사용해 분석 시간 95.7% 줄이기</b> &larr; 지금 이 글<br>
+  26편. Java 40만 줄 분석 결과를 10MiB 안에 저장하기<br>
+  27편. 분석 도중 프로세스가 멈춰도 결과를 안전하게 저장하기<br>
+  28편. 호출 그래프에서 불가능한 호출 관계 줄이기<br>
+  29편. 동시 요청을 8배로 늘려도 처리량이 늘지 않은 이유 찾기<br>
+  30편. 파일 기반 조회에 SQLite 인덱스 도입 검토하기<br>
+  31편. 분산 추적 데이터의 무결성 검증하기<br>
+  32편. 손상된 백업 데이터만 선택적으로 복구하기
+</div>
+<p>Java 소스 110개에서 메서드 이름 하나를 바꿨어요. 바꾸기 직전에 0.229초 만에 끝났던 분석이 이번에는 5.642초 걸렸어요. 파일 한 개를 고쳤는데 왜 110개를 다시 읽었을까요?</p>
+<p>JJAM-TONG은 요청을 조사할 때 특정 빌드에서 어떤 메서드가 어떤 메서드를 부를 수 있었는지 보여 줘요. 빌드가 바뀔 때마다 이 관계를 전부 다시 계산하면 같은 작업을 반복하게 돼요. 반대로 예전 결과를 너무 넓게 쓰면 이미 없어진 메서드가 새 빌드에 나타날 수 있어요.</p>
+<h2>1. 95.7%는 어느 두 실행을 비교한 값일까요?</h2>
+<p>로컬 실험에 쓴 Java 코드는 100,723줄이에요. 메서드 20개가 서로 호출하는 클래스들을 생성하고 각 메서드에 산술문 42개를 넣었어요. 소스 파일과 컴파일된 클래스 묶음인 JAR 파일을 각각 준비한 뒤, 분석기 0.2.0으로 처음부터 실행했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 정적 분석</div>여기서는 소스와 컴파일된 코드를 읽어 호출할 수 있는 메서드를 찾는 작업이에요. 실제 요청에서 어느 메서드가 실행됐는지는 별도로 확인해야 해요.</div>
+<p>두 번째에는 소스와 JAR을 그대로 두고 새 빌드 명세를 건넸어요. 세 번째에는 메서드 이름을 바꾸고 다시 컴파일했어요. 아래 시간은 컴파일이 끝난 뒤 분석 명령을 시작해서 종료할 때까지 잰 값이에요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 246" role="img" aria-label="그림 1. 소스와 JAR이 같을 때만 두 번째 실행에서 전체 분석을 건너뛰었어요." style="width:100%;max-width:620px;height:auto;"><g font-family="Gowun Dodum, sans-serif" font-size="21" fill="#3d3a34" text-anchor="middle" stroke-linecap="round" stroke-linejoin="round"><text x="280" y="29" font-weight="bold">Java 100,723줄 · 명령 한 번의 경과 시간</text>
+<path d="M143 53 Q145 147 143 221" stroke="#8a8272" fill="none" stroke-width="2"/>
+<path d="M146 64 Q291 62 415 65 L414 94 Q281 92 146 95Z" fill="#4a7fb5"/>
+<path d="M146 121 Q151 120 157.5 122 L157.5 152 Q152 154 146 152Z" fill="#5a9e6f"/>
+<path d="M146 181 Q284 183 428 180 L429 210 Q284 212 146 209Z" fill="#4a7fb5"/>
+<text x="73" y="86">최초 분석</text><text x="487" y="86">5.361초</text>
+<text x="73" y="144">같은 입력</text><text x="487" y="144" fill="#2e6b41">0.229초</text>
+<text x="73" y="202">이름 변경</text><text x="487" y="202">5.642초</text></g></svg></div>
+<div class="obsv-figcap">그림 1. 소스와 JAR이 같을 때만 두 번째 실행에서 전체 분석을 건너뛰었어요.</div>
+<div class="obsv-code">(5.361초 - 0.229초) ÷ 5.361초 × 100<br>약 95.7% 단축</div>
+<p>첫 실행과 두 번째 실행의 차이예요. 각 단계는 한 번씩만 쟀고 운영체제의 파일 캐시 상태도 통제하지 않았어요. <span class="obsv-mark">전체 빌드 시간이 얼마나 줄어드는지는 같은 입력이 실제로 얼마나 자주 돌아오는지에 달려 있어요.</span></p>
+<h2>2. 고치지 않은 파일의 답도 바뀌어요</h2>
+<p>예를 들어 주문 코드에서 <code>payment.pay()</code>를 호출한다고 해 볼게요. 처음에는 카드 결제 클래스 하나만 이 메서드를 구현해요. 다음 빌드에서 계좌 이체 클래스가 같은 인터페이스를 구현하면 어떻게 될까요?</p>
+<p>주문 파일에는 한 글자도 바뀌지 않았어요. 그래도 가능한 구현체를 전부 찾는 분석이라면 이제 계좌 이체도 후보에 들어가요. 주문 파일의 이전 결과를 그대로 붙이면 이 관계를 놓쳐요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 호출 그래프</div>메서드들을 호출 관계로 연결한 자료예요. 한 메서드에서 다른 메서드로 갈 수 있는 경로를 따라가거나, 거꾸로 어떤 코드가 영향을 받는지 확인할 때 써요.</div>
+<p>그래서 이번에는 분석기에 넘긴 전체 소스와 원본 JAR을 한 단위로 잡았어요. 그 안에서 이름이 하나만 달라져도 이 단위 전체를 다시 분석해요. 메서드 하나를 바꾸고도 5초 넘게 걸린 이유예요.</p>
+<h2>3. 새 빌드에 이전 빌드의 이름이 남지 않게 했어요</h2>
+<p>같은 코드라도 어디서부터 호출을 따라갈지 바꾸면 결과가 달라져요. 어떤 조건에서 예전 결과를 찾을지 정하려면 소스 외에 더 확인할 게 있어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 캐시 키</div>이전에 계산해 보관한 결과를 찾을 때 쓰는 값이에요. 이 도구는 파일 내용에서 계산한 해시와 분석 조건을 키에 포함해요.</div>
+<p>조직과 저장소, 모듈을 구분하고 소스 전체와 JAR의 해시를 확인해요. 포함하거나 제외할 패키지, 분석 시작점, 입력 형식도 비교해요. 분석기와 의존 라이브러리, 자바 개발 도구인 JDK가 달라져도 예전 결과를 그대로 쓰지 않아요.</p>
+<p>그런데 커밋과 빌드 번호는 키에서 뺐어요. 현재 분석기가 이 두 값으로 호출 관계를 계산하지 않기 때문이에요. 대신 파일이 이번 빌드 명세와 맞는지 작업 전후에 확인하고, <b>결과에는 지금 요청한 커밋과 빌드 정보</b>를 붙였어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이름이 같아도 확인할 게 있어요</div>같은 키를 찾아도 저장해 둔 본문이 손상됐거나 분석 결과 일부가 빠졌으면 요청을 실패로 처리해요. 재사용에도 파일을 읽고 검증하는 시간이 들어요.</div>
+<h2>4. 시간이 줄어든 만큼 무엇이 빠졌는지 확인했어요</h2>
+<p>캐시를 써서 얻은 결과와 별도로 처음부터 계산한 결과를 나란히 놓았어요. 빌드 정보와 그 입력 해시만 빼고 나머지 본문을 전부 비교했어요. 이름을 바꾼 입력도 따로 전체 분석을 실행했어요. 이때는 5.084초가 걸렸고, 앞서 5.642초 걸린 재분석과 내용이 일치했어요.</p>
+<p>삭제된 메서드가 남는지도 보고 싶었어요. 소스 12개, 43줄짜리 작은 예제를 따로 만들어 메서드를 지웠어요. 소스를 읽는 JavaParser와 컴파일된 코드를 읽는 WALA 양쪽 목록에서 삭제한 메서드가 사라졌어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 파일 잠금</div>같은 입력을 여러 요청이 동시에 분석하려 할 때 한 요청만 먼저 진행하도록 해요. 기다린 요청은 잠금을 얻은 뒤 저장된 결과를 다시 확인해요.</div>
+<p>실제로 같은 키로 명령 두 개를 동시에 실행하자 하나가 분석을 맡았고 다른 하나는 그 결과를 재사용했어요. 두 결과의 본문도 일치했어요.</p>
+<h2>5. 10만 줄 세 묶음과 30만 줄 한 묶음은 달랐어요</h2>
+<p>각각 100,723줄인 독립 입력 세 개를 순서대로 실행했어요. 다음 빌드에서 첫 번째 입력만 바꾸자 나머지 두 개는 다시 계산할 필요가 없었어요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 270" role="img" aria-label="그림 2. 독립된 입력 세 개 중 하나만 바꿔서 다음 빌드를 순서대로 분석했어요." style="width:100%;max-width:620px;height:auto;"><g font-family="Gowun Dodum, sans-serif" font-size="21" fill="#3d3a34" text-anchor="middle" stroke-linecap="round" stroke-linejoin="round"><path d="M18 53 Q262 50 541 53 M21 115 Q270 118 540 115 M20 174 Q272 173 539 175 M18 237 Q264 235 543 237" fill="none" stroke="#8a8272" stroke-width="1.5"/>
+<g font-weight="bold"><text x="80" y="34">입력</text><text x="248" y="34">최초 분석</text><text x="435" y="34">다음 빌드</text></g>
+<path d="M342 69 Q439 67 529 71 L529 105 Q432 107 343 104Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2"/>
+<path d="M343 129 Q446 127 530 129 L530 222 Q418 226 342 224Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2"/>
+<text x="80" y="94">0 · 변경</text><text x="248" y="94">5.312초</text><text x="436" y="94">재분석 5.560초</text>
+<text x="80" y="154">1 · 유지</text><text x="248" y="154">5.303초</text><text x="436" y="154" fill="#2e6b41">재사용 0.229초</text>
+<text x="80" y="209">2 · 유지</text><text x="248" y="209">5.522초</text><text x="436" y="209" fill="#2e6b41">재사용 0.235초</text></g></svg></div>
+<div class="obsv-figcap">그림 2. 독립된 입력 세 개 중 하나만 바꿔서 다음 빌드를 순서대로 분석했어요.</div>
+<p>같은 버전에서 301,231줄을 한 번에 넣었을 때는 첫 분석부터 힙이 부족했어요. 성공한 결과가 없으니 재사용할 것도 없었어요. 24편에서 다룬 파서 설정 변경은 이 문제를 해결한 후속 작업이에요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 모듈을 나누기 전에</div>위 세 입력은 서로의 클래스를 참조하지 않아요. 실제 프로젝트라면 공통 모듈에 구현체를 추가한 뒤, 그 모듈을 쓰는 쪽의 호출 후보가 전체 분석과 일치하는지부터 확인해야 해요.</div>
+<p>이번 실험은 일반 JAR과 로컬 파일을 사용했어요. 재현 절차는 JJAM-TONG의 <code>tools/analysis_reuse</code>에, 입력 조건을 고른 이유는 설계 결정 0008에 남겼어요.</p>
+<div class="obsv-summary">
+<div class="obsv-st2">✍️ 오늘의 요약</div>
+<b>같은 입력을 다시 처리한 시간은 5.361초에서 0.229초로 줄었어요.</b><br><br>
+바뀐 파일이 하나여도 다른 파일의 호출 후보가 달라질 수 있어요. 그래서 이번에는 독립된 분석 단위 전체의 입력과 도구가 일치하는 경우에만 이전 결과를 썼어요.
+</div>
+</div>

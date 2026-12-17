@@ -1,0 +1,83 @@
+<!-- tags: 분산 추적, OpenTelemetry, Trace ID, 데이터 무결성, 부분 수집 -->
+<!-- lead: 저장한 실행 구간 26개를 다시 대조했더니 개수는 같아도 한 구간의 내용이 달랐어요. 요청을 바꿀 때마다 그 요청에 해당하는 무결성 보고서만 보여 주려면 무엇을 검사해야 할까요? -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 31편</div>
+  25편. Java 정적 분석 결과를 재사용해 분석 시간 95.7% 줄이기<br>
+  26편. Java 40만 줄 분석 결과를 10MiB 안에 저장하기<br>
+  27편. 분석 도중 프로세스가 멈춰도 결과를 안전하게 저장하기<br>
+  28편. 호출 그래프에서 불가능한 호출 관계 줄이기<br>
+  29편. 동시 요청을 8배로 늘려도 처리량이 늘지 않은 이유 찾기<br>
+  30편. 파일 기반 조회에 SQLite 인덱스 도입 검토하기<br>
+  <b>31편. 분산 추적 데이터의 무결성 검증하기</b> &larr; 지금 이 글<br>
+  32편. 손상된 백업 데이터만 선택적으로 복구하기
+</div>
+<p>게시글을 쓴 요청 하나를 골랐어요. 이 요청의 기록을 다시 대조해 보니, 예전에 저장한 데이터에 없던 실행 구간이 25개나 나왔어요. 그런데 게시글 작성 API에서 같은 요청을 찾아보면 대조 보고서를 열 수 없었어요. 메서드에서 들어가면 볼 수 있었고요.</p>
+<p>왜 같은 요청인데 들어가는 곳에 따라 결과가 달라질까요? 18편에서 Docker 로그를 읽을 때 긴 JSON 안에 표시용 시각이 끼어든 문제를 다뤘어요. 이번에는 그때 남은 기록으로 <b>어느 요청에서 어떤 차이를 확인했다고 말할 수 있는지</b> 살펴볼게요.</p>
+<h2>1. 보고서에 요청이 안 보이면 일치한 걸까요?</h2>
+<p>30편에서는 대조 보고서가 수백 개로 늘었을 때 과거 보고서를 다시 찾는 비용을 살펴봤어요. 여기서는 하나를 열었을 때 그 내용이 지금 고른 요청에 관한 것인지부터 확인해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 트레이스와 스팬</div>요청 하나를 처리하면서 여러 서비스에서 일어난 일을 묶은 기록을 트레이스(Trace)라고 해요. 그 안에서 메서드 호출 등 개별 실행 구간을 기록한 단위가 스팬(span)이에요.</div>
+<p>처음 만든 보고서는 파일 전체의 차이를 세고 그중 몇 가지 예를 보여 줬어요. 파일에 여러 요청이 섞인 경우를 생각해 볼게요. 요청 A와 B에서 모두 차이가 났는데 예시 목록을 A의 기록이 다 채웠다면, 목록에서 B를 아무리 찾아도 안 나와요. 이때 B의 차이를 0건이라고 표시하면 틀린 답이 돼요.</p>
+<p>그래서 대조 도구에 <code>--trace-id</code> 옵션을 추가했어요. 요청을 식별하는 값을 지정하면 해당 요청 전용 보고서를 만들어요. 값을 생략하면 기존 파일 단위 보고서를 그대로 만들고요.</p>
+<h2>2. 파일 전체를 읽고 한 요청만 비교해요</h2>
+<p>원래 수집기가 남긴 파일과, 같은 시간대의 Docker 로그를 표시용 시각 없이 다시 읽은 파일을 준비했어요. 다시 읽은 쪽을 여기서는 ‘후보’라고 부를게요. 로컬 실험용 앱에서 보낸 두 요청을 골랐고, 두 파일에서 해당 요청의 기록만 추출해 출처와 함께 보관했어요. 이번 대조의 범위는 이 추출본까지예요.</p>
+<p>먼저 두 입력을 끝까지 읽을 수 있는지 검사해요. 다른 요청의 줄이 깨져서 어느 요청에 속하는지 알 수 없는데 그 줄을 그냥 건너뛰면, 지금 고른 요청에 빠진 구간이 있는지 확인하기 어려워요. 읽기 한도를 넘거나 형식을 해석할 수 없을 땐 일치 판정을 보류해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 내용 해시</div>데이터로부터 계산한 고정 길이의 값이에요. 같은 스팬 ID에 대응하는 기록을 비교할 때 속성과 실행 문맥이 달라졌는지 확인하는 데 썼어요.</div>
+<p>그다음에는 선택한 트레이스 안에서만 양쪽의 스팬 ID를 맞춰 봐요. 한쪽에만 있는 ID를 세고, 양쪽에 있는 ID는 내용을 대조해요. 같은 기록을 다른 묶음으로 나눠서 보냈더라도 그 이유만으로 변경 건수를 올리지는 않아요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 266" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="그림 1. 요청 A에서는 내용이 달랐고, 요청 B에서는 구간 수가 달랐어요.">
+<g fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="27" text-anchor="middle" stroke-linejoin="round" stroke-linecap="round">
+<text x="89" y="35">선택</text><text x="227" y="35">기존 입력</text><text x="389" y="35">비교 입력</text><text x="574" y="35">비교 결과</text>
+<path d="M30 50 Q351 46 670 51" fill="none" stroke="#8a8272" stroke-width="2.5"/>
+<text x="89" y="101">요청 A</text><text x="227" y="101">26개</text><text x="389" y="101">26개</text><g transform="translate(469,64)"><path d="M2 2 Q102.5 -2 205 1 Q208 28.5 204 57 Q102.5 54 2 57 Q-1 28.5 2 2Z" stroke="#e5a33c" stroke-width="2.6" fill="#fdf3dd"/><text x="102.5" y="37.5">내용 변경 1개</text></g>
+<text x="89" y="172">요청 B</text><text x="227" y="172">2개</text><text x="389" y="172">27개</text><g transform="translate(469,135)"><path d="M2 2 Q102.5 -2 205 1 Q208 28.5 204 57 Q102.5 54 2 57 Q-1 28.5 2 2Z" stroke="#e5533c" stroke-width="2.6" fill="#fbeee7"/><text x="102.5" y="37.5">후보에만 25개</text></g>
+<text x="350" y="237" fill="#b3502f">두 요청 모두 기존 DB의 부분 수집 상태를 유지했어요.</text>
+</g></svg></div>
+<div class="obsv-figcap">그림 1. 요청 A에서는 내용이 달랐고, 요청 B에서는 구간 수가 달랐어요.</div>
+<p>A에서는 26개라는 숫자가 같았어요. 그런데 데이터베이스(DB)에 저장한 속성까지 대조하자 한 구간에서 차이가 드러났어요. B에서는 후보에만 25개가 있었어요. 두 요청 모두 기존 수집 파일의 ID와 DB에 남은 ID는 서로 일치했어요. <span class="obsv-mark">저장 과정만 검사했다면 두 차이를 모두 놓쳤을 거예요.</span></p>
+<h2>3. 요청 B를 메서드에서만 찾은 이유</h2>
+<p>B의 기존 기록 두 개를 펼쳐 봤어요. 하나는 <code>OutboxPublisher.dispatch</code> 메서드의 실행이었고, 나머지 하나에는 이름이 없었어요. 게시글 작성 요청을 받은 서버의 처리 기록도, 그 요청을 맡은 메서드의 실행 기록도 남아 있지 않았어요.</p>
+<p>조회 서버는 먼저 사용자가 고른 API나 메서드를 해당 트레이스에 연결할 수 있는지 살펴봐요. 이 단계에서 후보의 25개를 끌어다 쓰면, 기존 기록에 실제로 남아 있던 범위를 알 수 없게 돼요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 286" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="그림 2. 요청 B의 보고서는 실행을 확인할 수 있었던 메서드에서 열었어요.">
+<g fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="27" text-anchor="middle" stroke-linejoin="round" stroke-linecap="round">
+<g transform="translate(22,25)"><path d="M2 2 Q107 -2 214 1 Q217 32 213 64 Q107 61 2 64 Q-1 32 2 2Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="107" y="41">게시글 작성 API</text></g><g transform="translate(22,137)"><path d="M2 2 Q107 -2 214 1 Q217 32 213 64 Q107 61 2 64 Q-1 32 2 2Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="107" y="41">관측된 메서드</text></g>
+<path d="M245 56 Q283 58 329 56 M317 45 Q323 50 329 56 L318 66 M246 170 Q291 166 329 169 M319 159 L329 169 L318 180" stroke-width="3" stroke="#3d3a34" fill="none"/>
+<g transform="translate(345,25)"><path d="M2 2 Q164 -2 328 1 Q331 32 327 64 Q164 61 2 64 Q-1 32 2 2Z" stroke="#e5533c" stroke-width="2.6" fill="#fbeee7"/><text x="164" y="41">요청과의 연결 미확인</text></g><g transform="translate(345,137)"><path d="M2 2 Q164 -2 328 1 Q331 32 327 64 Q164 61 2 64 Q-1 32 2 2Z" stroke="#5a9e6f" stroke-width="2.6" fill="#fffdf7"/><text x="164" y="41">연결 확인 후 보고서 조회</text></g>
+<text x="350" y="249" fill="#b3502f">비교 입력으로 사라진 연결을 대신 채우지 않았어요.</text>
+</g></svg></div>
+<div class="obsv-figcap">그림 2. 요청 B의 보고서는 실행을 확인할 수 있었던 메서드에서 열었어요.</div>
+<p>실행 연결을 확인한 뒤에도 조직, 수집원, 분석을 실행한 회차, 코드 색인의 해시와 트레이스 ID를 대조했어요. 보고서 양쪽에 적힌 출처가 모두 현재 조회 범위에 들어와야 했어요.</p>
+<div class="obsv-code">UNRESOLVED   실행 연결을 확인하지 못함
+NOT_FOUND    연결은 확인했지만 등록된 보고서가 없음
+AVAILABLE    보고서를 읽을 수 있음</div>
+<p>첫 번째라면 어디에서 출발해 요청을 찾았는지, 두 번째라면 보고서를 등록했는지 살펴봐야 해요. 세 번째도 보고서를 열 수 있다는 뜻까지만 담고 있어요. 두 입력이 일치하는지는 보고서 안에서 따로 읽어요.</p>
+<h2>4. 5초마다 보고서가 닫혔어요</h2>
+<p>보고서에서 양쪽 입력의 수집 시각을 읽으려면 상세 영역을 펼쳐야 해요. 그런데 자동 조회가 5초마다 상세 영역을 다시 그리면서 펼친 내용이 닫혔어요. 같은 요청을 보고 있는데도 매번 다시 열어야 했어요.</p>
+<p>선택한 요청과 유효한 보고서가 그대로라면 화면에 이미 그린 상세 영역을 유지하도록 바꿨어요. 반대로 다른 요청을 골랐거나 조회가 실패했을 때는 직전 보고서를 치웠어요. 이전 요청에서 발견한 25개를 다음 요청의 차이로 오해할 수 있으니까요.</p>
+<p>가로 390픽셀과 1,369픽셀에서 두 요청의 결과를 확인했어요. 보고서가 없는 요청으로 옮기면 이전 결과가 사라졌고, 모바일에서 같은 보고서를 계속 조회하는 동안에는 펼쳐 둔 상세가 유지됐어요.</p>
+<h2>5. 차이를 찾고도 기존 기록을 남겼어요</h2>
+<p>마지막으로 고정해 둔 입력과 출처 설명, 기존 보고서 등 파일 10개의 크기와 해시를 다시 확인했어요. 바뀐 파일은 없었어요. DB에 저장된 두 요청의 스팬 수도 각각 26개와 2개였고, 저장된 속성을 같은 형식으로 정리해 계산한 해시도 그대로였어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 다시 읽은 로그에도 한계가 있어요</div>두 입력의 출처는 작업자가 기록했어요. 출처를 독립적으로 인증한 적은 없고, 과거에 출력된 로그를 전부 확보했는지도 알 수 없어요. 더 많은 구간이 보였다는 사실만으로 후보 전체를 채택하지 않았어요.</div>
+<p>두 요청 모두 DB에는 부분 수집 상태로 남겼어요. 수집기가 다시 정상적으로 응답해도 과거 어느 시점부터 얼마나 영향을 받았는지는 여전히 확인할 수 없었어요.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>
+<b>보고서를 읽을 수 있는지와 두 입력이 일치하는지는 따로 확인했어요.</b><br><br>
+요청 B는 실행 기록이 남은 메서드에서 대조 결과를 열 수 있었어요. 그곳에서 발견한 25개는 후보에만 있던 구간으로 표시하고, 기존 DB에는 추가하지 않았어요.</div>
+</div>

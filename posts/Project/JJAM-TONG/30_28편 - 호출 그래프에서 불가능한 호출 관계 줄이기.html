@@ -1,0 +1,81 @@
+<!-- tags: Java 정적 분석, 호출 그래프, WALA, 포인터 분석, 호출 문맥 -->
+<!-- lead: 왼쪽 객체에는 덧셈만 넣었는데 호출 그래프에는 곱셈도 있었어요. 두 객체를 따로 만드는 것과 생성자를 어디서 불렀는지 구분하는 것이 왜 다른 결과를 내는지 확인했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 28편</div>
+  25편. Java 정적 분석 결과를 재사용해 분석 시간 95.7% 줄이기<br>
+  26편. Java 40만 줄 분석 결과를 10MiB 안에 저장하기<br>
+  27편. 분석 도중 프로세스가 멈춰도 결과를 안전하게 저장하기<br>
+  <b>28편. 호출 그래프에서 불가능한 호출 관계 줄이기</b> &larr; 지금 이 글<br>
+  29편. 동시 요청을 8배로 늘려도 처리량이 늘지 않은 이유 찾기<br>
+  30편. 파일 기반 조회에 SQLite 인덱스 도입 검토하기<br>
+  31편. 분산 추적 데이터의 무결성 검증하기<br>
+  32편. 손상된 백업 데이터만 선택적으로 복구하기
+</div>
+<p>덧셈 코드를 고치면 어떤 메서드까지 다시 테스트해야 할까요? 호출 그래프를 거꾸로 따라가 봤더니 곱셈만 하는 메서드까지 나왔어요. 어디서 두 계산이 연결됐을까요?</p>
+<p>직접 만든 작은 Java 예제에서 나온 결과예요. 프레임워크가 실행 중에 객체를 만들어 주지도 않고, 어떤 객체를 쓸지 설정 파일에서 고르지도 않아요. 그래도 첫 실험에서는 분석기가 구분하지 못한 호출 두 개가 남았어요.</p>
+<h2>1. 왼쪽 객체에 곱셈이 들어갈 수 있을까요?</h2>
+<p>두 계산 모두 <code>apply</code>라는 메서드를 제공해요. 덧셈은 <code>AddPort</code>, 곱셈은 <code>MultiplyPort</code>가 맡아요. 예제에서 두 객체를 어떻게 넘기는지 필요한 줄만 가져왔어요.</p>
+<div class="obsv-code">Holder left = new Holder(new AddPort());
+Holder right = new Holder(new MultiplyPort());
+return assignedFields() + choose(flag, leftPath(left), rightPath(right));</div>
+<p><code>Holder</code>는 생성자로 받은 객체를 <code>port</code> 필드에 보관해요. 왼쪽 객체를 받은 <code>leftPath</code>는 <code>holder.port.apply(3)</code>을 호출해요. 오른쪽을 받은 <code>rightPath</code>도 인수만 4로 바꿔 같은 이름의 메서드를 불러요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 호출 그래프</div>메서드가 어떤 다른 메서드를 부를 수 있는지 연결해 놓은 자료예요. 여기서는 프로그램을 실행하기 전에 컴파일된 코드를 읽어 호출 후보를 찾았어요.</div>
+<p>이 코드에서 왼쪽의 <code>port</code>를 곱셈으로 바꾸는 경로는 없어요. 그래프가 왼쪽 호출의 후보로 곱셈까지 보여 주면, 곱셈 코드를 바꿀 때 왼쪽도 확인해야 하는 것처럼 보여요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 296" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="그림 1. 점선 두 개는 이 예제에서 생길 수 없는 호출이에요."><g font-family="'Nanum Pen Script', cursive" font-size="27" fill="#3d3a34" stroke-linecap="round" stroke-linejoin="round" text-anchor="middle"><text x="130" y="43">호출한 쪽</text><text x="558" y="43">호출 후보</text>
+<path d="M245 97 Q361 94 437 97 M245 247 Q352 250 437 247 M420 89 L437 97 L420 105 M420 239 L437 247 L420 255" stroke="#5a9e6f" fill="none" stroke-width="4"/>
+<path d="M245 105 Q341 158 436 239 M245 239 Q326 161 436 105" stroke="#e5533c" stroke-dasharray="8 8" stroke-width="3" fill="none"/>
+<g transform="translate(24 64)"><path d="M0 0 Q108 -4 216 0 Q219 33 216 66 Q108 69 0 66 Q-3 33 0 0 Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="108" y="41">leftPath</text></g><g transform="translate(24 214)"><path d="M0 0 Q108 -4 216 0 Q219 33 216 66 Q108 69 0 66 Q-3 33 0 0 Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="108" y="41">rightPath</text></g><g transform="translate(445 64)"><path d="M0 0 Q115 -4 230 0 Q233 33 230 66 Q115 69 0 66 Q-3 33 0 0 Z" stroke="#5a9e6f" stroke-width="2.6" fill="#fffdf7"/><text x="115" y="41">AddPort.apply</text></g><g transform="translate(445 214)"><path d="M0 0 Q115 -4 230 0 Q233 33 230 66 Q115 69 0 66 Q-3 33 0 0 Z" stroke="#5a9e6f" stroke-width="2.6" fill="#fffdf7"/><text x="115" y="41">MultiplyPort.apply</text></g></g></svg></div>
+<div class="obsv-figcap">그림 1. 점선 두 개는 이 예제에서 생길 수 없는 호출이에요.</div>
+<h2>2. 후보를 전부 지우면 어떻게 될까요?</h2>
+<p>모든 연결을 지워 버리면 불가능한 후보도 사라져요. 그러면 변경 영향을 조사할 수 없겠죠. 그래서 분석을 실행하기 전에 호출자 8개를 고르고 반드시 찾아야 하는 관계 13개와 나올 수 없는 관계 9개를 따로 적었어요. 예제를 만드는 쪽에서 정답을 정하고, 분석기를 실행하는 쪽에서는 결과를 그 답과 대조했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 관계 한 개를 세는 기준</div>호출하는 메서드와 호출받는 메서드를 한 쌍으로 세요. 같은 메서드를 두 곳에서 불러도 한 쌍이에요. 생성자 호출은 원본에 남기고 점수 계산에서만 뺐어요.</div>
+<p>정답표와 예제 코드도 서로 맞는지 확인했어요. 예비 실행을 검토하다 보니 분기 조건이 <code>true</code>로 고정돼 있었어요. 조건에 따라 인수가 하나인 메서드와 둘인 메서드에 모두 갈 수 있다는 전제가 깨진 거예요. 프로그램을 시작할 때 인수를 넘겼는지에 따라 조건이 달라지도록 바꿨어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 한 번 실행해 보지 못했다고 지울 수는 없어요</div>인수 없이 실행할 때와 인수를 넣고 실행할 때 선택하는 메서드가 달라요. 한 번에 한쪽만 실행돼도 두 호출 모두 가능한 관계로 남겨야 해요.</div>
+<h2>3. 객체를 만든 곳을 구분했는데도 두 개가 남았어요</h2>
+<p>Java 바이트코드 분석 도구인 WALA 1.9.0에서 세 가지 방식을 비교했어요. 한 파일 안에 타입을 모은 예제와 아홉 파일로 나눠 여러 패키지에 배치한 예제를 준비했어요. 방식별로 각 입력을 세 번씩 분석했으니 첫 비교는 총 18회예요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 CHA와 CFA</div>CHA는 클래스의 상속·구현 관계에서 후보를 찾아요. 여기서 비교한 CFA 방식들은 코드에서 변수나 필드가 가리킬 수 있는 객체까지 따져요.</div>
+<p><b>CHA에서는 불가능한 후보가 8개였어요.</b> 인터페이스를 구현했지만 예제에서 한 번도 생성하지 않는 <code>GhostPort</code>도 후보에 들어갔어요. 객체 참조를 추적하는 0-CFA에서는 이 구현체가 빠져서 4개가 남았어요.</p>
+<p>나머지 네 개를 이해하려면 예제의 다른 메서드인 <code>assignedFields</code>를 봐야 해요. 여기서도 덧셈과 곱셈을 나누되 빈 객체부터 만든 다음 필드에 직접 대입해요.</p>
+<div class="obsv-code">AssignedHolder left = new AssignedHolder();
+left.port = new AddPort();
+AssignedHolder right = new AssignedHolder();
+right.port = new MultiplyPort();</div>
+<p>0-CFA는 같은 타입의 두 객체에 넣은 값을 합쳐서 다뤘어요. WALA의 0-1-CFA로 바꾸자 객체를 만든 위치를 구분해 직접 대입한 사례에서 엇갈린 후보 두 개가 사라졌어요. <span class="obsv-mark">생성자를 통해 넘긴 첫 번째 예제에서만 두 개가 남았어요.</span> 세 방식 모두 필수 관계 13개를 찾았고요.</p>
+<h2>4. 같은 생성자를 어디서 불렀는지 확인했어요</h2>
+<p>두 객체를 만든 곳은 다른데 둘 다 같은 생성자를 호출해요. 분석기가 그 생성자 안에서 왼쪽과 오른쪽의 인수를 한꺼번에 다뤘을까요? 확인하려고 두 번째 실험에서는 같은 소스와 정답표를 두고 호출 문맥의 깊이를 바꿨어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 호출 문맥</div>여러 곳에서 같은 메서드를 부를 때 어느 위치에서 불렀는지에 따라 그 메서드를 나눠 분석하는 기준이에요. 여기서는 가장 최근 호출 위치 한 곳을 기억할 때의 변화를 봤어요.</div>
+<p>기존 0-1-CFA를 다시 실행하고 같은 계열의 설정 두 개를 추가했어요. NCFA-0은 기본 문맥을 그대로 쓰고 NCFA-1은 최근 호출 위치 한 곳을 구분해요. 앞과 같은 방식으로 총 18회 실행했어요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 332" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="그림 2. 생성자를 부른 위치를 한 곳씩 기억하자 두 문맥이 구분됐어요."><g font-family="'Nanum Pen Script', cursive" font-size="27" fill="#3d3a34" stroke-linecap="round" stroke-linejoin="round" text-anchor="middle"><text x="350" y="35">Scenario.run에서 같은 생성자를 두 번 호출</text>
+<g transform="translate(36 55)"><path d="M0 0 Q143 -4 286 0 Q289 27 286 54 Q143 57 0 54 Q-3 27 0 0 Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="143" y="35">호출 위치 11</text></g><g transform="translate(376 55)"><path d="M0 0 Q143 -4 286 0 Q289 27 286 54 Q143 57 0 54 Q-3 27 0 0 Z" stroke="#4a7fb5" stroke-width="2.6" fill="#fffdf7"/><text x="143" y="35">호출 위치 26</text></g>
+<path d="M180 116 Q176 126 180 139 M519 116 Q521 126 519 139 M170 130 L180 139 L190 130 M509 130 L519 139 L529 130" fill="none" stroke="#3d3a34" stroke-width="3"/>
+<g transform="translate(36 147)"><path d="M0 0 Q313 -4 626 0 Q629 31 626 62 Q313 65 0 62 Q-3 31 0 0 Z" stroke="#e5a33c" stroke-width="2.6" fill="#fdf3dd"/><text x="313" y="39">NCFA-0     한 문맥으로 분석 (Everywhere)</text></g>
+<text x="350" y="247">NCFA-1에서는 호출 위치별로 구분</text>
+<g transform="translate(36 264)"><path d="M0 0 Q143 -4 286 0 Q289 25.5 286 51 Q143 54 0 51 Q-3 25.5 0 0 Z" stroke="#5a9e6f" stroke-width="2.6" fill="#e4f1df"/><text x="143" y="33.5">왼쪽 · AddPort</text></g><g transform="translate(376 264)"><path d="M0 0 Q143 -4 286 0 Q289 25.5 286 51 Q143 54 0 51 Q-3 25.5 0 0 Z" stroke="#5a9e6f" stroke-width="2.6" fill="#e4f1df"/><text x="143" y="33.5">오른쪽 · MultiplyPort</text></g></g></svg></div>
+<div class="obsv-figcap">그림 2. 생성자를 부른 위치를 한 곳씩 기억하자 두 문맥이 구분됐어요.</div>
+<p>생성자로 들어오는 호출을 원본에서 찾았어요. 0-1-CFA와 NCFA-0은 둘 다 <code>Everywhere</code> 한 개였어요. NCFA-1에서는 <code>Scenario.run</code> 안의 위치 11과 26이 따로 나왔어요. 이 숫자는 컴파일한 코드 안에서 호출 명령이 있는 위치예요.</p>
+<p>NCFA-0에 남아 있던 두 후보가 NCFA-1에서 사라졌어요. 필수 관계 13개는 그대로였어요. 두 입력에서 세 번씩 같은 결과를 얻었어요. 문맥을 바꾸면 분석기가 객체를 구분하는 방식에도 영향이 가요. 어느 한 단계에서만 두 후보가 생겼다고 단정하기는 어려워요.</p>
+<h2>5. 왜 기본 설정을 바로 바꾸지 않았을까요?</h2>
+<p>17편의 Spring 예제에서는 객체를 만들어 주입하는 과정을 분석기에 알려 주지 않았어요. 그때는 NCFA-1도 실제로 실행된 두 관계를 각 입력에서 놓쳤어요. 이번 예제는 두 객체를 만드는 코드부터 생성자를 부르는 위치까지 분석할 수 있었어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 분석 시간을 함께 볼 때</div>아홉 파일 예제에서 NCFA-1을 세 번 실행했더니 매번 0.714~0.748초가 걸렸어요. 자바 가상 머신을 시작하고 결과를 출력하는 시간도 포함돼요. 호출하는 곳이 훨씬 많아졌을 때 필요한 메모리와 시간은 따로 재야 해요.</div>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>객체를 만든 위치와 같은 생성자를 호출한 위치를 구분해 가며, 엇갈린 후보 두 개가 어디서 사라지는지 확인했어요.</b><br><br>후보 수가 줄었을 때는 꼭 있어야 할 연결도 함께 세어 봐요. 이번 예제에서 남긴 13개와 Spring 예제에서 놓친 두 개가 모두 설정을 고를 때 필요한 근거예요.</div>
+</div>

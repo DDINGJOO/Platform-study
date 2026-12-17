@@ -1,0 +1,83 @@
+<!-- tags: Java 정적 분석, JSON 직렬화, 파일 크기 제한, Gson, PostgreSQL -->
+<!-- lead: Java 40만 줄의 분석 결과를 저장하려고 한도를 32MiB로 늘렸더니 색인 저장에서 다시 실패했어요. JSON 공백을 줄인 뒤 데이터베이스와 브라우저까지 같은 내용을 읽는지 확인했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 26편</div>
+  25편. Java 정적 분석 결과를 재사용해 분석 시간 95.7% 줄이기<br>
+  <b>26편. Java 40만 줄 분석 결과를 10MiB 안에 저장하기</b> &larr; 지금 이 글<br>
+  27편. 분석 도중 프로세스가 멈춰도 결과를 안전하게 저장하기<br>
+  28편. 호출 그래프에서 불가능한 호출 관계 줄이기<br>
+  29편. 동시 요청을 8배로 늘려도 처리량이 늘지 않은 이유 찾기<br>
+  30편. 파일 기반 조회에 SQLite 인덱스 도입 검토하기<br>
+  31편. 분산 추적 데이터의 무결성 검증하기<br>
+  32편. 손상된 백업 데이터만 선택적으로 복구하기
+</div>
+<p>분석 결과 파일을 만드는 데는 성공했어요. 그런데 바로 다음 단계에서 그 파일로 메서드 색인을 만들고 저장하자 또 용량 제한에 걸렸어요. 방금 분석기의 한도를 10MiB에서 32MiB로 세 배 넘게 늘렸는데도요.</p>
+<p>24편에서 힙 문제를 해결한 뒤 남은 과제가 하나 있었어요. 생성기로 만든 Java 소스 401,023줄을 분석해서, 조사할 빌드를 화면에서 고르면 그 빌드에 들어 있는 메서드를 찾을 수 있어야 했어요. 그러려면 결과가 어느 단계에서 얼마나 커지는지부터 재 봐야 했어요.</p>
+<h2>1. 10MiB를 확인하는 곳이 세 군데였어요</h2>
+<p>분석기 0.2.2는 결과를 파일에 쓰는 도중에 크기를 확인해요. 마지막 줄바꿈을 포함해 10,485,760바이트까지 허용하고 한 바이트만 더 써도 중단해요. 원래 설정으로 40만 줄을 넣자 아래 문구가 나왔어요.</p>
+<div class="obsv-code">analysis failed: IllegalStateException:<br>analysis output exceeds 10 MiB</div>
+<p>분석 결과가 10MiB를 넘어 저장을 중단했다는 뜻이에요. 초과한 양이 얼마인지는 이 메시지로 알 수 없어요. 그래서 분석기를 따로 복사한 실험 환경에서 출력 한도를 32MiB로 높였어요. 이 실행은 버전 이름에 <code>probe32</code>를 붙여 구분했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 메서드 색인</div>분석 결과에서 특정 빌드의 메서드와 호출 관계를 찾아볼 수 있도록 정리한 자료예요. 분석 결과와 별도의 파일로 저장해요.</div>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 229" role="img" aria-label="그림 1. 분석기의 제한을 높여도 색인을 저장하는 단계에서 다시 멈췄어요." style="width:100%;max-width:620px;height:auto;"><g font-family="Gowun Dodum, sans-serif" font-size="21" fill="#3d3a34" text-anchor="middle" stroke-linecap="round" stroke-linejoin="round"><path d="M21 19 Q145 16 259 20 Q262 99 258 174 Q135 176 21 173 Q18 93 21 19Z" stroke="#5a9e6f" fill="#fffdf7" stroke-width="2.5"/>
+<path d="M301 20 Q410 17 539 19 Q542 94 539 174 Q407 171 301 175 Q298 102 301 20Z" stroke="#e5533c" fill="#fbeee7" stroke-width="2.5"/>
+<path d="M267 95 Q274 93 292 95 M282 87 Q286 91 292 95 Q288 98 282 103" fill="none" stroke="#3d3a34" stroke-width="2.5"/>
+<text x="140" y="55">분석 결과 작성</text><text x="140" y="98">13,372,075바이트</text><text x="140" y="144" fill="#2e6b41" font-weight="bold">32MiB 이내</text>
+<text x="420" y="55">색인 파일 저장</text><text x="420" y="98">14,526,183바이트</text><text x="420" y="144" fill="#b3502f" font-weight="bold">10MiB 초과</text>
+<text x="280" y="213">격리된 분석기로 파일 크기 확인</text></g></svg></div>
+<div class="obsv-figcap">그림 1. 분석기의 제한을 높여도 색인을 저장하는 단계에서 다시 멈췄어요.</div>
+<p>여기서 끝이 아니었어요. PostgreSQL에 넣기 직전에도 색인을 다시 문자열로 바꿔 크기를 확인해요. <span class="obsv-mark">세 단계가 각각 10MiB를 허용해도, 단계마다 크기를 재는 대상이 달랐어요.</span></p>
+<h2>2. 똑같은 내용을 세 가지 방법으로 저장해 봤어요</h2>
+<p>실험용 분석기가 만든 결과를 기준으로 삼았어요. 기존 들여쓰기를 유지한 파일, 공백을 줄인 파일, 여러 조각으로 나눈 결과를 각각 다시 읽어서 원래 값과 비교했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 직렬화</div>프로그램에서 다루는 값을 저장하거나 전송할 수 있는 형태로 바꾸는 일이에요. 여기서는 메서드와 호출 관계를 JSON으로 적고 UTF-8 바이트로 저장해요.</div>
+<p>예를 들어 아래 두 줄에서 메서드 이름에 해당하는 값은 같아요. 따옴표 밖의 불필요한 공백만 줄여도 저장하는 바이트 수가 달라져요.</p>
+<div class="obsv-code">{ "name": "m19", "line": 7 }<br>{"name":"m19","line":7}</div>
+<p>같은 분석 결과에 이 방법을 적용하니 13,372,075바이트가 7,647,618바이트로 줄었어요. 색인도 14,526,183바이트에서 8,433,407바이트가 됐어요. 각각 42.8%, 41.9% 줄어든 셈이에요. 두 파일 모두 기존 판독기로 열 수 있었어요.</p>
+<p>파일을 나누는 방법도 성공했어요. 조각 15개와 어떤 조각이 있어야 하는지 적은 완료 명세까지 합쳐 8,039,654바이트였어요. 다만 지금은 읽는 쪽에서 조각을 전부 합쳐 색인을 만들어요. 각 조각이 작아도 마지막에 만든 색인이 커지면 같은 문제가 생겨요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 공백을 줄이기로 한 이유</div>이 입력에서는 기존 JSON을 읽는 코드를 그대로 두고도 세 단계의 크기 검사를 통과했어요. 조각을 하나씩 다시 보내야 하거나 공백을 줄여도 한도를 넘는 경우에는 분할 방식을 다시 검토할 수 있어요.</div>
+<h2>3. 파일이 바뀌었는데 같은 결과라고 할 수 있을까요?</h2>
+<p>공백 하나를 빼도 파일에서 계산한 해시는 달라져요. 그런데 방금 비교한 세 가지 표현에서 파생된 색인은 같은 해시가 나왔어요. 무엇을 기준으로 계산했는지 보면 이유가 보여요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 파일 해시</div>저장한 바이트를 그대로 읽어 계산한 값이에요. 실제로 받은 파일이 발행한 파일과 같은지 대조할 때 써요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 논리 색인 해시</div>읽어 들인 색인 내용을 정해진 규칙에 따라 같은 형식으로 정리한 뒤 계산해요. 같은 실행의 색인을 다른 들여쓰기로 저장해도 이 값은 유지돼요.</div>
+<p>출력용 JSON 설정만 따로 만들어 기존 정렬 방식은 유지했어요. 실제 분석기에 적용할 때는 버전을 0.2.3으로 올렸어요. 버전도 색인의 출처 정보에 들어가므로 이전 버전의 색인과 해시가 같아야 한다고 가정하면 안 돼요.</p>
+<h2>4. 이제 두 빌드에서 직접 저장해 볼 차례예요</h2>
+<p>두 빌드에 각각 소스 파일 435개를 넣었어요. 새 빌드에서는 <code>m19</code>를 <code>m19Updated</code>로 바꾸고 호출하는 곳도 고쳤어요. 이번에는 실제 분석기 0.2.3을 실행했어요. 앞서 형식만 비교했던 실험과는 크기가 조금 달라요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 266" role="img" aria-label="그림 2. 0.2.3의 새 빌드에서 세 단계가 각각 사용할 수 있는 10MiB 중 실제로 쓴 비율이에요." style="width:100%;max-width:620px;height:auto;"><g font-family="Gowun Dodum, sans-serif" font-size="21" fill="#3d3a34" text-anchor="middle" stroke-linecap="round" stroke-linejoin="round"><path d="M26 65 Q268 67 531 65 M26 140 Q276 138 531 140 M26 215 Q289 217 531 215" fill="none" stroke="#e8e0d4" stroke-width="22"/>
+<path d="M26 65 Q189 66 389 65 M26 140 Q222 138 429 140 M26 215 Q222 217 468 215" fill="none" stroke="#5a9e6f" stroke-width="22"/>
+<path d="M542 15 Q539 131 542 234" fill="none" stroke="#b3502f" stroke-width="2" stroke-dasharray="4 5"/>
+<g text-anchor="start"><text x="23" y="36">분석 파일</text><text x="23" y="111">저장한 색인</text><text x="23" y="186">DB 입력 검사</text></g>
+<g text-anchor="end" font-weight="bold"><text x="528" y="36">72.9%</text><text x="528" y="111">80.4%</text><text x="528" y="186">87.8%</text></g>
+<text x="535" y="257" text-anchor="end" fill="#b3502f">각 단계의 상한 10MiB</text></g></svg></div>
+<div class="obsv-figcap">그림 2. 0.2.3의 새 빌드에서 세 단계가 각각 사용할 수 있는 10MiB 중 실제로 쓴 비율이에요.</div>
+<p>새 빌드의 분석 파일은 7,647,638바이트, 저장한 색인은 8,433,423바이트였어요. DB 입력 검사는 기본 공백을 포함해 다시 직렬화하므로 9,207,871바이트가 됐어요. 마지막 단계에서 남은 여유는 1,277,889바이트였어요.</p>
+<p>PostgreSQL에 두 빌드를 저장하고 색인 전체를 다시 읽어 저장 전 내용과 비교했어요. 새 빌드를 넣은 뒤에도 이전 빌드의 색인이 그대로 남아 있었어요. 같은 분석 ID와 해시로 다시 요청했을 때 분석이 하나 더 생기지도 않았고요.</p>
+<h2>5. 메서드 수만 봐서는 두 빌드를 구분할 수 없었어요</h2>
+<p>컴파일된 코드에서 호출 관계를 찾는 도구인 WALA를 썼어요. 두 빌드에서 WALA가 찾은 메서드는 각각 9,116개, 호출 후보는 8,680개였어요. 이름을 바꿔도 개수는 같았어요. 화면이 계속 이전 결과를 보여 줘도 이 숫자만 확인하면 검사를 통과해요.</p>
+<p>브라우저에서 이전 빌드를 고르자 <code>m19</code>가 보였고, 새 빌드로 전환하니 <code>m19Updated</code>가 보였어요. 일부러 틀린 색인 해시로 요청하자 서버가 거부했고 화면에서도 이전 메서드와 그래프가 사라졌어요. 올바른 분석본을 다시 선택하니 결과가 돌아왔어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이번에 줄어든 건 파일 크기예요</div>분석 도중 들고 있는 자료와 읽는 쪽에서 보관하는 전체 색인은 여전히 필요해요. 같은 비율로 메모리도 줄었다고 해석할 수는 없어요. 이 실험에서는 반복해서 생성한 소스를 사용했어요.</div>
+<p>형식별 수치는 JJAM-TONG의 <code>JAVA-PUBLICATION-COMPARISON</code>에, 실제 빌드와 화면 검증은 <code>JAVA-COMPACT-INTEGRATION</code>에 나눠 기록했어요.</p>
+<div class="obsv-summary">
+<div class="obsv-st2">✍️ 오늘의 요약</div>
+<b>출력 한도를 늘리기 전에 같은 데이터가 저장 과정에서 몇 번 다른 형태로 바뀌는지 확인했어요.</b><br><br>
+공백을 줄인 뒤 세 단계가 각각 10MiB 안에 들어왔어요. 마지막 확인은 화면에서 빌드를 바꾸고 이름이 달라진 메서드를 찾는 일이었어요.
+</div>
+</div>

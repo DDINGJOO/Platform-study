@@ -1,0 +1,90 @@
+<!-- tags: HTTP 부하 테스트, 처리량, SHA-256, 동시 요청, 파일 캐시 -->
+<!-- lead: 요약 API에 요청 하나를 보냈을 때는 초당 2.24건, 여덟 개를 동시에 보냈을 때는 2.16건이었어요. 응답 한 건을 만들려고 서버가 파일을 몇 번 읽는지부터 세어 봤어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 29편</div>
+  25편. Java 정적 분석 결과를 재사용해 분석 시간 95.7% 줄이기<br>
+  26편. Java 40만 줄 분석 결과를 10MiB 안에 저장하기<br>
+  27편. 분석 도중 프로세스가 멈춰도 결과를 안전하게 저장하기<br>
+  28편. 호출 그래프에서 불가능한 호출 관계 줄이기<br>
+  <b>29편. 동시 요청을 8배로 늘려도 처리량이 늘지 않은 이유 찾기</b> &larr; 지금 이 글<br>
+  30편. 파일 기반 조회에 SQLite 인덱스 도입 검토하기<br>
+  31편. 분산 추적 데이터의 무결성 검증하기<br>
+  32편. 손상된 백업 데이터만 선택적으로 복구하기
+</div>
+<p>여덟 요청이 모두 HTTP 200으로 돌아왔어요. 마지막 응답을 받을 때까지 3.71초가 걸렸어요. 한 요청만 보냈을 때는 0.45초였고요. 요청 수를 여덟 배로 늘리자 걸린 시간도 거의 여덟 배가 됐어요.</p>
+<p>처음부터 큰 파일을 내려받는 실험을 한 건 아니었어요. JJAM-TONG에서 지금 보고 있는 서비스의 분석 정보를 확인하려고 <code>GET /api/service/summary</code>를 호출했어요. <b>요약을 한 번 보려면 서버는 대체 얼마나 읽어야 했을까요?</b></p>
+<h2>1. 한꺼번에 여덟 개를 보내면 몇 개가 끝날까요?</h2>
+<p>맥 한 대에서 파이썬 서버 프로세스 하나를 따로 띄웠어요. 소스 분석 결과를 읽는 경로만 택해서 데이터베이스나 외부 서비스에 연결할 필요가 없었어요. 동시에 요청을 보내는 클라이언트 수를 1개, 4개, 8개로 바꿨어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 처리량</div>일정 시간 동안 일을 몇 건 끝냈는지를 나타내요. 여기서는 한 묶음의 요청 수를 그 묶음 전체가 끝나기까지 걸린 초로 나눴어요.</div>
+<p>입력 파일 크기를 허용 한도까지 늘린 조건에서는 클라이언트마다 한 건씩 요청했어요. 계산에 쓴 시간을 반올림하기 전에 적어 보면 이래요.</p>
+<div class="obsv-code">1건 ÷ 0.445741초 = 초당 2.24건
+4건 ÷ 1.826842초 = 초당 2.19건
+8건 ÷ 3.710402초 = 초당 2.16건</div>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 258" style="width:100%;max-width:560px;height:auto;" role="img" aria-label="클라이언트 1개, 4개, 8개에서 요청 묶음이 끝나기까지 걸린 시간">
+<g font-family="'Nanum Pen Script', cursive" font-size="26" fill="#3d3a34" stroke-linecap="round" stroke-linejoin="round">
+<text x="25" y="32">동시 요청 수</text><text x="325" y="32" text-anchor="middle">모두 끝나기까지 걸린 시간</text>
+<path d="M135 48 Q132 145 135 225" fill="none" stroke="#8a8272" stroke-width="2"/>
+<g fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.3"><path d="M136 59 Q156 57 173 59 Q175 74 173 91 Q152 93 135 91 Z"/><path d="M135 120 Q211 118 290 120 Q292 136 290 152 Q209 154 135 152 Z"/><path d="M135 181 Q282 179 450 181 Q452 197 450 213 Q279 215 135 213 Z"/></g>
+<g text-anchor="middle"><text x="73" y="84">1건</text><text x="73" y="145">4건</text><text x="73" y="206">8건</text></g>
+<text x="186" y="84">0.45초</text><text x="302" y="145">1.83초</text><text x="461" y="206">3.71초</text>
+<text x="280" y="248" text-anchor="middle" fill="#b3502f">요청 한 건씩의 대기 시간은 이 그림으로 알 수 없어요</text>
+</g></svg></div>
+<div class="obsv-figcap">그림 1. 막대 하나가 한 묶음이에요. 여덟 건 중 먼저 끝난 요청이 언제 응답했는지는 따로 봐야 해요.</div>
+<p>작은 입력에서도 똑같이 동시 요청 수를 바꿔 봤어요. 이때는 클라이언트마다 세 건씩 보냈어요. 여덟 클라이언트가 보낸 24건이 0.104522초 만에 끝났어요. 짧은 실험이지만 같은 API에서도 입력에 따라 처리량이 크게 달라졌어요.</p>
+<h2>2. 요약 한 번에 파일 아홉 개를 읽었어요</h2>
+<p>분석 화면에서는 현재 소스와 비교할 이전 소스를 함께 써요. 로그와 소프트웨어 구성 목록도 각각 어느 버전에 해당하는지 구별해야 해요. 지금 볼 파일 묶음을 지정하는 작은 파일이 하나 더 있어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 포인터와 세대</div>여기서 포인터는 사용할 파일 묶음을 가리키는 파일이에요. 묶음마다 세대 이름을 붙여서 어느 분석을 보고 있는지 구분해요.</div>
+<p>포인터가 그대로여도 그 안에 적힌 경로에서 파일이 바뀌거나 사라질 수 있어요. 실험 당시 서버는 요약을 요청할 때마다 묶음에 속한 파일을 다시 읽었어요.</p>
+<div class="obsv-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 275" style="width:100%;max-width:560px;height:auto;" role="img" aria-label="한 요청에서 읽은 아홉 파일의 크기와 합계">
+<g font-family="'Nanum Pen Script', cursive" font-size="26" text-anchor="middle" fill="#3d3a34" stroke-linejoin="round">
+<path d="M24 18 Q147 15 266 18 Q269 57 266 97 Q143 99 24 97 Q21 55 24 18 Z" stroke="#4a7fb5" stroke-width="2" fill="#f1f5fa"/>
+<path d="M294 18 Q415 15 536 18 Q538 56 535 97 Q409 100 294 97 Q291 59 294 18 Z" stroke="#4a7fb5" stroke-width="2" fill="#f1f5fa"/>
+<path d="M24 112 Q151 110 266 112 Q268 152 266 191 Q156 193 24 191 Q21 154 24 112 Z M294 112 Q411 109 536 112 Q538 151 536 191 Q420 193 294 191 Q291 156 294 112 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2"/>
+<text x="145" y="49">현재와 이전 소스</text><text x="145" y="82">64 MiB × 2</text>
+<text x="415" y="49">로그와 구성 목록</text><text x="415" y="82">10 MiB × 4</text>
+<text x="145" y="144">설정 파일</text><text x="145" y="177">1 MiB × 2</text>
+<text x="415" y="144">포인터</text><text x="415" y="177">64 KiB × 1</text>
+<path d="M40 208 Q251 213 520 208" stroke="#8a8272" stroke-width="2" stroke-dasharray="6 6" fill="none"/>
+<text x="280" y="250" fill="#b3502f">요청 한 건에 170 MiB + 64 KiB</text>
+</g></svg></div>
+<div class="obsv-figcap">그림 2. 파일 크기를 상한에 맞추면 서버가 읽는 양은 요청 한 건에 178,323,456바이트예요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 크기만 맞춘 입력이에요</div>로그와 구성 목록 자리에는 빈 JSON 객체와 공백으로 채운 파일을 넣었어요. 실제 로그의 내용을 해석하는 비용은 여기서 알 수 없어요.</div>
+<h2>3. 117번 읽었다는 기록을 어떻게 해석할까요?</h2>
+<p>큰 입력으로 보낸 세 묶음을 더하면 13건이에요. 서버에서 파일을 읽은 횟수는 117회, 읽은 양은 2,318,204,928바이트였어요. 각각 13으로 나누니 앞서 계산한 아홉 파일의 개수와 크기에 딱 맞았어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 해시</div>파일 내용을 계산해서 얻은 값이에요. 여기서는 SHA-256으로 계산한 값을 미리 기록한 값과 비교해 내용이 바뀌었는지 확인해요.</div>
+<p>한 요청에서 해시를 계산할 객체는 열 개를 만들었어요. 파일이 아홉 개인데 왜 하나가 더 있을까요? 파일 목록과 검증 정보를 일정한 형식으로 정리해 해시를 계산하는 작업도 세었거든요. JSON을 해석한 횟수는 요청당 네 번이었어요.</p>
+<p>여기까지 확인한 건 <span class="obsv-mark">같은 세대를 요청해도 서버가 매번 되풀이하는 작업의 양</span>이에요. 운영체제가 이미 메모리에 보관한 파일을 읽었을 수도 있어요. 이 숫자를 디스크에서 실제로 읽은 양으로 해석하면 곤란해요.</p>
+<h2>4. 서버가 성공을 돌려줘도 결과는 오래됐어요</h2>
+<p>매번 하는 검사를 줄이려면 무엇을 놓칠 수 있는지 확인해야 해요. 작은 입력에서 포인터를 유지한 채 소스를 손상시키거나, 설정을 바꾸거나 지우거나, 설정이 가리키는 원시 파일을 손상시켰어요. 문제를 한 가지씩 만든 다음 각 조건에서 요청을 24건씩 보냈어요.</p>
+<div class="obsv-code">HTTP 200   small-a   STALE</div>
+<p>네 조건 모두 24건씩 같은 응답이 왔어요. 조회는 성공했지만 바뀐 입력은 받아들이지 못해서 직전에 검증한 결과를 돌려줬다는 뜻이에요. 파일을 복구한 뒤에는 매번 세 요청 모두 최신 상태인 <code>CURRENT</code>로 돌아왔어요.</p>
+<p>한 번은 새 묶음 전체를 준비해서 포인터를 <code>small-b</code>로 교체했어요. 그 뒤 일반 요청 24건은 모두 새 세대를 받았어요. 반면 이전 세대인 <code>small-a</code>를 지정한 24건에는 모두 HTTP 409가 왔어요. 요청한 세대와 현재 세대가 다르다는 표시예요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 상태를 두 군데서 확인했어요</div>HTTP 성공 건수만 세면 예전 분석을 보고 있는지 놓쳐요. 응답 본문에서 세대 이름과 최신 여부도 읽었어요. 파일을 바꾸는 도중에 요청이 들어오는 경우는 따로 시험해야 해요.</div>
+<h2>5. 느린 원인까지 찾았을까요?</h2>
+<p>여덟 요청을 끝내는 데 오래 걸린 이유로 서버 내부의 잠금을 의심할 수 있어요. 한 요청이 작업을 마칠 때까지 다른 요청이 기다리는 구간이 길면 비슷한 결과가 나올 수 있거든요. 그런데 이 실험에서는 잠금을 기다린 시간이 기록되지 않았어요. CPU 사용 시간에도 서버를 시작하고 초기화한 구간이 섞여 있었어요.</p>
+<p>측정 도구에도 문제가 있었어요. 첫 실행에서는 서버가 자기 스레드에서 종료를 기다리다 강제로 종료됐어요. 기록된 측정 코드의 해시도 검토할 때의 코드와 달랐어요. 종료 처리를 다른 스레드에 맡기고 두 서버 프로세스가 정상 종료하는지 확인했어요. 여기 쓴 숫자는 모두 다시 측정한 결과예요.</p>
+<p>다음 비교에서는 파일을 읽는 시간, 해시를 계산하는 시간, 잠금을 기다리는 시간을 따로 재려고 해요. 포인터가 같으면 검사를 생략하는 방법도 떠올릴 수 있어요. 그런데 그 방법으로는 4장에서 포인터를 그대로 두고 바꾼 파일을 어떻게 발견할까요?</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>
+<b>큰 입력에서는 여덟 건을 함께 보내도 초당 두 건 남짓 끝났어요.</b><br><br>
+요청마다 아홉 파일을 다시 읽는다는 사실까지 확인했어요. 어느 단계가 가장 오래 걸리는지 재고, 검사 횟수를 줄인 뒤에도 예전 결과를 최신으로 표시하지 않는지 확인해야 해요.</div>
+</div>
