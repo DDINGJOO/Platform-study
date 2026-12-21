@@ -1,0 +1,122 @@
+<!-- tags: 그래프 데이터베이스, PostgreSQL 재귀 쿼리, Transactional Outbox, 관측성 데이터 모델, Elasticsearch 전문 검색 -->
+<!-- lead: 메서드 관계가 생기면 그래프 데이터베이스가 반드시 필요할까요? 같은 합성 근거로 관계 탐색·로그 검색·집계를 비교하며, 관측성 플랫폼의 저장소를 조회 질문부터 나누는 방법을 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<style>
+.obsv-table-wrap { overflow-x:auto; margin:0 0 22px; }
+.obsv-table { border-collapse:collapse; width:100%; font-size:15px; border:1px solid #b8aa90; }
+.obsv-table th, .obsv-table td { padding:10px 12px; vertical-align:top; border:1px solid #b8aa90; }
+.obsv-table th { background:#fdf3dd; }
+</style>
+
+<style>
+@media (max-width: 640px) {
+  .obsv-wrap .obsv-fig { overflow-x: auto; text-align: left; }
+  .obsv-wrap .obsv-fig svg { min-width: 700px; display: block; }
+  .obsv-wrap .obsv-fig::before { content: "↔ 그림은 좌우로 밀어서 볼 수 있어요"; display: block; position: sticky; left: 0; font-size: 13px; color: #8a8272; margin-bottom: 8px; }
+  .obsv-wrap table { min-width: 610px; }
+}
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">JJAM-TONG 개발기</div>
+  <b>10편. 관측성 플랫폼의 DB는 조회 질문부터 정한다</b> &larr; 지금 이 글<br>
+  11편. PostgreSQL 중심이라는 가정을 빼고 16개 구성을 비교하기<br>
+  12편. 메서드 10만 개 조건에서 PostgreSQL과 Neo4j를 비교하기<br>
+  13편. 버전별 근거를 보관하는 첫 PostgreSQL 구현<br>
+  14편. 잘못된 빌드 연결과 저장 실패를 막는 검증<br>
+</div>
+
+<h1>10편. 관측성 플랫폼의 DB는 조회 질문부터 정한다</h1>
+<p>메서드 호출 관계를 저장하려고 하면 먼저 그래프 데이터베이스부터 떠올리기 쉬워요. 하지만 조사 화면에서 실제로 필요한 것은 한 종류의 질문이 아니었어요. 특정 빌드의 호출 후보를 몇 단계 따라가고 싶을 때도 있고, 지연이 난 시각의 로그를 검색하거나 서비스별 오류 수를 묶어 보고 싶을 때도 있어요.</p>
+<p><b>메서드 그래프가 있다는 이유만으로 그래프 데이터베이스가 필요한가요?</b> 이 질문에 답하려면 엔진 이름보다 먼저 읽을 데이터를 구분해야 해요. 이번 글은 같은 합성 근거를 PostgreSQL, Neo4j, Elasticsearch, ClickHouse에 넣고 작은 입력에서 같은 답을 돌려받는지 확인한 기록이에요. 제품 DB를 정하거나 전체 운영 수용량을 증명한 결과는 아니에요.</p>
+
+<h2>1. 저장할 것보다 먼저 화면의 질문을 적었어요</h2>
+<p>한 테이블이나 한 그래프에 모두 넣으면 저장은 단순해 보일 수 있어요. 그러나 화면이 빌드 A의 분석 결과를 물었는데 최신 빌드나 다른 분석 설정을 함께 돌려주면, 빠른 응답도 잘못된 답이에요. 실험의 조회 범위는 tenant(데이터를 분리하는 조직 또는 고객 단위), build, analysis 세 값이 모두 있어야 만들 수 있게 했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 조회 범위 (query scope)</div>어느 tenant의 어느 빌드, 어떤 분석 설정을 읽는지 정하는 조건이에요. 이 세 값 중 하나라도 빠진 조회는 실험에서 거절했어요.</div>
+<div class="obsv-code">scope = tenant + build + analysis
+
+정적 관계: method-0에서 6단계 안에 도달하는 후보는?
+실행 기록: 합성 trace-demo에 OBSERVED로 표시한 span은?
+로그 검색: 이 범위에서 timeout이 들어간 이벤트는?
+집계: ERROR 이벤트를 service별로 몇 건씩 보나?</div>
+<p>카탈로그는 서비스나 배포 같은 식별 대상을 찾는 질문이 중심이에요. 버전 근거 저장소는 같은 커밋이라도 빌드 산출물과 분석 설정이 다른 결과를 나누어 보관해야 해요. 정적 관계는 실행 가능한 <em>후보</em>를 따라가고, 관측 관계는 span이라는 작업 구간 기록으로 구분해요. 이번 실험에서는 실제 요청을 실행하지 않고 합성 span에 OBSERVED 분류를 붙여 두 종류가 섞이지 않는지 확인했어요. 로그와 집계는 검색어와 시간, 그룹 기준이 핵심이에요. 원시 자료는 나중에 새 질문이 생겼을 때 다시 계산할 근거로 남겨요.</p>
+<p><span class="obsv-mark">관측성 플랫폼의 데이터 모델은 저장 형식 하나가 아니라, 서로 다른 조회 질문과 그 답의 의미를 함께 지켜야 해요.</span></p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+<defs><marker id="arr10q" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M32 47 C125 44,199 50,284 47 C287 83,286 116,283 145 C190 149,109 144,32 147 C29 112,31 78,32 47 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="158" y="82" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="25" fill="#3d3a34">같은 합성 근거</text><text x="158" y="113" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="19" fill="#8a8272">빌드 · 분석 · 이벤트</text>
+<path d="M290 97 C330 95,343 95,375 98" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr10q)"/>
+<path d="M398 31 C493 28,588 35,670 32 C673 66,671 95,669 124 C578 128,485 123,398 126 C395 95,396 61,398 31 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.4"/>
+<text x="534" y="65" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="22" fill="#3d3a34">관계 탐색</text><text x="534" y="96" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="18" fill="#3d6591">정적 후보 · 영향 범위</text>
+<path d="M398 177 C495 174,587 180,670 177 C673 211,671 243,669 274 C576 278,485 273,398 276 C395 244,397 211,398 177 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
+<text x="534" y="211" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="22" fill="#3d3a34">검색과 집계</text><text x="534" y="242" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="18" fill="#a86b12">로그 · 오류 수 · 시간 조건</text>
+<path d="M286 117 C333 150,347 181,376 209" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr10q)"/>
+<text x="350" y="299" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="20" fill="#b3502f">질문이 다르면 비교 기준도 달라져요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 같은 근거라도 관계 탐색과 검색·집계는 다른 읽기 방식을 요구해요.</div>
+
+<h2>2. 그래프 조회는 네 엔진에 같은 질문을 던졌어요</h2>
+<p>그래프 데이터베이스가 필요한지 확인하려면 그래프 모양의 예제만 잘 통과시키면 안 돼요. 두 tenant와 두 빌드에 노드, 정적 간선, 인프라 간선, span, 이벤트를 넣었어요. build-B는 같은 합성 커밋이지만 build-A와 다른 빌드 산출물(artifact)을 가리키는 해시를 가졌고, 정적 호출 하나의 목적지도 바꿨어요. 부분 분석 설정도 따로 넣어 전체 분석과 합쳐지지 않는지 확인했어요. 이 입력의 span과 인프라 관계는 실제 요청이나 클라우드에서 수집한 자료가 아니라, 조회 계약을 시험하려고 만든 합성 기록이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 정적 관계와 관측 관계</div>정적 관계는 분석이 계산한 호출 가능 후보이고, 관측 관계는 실행 기록으로 뒷받침하는 관계예요. 이 실험에서는 관측 관계를 합성 span의 OBSERVED 분류로 표현했어요. 실제 요청을 수집했다는 뜻은 아니에요.</div>
+<p>PostgreSQL은 재귀 SQL로, Neo4j는 가변 길이 경로로 관계를 찾았어요. Elasticsearch와 ClickHouse의 공통 어댑터는 깊이를 제한한 클라이언트 측 너비 우선 탐색을 사용했어요. 따라서 네 구현이 같은 기능 계약을 만족하는지 볼 수는 있지만, 이 방식의 결과를 각 엔진의 최적 그래프 성능 비교로 읽으면 안 돼요.</p>
+<div class="obsv-table-wrap"><table class="obsv-table"><thead><tr><th>질문</th><th>같은 입력에서 확인한 답</th><th>의미를 섞으면 생기는 오류</th></tr></thead><tbody><tr><td>정적 관계</td><td>1·3·6단계 정방향, 순환이 있는 역방향, 분기 수가 큰 dispatcher(여러 호출 후보로 나뉘는 노드)</td><td>후보를 실제 실행 경로로 표시함</td></tr><tr><td>합성 span</td><td>trace-demo에 OBSERVED로 표시한 합성 관계 3개</td><td>정적 간선과 관측 관계를 한 그래프로 단정함</td></tr><tr><td>로그 검색</td><td>timeout 토큰과 인지 시각 제한을 만족한 이벤트</td><td>나중에 알려진 기록을 과거 시점에 있던 자료로 표시함</td></tr><tr><td>오류 집계</td><td>ERROR 이벤트의 service별 수</td><td>원시 이벤트 없이 집계만 남겨 근거를 잃음</td></tr></tbody></table></div>
+<p>인지 시각은 시스템이 그 기록을 알게 된 때예요. 사건이 발생한 때와 구분해야 뒤늦게 들어온 로그를 과거 조사에 섞지 않을 수 있어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 작은 입력의 통과가 채택 근거는 아니에요</div>이 실험은 단일 노드의 공유 로컬 호스트에서, 서로 다른 네이티브 모델과 드라이버로 실행했어요. 첫 측정은 차가운 디스크 조회가 아니고, 고가용성·지속 부하·기업 인증과 인가도 검증하지 않았어요.</div>
+
+<h2>3. 네 엔진은 하나를 고르는 시험 대상이 아니었어요</h2>
+<p>PostgreSQL, Neo4j, Elasticsearch, ClickHouse에 같은 작고 합성한 입력을 적재하고, 각 결과를 DB 구현과 독립적인 기대값에 대조했어요. PostgreSQL은 관계와 버전 근거를 함께 다루는 경로를, Neo4j는 관계 중심 조회를, Elasticsearch는 전문 검색을, ClickHouse는 집계 경로를 각각 비교 대상에 넣었어요. 이는 역할 후보일 뿐 네 개를 모두 제품에 도입한다는 뜻은 아니에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 전문 검색 (full-text search)</div>문장 전체에서 단어 조건을 찾아내는 검색 방식이에요. 이 실험에서는 합성 메시지 안의 <code>timeout</code> 토큰으로 네 구현의 결과를 맞췄어요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 읽기 모델 (read model)</div>특정 조회를 빠르고 단순하게 만들기 위해 원본 근거에서 만든 별도 저장 형태예요. 원본과 같은 시점까지 반영됐는지 함께 알려야 해요.</div>
+<p>따라서 결론은 “그래프가 있으니 Neo4j”도, “관계가 있으니 PostgreSQL만”도 아니에요. 관계 탐색 깊이, 반환할 경로 수, 로그 검색 방식, 집계 시간 단위, 버전별 재현 요구를 먼저 적고 그 질문을 같은 입력으로 실행해야 해요. <span class="obsv-mark">DB의 이름은 질문 목록을 대신 결정해 주지 않아요.</span></p>
+
+<h2>4. 여러 DB를 쓸 때는 복제가 아니라 반영 상태를 보여줘야 해요</h2>
+<p>관계 탐색은 준비됐는데 로그 검색이 아직 이전 버전을 보고 있다면, 한 화면에서 둘을 조용히 합치면 안 돼요. 실험에서는 PostgreSQL에 근거 변경과 전송할 작업을 한 트랜잭션으로 기록하고, Neo4j·Elasticsearch·ClickHouse의 읽기 모델마다 반영한 뒤 처리 위치를 전진시켰어요. 아래 그림은 그중 결합 조회에서 사용한 Neo4j와 Elasticsearch를 표시해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: transactional outbox</div>원본 근거와 전달해야 할 작업을 한 데이터베이스 트랜잭션에 함께 기록하는 방식이에요. 저장은 됐지만 전달 작업이 사라지는 경우를 줄이려는 경계예요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: watermark</div>읽기 모델 소비자가 어디까지 반영했는지 나타내는 처리 위치예요. 원본의 최신 위치보다 뒤처지면 이 실험은 <code>stale</code> 또는 결합 조회에서 <code>partial</code>을 반환해요.</div>
+<div class="obsv-fig">
+<svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+<defs><marker id="arr10o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M30 92 C109 88,180 94,246 91 C249 127,248 160,245 190 C172 194,99 189,30 192 C27 159,28 126,30 92 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.5"/>
+<text x="138" y="127" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="22" fill="#3d3a34">PostgreSQL</text><text x="138" y="157" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="18" fill="#3d6591">근거 + outbox</text>
+<path d="M252 135 C292 132,314 132,348 135" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr10o)"/>
+<path d="M371 35 C458 32,540 37,625 34 C628 67,626 98,624 128 C539 132,453 127,371 130 C368 96,370 64,371 35 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
+<text x="498" y="70" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="22" fill="#3d3a34">Neo4j 관계 모델</text><text x="498" y="101" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="18" fill="#2e6b41">watermark 확인</text>
+<path d="M348 146 C368 112,378 95,395 85" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr10o)"/>
+<path d="M371 175 C458 172,540 178,625 175 C628 209,626 241,624 271 C539 275,453 270,371 273 C368 240,370 207,371 175 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.4"/>
+<text x="498" y="210" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="22" fill="#3d3a34">Elasticsearch 검색 모델</text><text x="498" y="241" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="18" fill="#a86b12">뒤처지면 partial</text>
+<text x="350" y="296" text-anchor="middle" font-family="Nanum Pen Script, cursive" font-size="19" fill="#b3502f">작은 근거 변경은 전달하되, 모든 span을 outbox로 보내지 않아요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. Neo4j·Elasticsearch의 반영 위치가 뒤처진 결합 조회는 partial로 표시해요.</div>
+<p>반영 위치가 같다는 사실만으로 읽기 모델의 내용까지 증명되지는 않아요. 이 초기 결합 조회는 요청과 원장의 artifact 일치를 검사했지만, 각 읽기 모델에 잘못된 artifact가 섞인 경우까지 판정하지는 않았어요. 그 조건은 별도의 16개 저장 구성 실험에서 추가했어요.</p>
+<p>여기서 outbox는 작은 버전 근거 변경을 전달하는 실험 경계예요. 모든 원시 span을 outbox로 보내거나, 모든 텔레메트리 수집 경로에 적용한 구현은 아니에요. 단일 작성자와 읽기 모델별 단일 소비자를 전제로 했고, 동시 변경 중 분산 snapshot 일관성, 여러 소비자의 경합, 스키마 변경도 앞으로 검증할 항목이에요.</p>
+
+<h2>5. 기능 계약의 통과와 제품 채택은 구분했어요</h2>
+<p>실험은 적재 뒤 관계 탐색·검색·집계가 독립 기대값과 일치하는지 확인했고, 실제 DB를 중단했다가 다시 시작한 뒤에도 마지막 입력을 다시 조회했어요. outbox 경로에서는 원본 트랜잭션 롤백, 적용 뒤 소비자 프로세스 종료, 중복 재처리, 읽기 DB 중단 중 적체 보존, 보관한 outbox로 읽기 모델 재구축도 확인했어요.</p>
+<p>이 초기 실험에는 지연과 동시 조회 측정도 있지만, 이번 글은 조회의 의미와 기능 계약에 집중했어요. 토폴로지별 16개 구성 비교나 메서드 10만 개 규모의 결과는 입력과 판정 기준이 달라 별도로 다뤄요. 이 글에서 확인한 범위는 <b>각 저장소가 어떤 질문에 답해야 하는지, 그 답이 어느 빌드·분석·반영 위치에 속하는지 정하는 것</b>이에요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는 질문마다 종료 조건도 함께 적어요</div>관계 탐색에는 최대 깊이와 반환량, 로그 검색에는 시간 범위와 누락 표시, 집계에는 집계 기준과 원시 근거 링크를 정해요. 여러 읽기 모델을 합칠 때는 반영 위치가 같은지 확인하지 못하면 완전한 결과 대신 지연 상태를 보여줘야 해요.</div>
+<p>출처: <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/2b740b92f18b0be6a1d11bc51ff1728e11497571/docs/experiments/STORAGE-ENGINE-COMPARISON.md">고정 커밋의 저장 엔진 비교 기록</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/2b740b92f18b0be6a1d11bc51ff1728e11497571/experiments/storage_lab/README.md">storage_lab 실행·검증 안내</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/2b740b92f18b0be6a1d11bc51ff1728e11497571/experiments/storage_lab/fixtures.py">합성 입력 생성 코드</a>를 대조했어요.</p>
+
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>메서드 그래프가 있다고 그래프 데이터베이스가 자동으로 정해지지는 않아요.</b><br><br>카탈로그·버전 근거·정적 후보·관측 관계·로그·집계·원시 자료가 답해야 할 질문을 먼저 나누고, 같은 범위와 같은 합성 입력에서 답을 검증해야 해요. 이번 합성 OBSERVED span은 실제 수집 결과가 아니에요. 저장소 선택은 기능 이름이 아니라 조회의 정확성과 반영 상태를 설명할 수 있는지로 판단해요.</div>
+</div>

@@ -1,0 +1,355 @@
+<!-- tags: OpenTelemetry 성능, 계측 오버헤드, closed-loop 부하, p99 지연, cgroup CPU -->
+<!-- lead: 자동 메서드 추적을 붙인 뒤 p50은 거의 같았지만 CPU와 메모리, p99는 더 커졌어요. 새 JVM 27회와 측정 요청 24,300건의 조건·분모·짝지은 증감률을 공개하고, 이 수치를 운영 도입 판단에 쓰려면 무엇을 더 확인해야 하는지 정리해요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+
+<div class="obsv-wrap" style="overflow-wrap:anywhere;">
+<div class="obsv-series">
+  <div class="obsv-st">JJAM-TONG 개발기</div>
+  4편. 외부 프로젝트에 적용할 관측성 라이브러리 검증<br>
+  5편. 가상 스레드와 Netty와 Kafka 경계에서의 추적<br>
+  <b>6편. 계측 적용 전후의 비용을 27회 비교하기</b> &larr; 지금 이 글<br>
+  7편. 수용량과 자동 확장을 연결하는 검증 계획<br>
+  8편. 인프라와 자산과 보안을 연결하는 기업 운영 설계<br>
+</div>
+
+<p>자동 메서드 추적을 붙여 요청의 실행을 확인했어요. 그다음에는 다른 질문이 남았어요. “이걸 붙여 두면 애플리케이션은 얼마나 느려질까요?” 기능 검증에서 작업 실행 기록인 span이 보였다는 사실만으로는 비용을 설명할 수 없어요.</p>
+<p>앞선 작은 순수 Java 입력은 기준 호출이 너무 짧아서 적용 전후의 비율을 판정하지 않았어요. 이번에는 실제 HTTP 요청이 Redis·PostgreSQL·Kafka를 사용하는 별도 Boot 앱에서 비교했어요. 실행 모델 3종과 계측 구성 3종을 각각 새 JVM으로 3번씩 실행해 <b>27회, 측정 요청 24,300건</b>을 남겼어요.</p>
+<p>먼저 결과를 말하면 동시성 4의 미적용 대비 메서드 추적에서 중간 지연값인 p50 증가는 모델별 짝지은 증감률 중앙값으로 0.9~1.4%였어요. 그런데 HTTP 구간의 요청당 CPU는 21.8~29.1%, 프로세스 상주 메모리인 RSS의 최대 표본은 37.9~38.8% 증가했고, 표본 99%의 완료 경계인 p99 증가는 5.8~53.0%였어요. 이 숫자들은 같은 종류의 비용이 아니므로 하나만 골라 “가볍다”고 결론 내리지 않았어요.</p>
+
+<ul>
+  <li>계측을 추가한 비용과 플랫폼 전체의 비용을 어떻게 구분했을까요?</li>
+  <li>원시 지연·실패·CPU·메모리에 어떤 분모와 측정 구간을 사용했을까요?</li>
+  <li>반복별 중앙값과 짝지은 증감률 중앙값은 왜 서로 다를까요?</li>
+  <li>이번 관측값을 운영 예산이나 수용량으로 바꾸기 전에 무엇을 더 검증해야 할까요?</li>
+</ul>
+
+<h2>1. 계측을 끈 기준 앱에도 공통 검증 코드는 있어요</h2>
+<p>세 구성은 같은 업무 코드를 실행해요. 공통으로 빌드 식별 계약 JAR과 수동 문맥 검증 코드가 들어 있고, 관측 행을 DB에 쓰는 처리도 같아요. 바꾼 것은 외부 OpenTelemetry(OTel) 에이전트의 부착 여부와 선택 메서드 계측 설정이에요.</p>
+
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">표기</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">바꾼 조건</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">이 비교가 답하는 질문</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용·none</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">외부 javaagent 없음</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">공통 계약·수동 검증이 있는 기준 앱</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적·default</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">OTel의 기본 HTTP·JDBC·Kafka 계측</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적을 추가한 관측 비용</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적·selected</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적에 선택 메서드 계측 추가</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적에 더한 메서드 계측 비용과 기준 앱 대비 비용</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>선택 범위는 합성 앱의 <code>ProbeService.create/publish/accept</code>와 MVC·Netty controller의 <code>create</code>예요. 모든 메서드를 전부 계측한 구성이 아니고, 정확한 overload 실행 식별과 Boot 정적 색인의 결합을 검증한 입력도 아니에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/METHOD-OBSERVABILITY-RESULTS.md">앞선 기능 검증과 선택 계측의 범위</a>를 그대로 이어받았어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ JJAM-TONG 전체를 제거한 앱과의 차이는 아니에요</div>
+  기준 앱에도 빌드 계약과 수동 검증 코드가 있어요. 프로파일러·CMDB·SIEM 수집, 별도 정적 분석 프로세스의 비용도 이번 숫자에 들어 있지 않아요. 이 결과는 이 합성 앱에 OTel 에이전트·선택 메서드 계측을 추가한 차이를 뜻해요.
+</div>
+
+<p><span class="obsv-mark">기본 추적/미적용, 메서드 추적/미적용, 메서드 추적/기본 추적의 세 비교를 따로 두었어요.</span> 마지막 비교가 없으면 에이전트의 기본 비용을 선택 메서드 계측의 추가 비용과 구분하기 어려워요. 도구·실행 모델의 제품 채택은 이 성능 비교와 별개로 남겨 두었어요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/decisions/0004-method-evidence-comparison.md">ADR 0004</a>도 제한된 비교 결과와 제품 선택을 구분해요.</p>
+
+<h2>2. 새 JVM 27회에 같은 순서를 적용했어요</h2>
+<p>MVC 일반 스레드·MVC 가상 스레드·Netty 각각에서 세 계측 구성을 비교했어요. 같은 JVM에서 에이전트를 붙였다 떼는 방식이 아니라, 매번 새 앱 컨테이너와 JVM을 만들었어요. 실행 순서는 반복별로 바꾸어 특정 구성이 항상 먼저 또는 마지막에 실행되는 조건을 줄였어요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 305" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
+<defs><marker id="jjam6-order-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
+<path d="M29 45 C230 42,463 47,670 44 C673 105,672 166,671 224 C463 227,230 223,31 226 C28 166,29 106,29 45 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
+<text x="61" y="80" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">반복 1</text><text x="185" y="80" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">미적용</text><text x="362" y="80" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">기본 추적</text><text x="549" y="80" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">메서드 추적</text>
+<path d="M264 73 C288 71,315 75,342 73" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/><path d="M456 73 C482 71,504 75,529 73" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/>
+<text x="61" y="140" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">반복 2</text><text x="185" y="140" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">기본 추적</text><text x="362" y="140" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">메서드 추적</text><text x="549" y="140" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">미적용</text>
+<path d="M294 133 C309 131,325 135,342 133" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/><path d="M482 133 C498 131,511 135,529 133" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/>
+<text x="61" y="200" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">반복 3</text><text x="185" y="200" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">메서드 추적</text><text x="362" y="200" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">미적용</text><text x="549" y="200" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">기본 추적</text>
+<path d="M314 193 C323 191,333 195,342 193" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/><path d="M432 193 C464 191,497 195,529 193" fill="none" stroke="#3d3a34" stroke-width="1.9" marker-end="url(#jjam6-order-arrow)"/>
+<text x="350" y="264" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">각 칸은 새 JVM: 실행 모델 3종에 적용해 총 27회예요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 반복별 순서를 회전했지만 공유 인프라와 시간에 따른 편차가 없어지는 것은 아니에요</div>
+
+<p>앱은 Spring Boot 4.1.2와 JDK 21.0.13+9-LTS, target revision <code>1707e7c9e01e19d52bb90fbf13cb70414d5d7a6d</code>·build <code>method-agent-b1</code>로 고정했어요. 에이전트는 2.33.1이에요. 최종 JAR과 Docker 이미지·설정·측정기 해시를 고정했고, 준비 검증에서 실제 앱의 JAR 해시가 외부 빌드 정보 파일(sidecar)에 기록한 JAR 해시와 일치하는지도 확인했어요.</p>
+
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">조건</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">고정한 값과 범위</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">앱별 자원</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1 CPU·512MiB, JVM -Xms64m -Xmx192m</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">연결·작업 제한</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">DB 연결 풀의 최대 연결 수 2개, 앱 동시 작업 최대 4개</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">매 JVM 준비</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">HTTP 건강 확인과 Kafka partition 할당 확인 후 사전 업무 검증 1건</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">준비 호출</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">warmup 100건, 동시 작업자 최대 4개, 후속 DB 효과 완료 대기</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">측정 호출</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">작업자 1개로 300건, 다음에는 작업자 4개로 600건</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">업무 입력</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">각 요청의 DB 대기 5ms, Redis 저장·조회, outbox·Kafka 처리</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">에이전트 두 구성</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">always_on, logging-otlp, metrics/log exporter는 none</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">span 내보내기 설정</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">SDK 큐 용량은 span 8,192개, 한 번에 전송하는 묶음은 최대 span 512개, 주기 100ms</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 환경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Docker Desktop 29.5.3, Linux aarch64, cgroup v2, kernel 6.12.76-linuxkit</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">VM에 보이는 자원</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">15 vCPU·8,320,815,104 bytes, 약 7.75GiB</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>always_on</code>은 추적 샘플링 설정이에요. 이번에는 <code>logging-otlp</code>로 스팬을 OTLP 형식의 JSON 로그로 출력하고 컨테이너 로그를 수집했어요. <code>metrics/log exporter = none</code>은 별도 메트릭·로그 신호의 내보내기를 끈 설정이며, 추적 스팬을 로그 형태로 출력하는 경로와 구분해요. 설정의 역할은 <a href="https://opentelemetry.io/docs/languages/java/configuration/#properties-exporters">OTel Java SDK 설정 문서</a>에서도 확인할 수 있어요. 이 실험은 외부 Collector·저장 백엔드까지 전송하고 처리하는 비용을 포함하지 않아요. 샘플링 설정만으로 전송 유실이 없다고 판단하지도 않아요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: warmup과 JIT</div>
+  Warmup은 측정 전에 같은 업무를 미리 실행하는 준비 호출이에요. JIT는 JVM이 실행 중 코드를 최적화하는 방식이에요. 준비 호출을 100번으로 맞췄다고 최적화가 완전히 안정됐음을 보장하지는 않아요.
+</div>
+
+<div class="obsv-code">측정 횟수 = 실행 모델 3종 × 계측 구성 3종 × 독립 JVM 3회 = 27회
+측정 요청 = 27 × (동시성 1의 300건 + 동시성 4의 600건) = 24,300건
+warmup 요청 = 27 × 100 = 2,700건
+사전 업무 검증 = 27 × 1 = 27건
+전체 업무 입력 = 24,300 + 2,700 + 27 = 27,027건</div>
+<p>측정 요청 수와 독립 JVM 반복 수는 다른 분모예요. 짧은 pilot 3회는 본 결과에서 제외했어요. 위 환경과 설정·해시는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/execution-performance-results.json">공개 원시 측정·자원 결과 JSON</a>에 그대로 남겼어요.</p>
+
+<h2>3. 응답을 기다리는 부하에서 무엇을 측정했을까요?</h2>
+<p>부하 작업자는 요청 하나의 응답을 읽고 나서 다음 요청을 보내요. 각 작업자는 자신의 HTTP 연결을 유지해 재사용하고, 작업자 수를 1개 또는 4개로 고정했어요. 이 조건에서 처리한 고정 요청 수와 실제 경과 시간을 기록했어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: closed-loop 부하</div>
+  이전 요청의 완료를 기다린 뒤 다음 요청을 보내는 방식이에요. 응답이 느려지면 다음 요청도 늦게 시작하므로, 초당 같은 수의 요청이 계속 도착하는 조건과 달라요.
+</div>
+
+<p>따라서 이번 req/s는 해당 동시성에서 성공한 요청 수를 실제 HTTP 부하 구간의 시간으로 나눈 값이에요. 최대 수용량이나 고정 도착률에서의 응답 지연을 뜻하지 않아요. 서버가 느려져도 외부에서 요청이 계속 들어오는 상황은 별도 입력이 필요해요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: p50·p95·p99와 nearest-rank</div>
+  P95는 표본의 95%가 그 시간 안에 완료됐다는 뜻이에요. 이번에는 지연을 정렬한 뒤 올림(비율 × 표본 수)번째 값을 택하는 nearest-rank 방식을 사용했어요. 서로 다른 실행의 원시 표본을 한데 합쳐 분위수를 만들지는 않았어요.
+</div>
+
+<p>다음 표는 <b>각 실행의 성공 응답 분위수를 먼저 구한 뒤, 같은 구성의 JVM 3개에서 얻은 값을 다시 중앙값으로 요약한 것</b>이에요. 밀리초 표시는 읽기 편하게 반올림했어요. 동시성 1과 4는 같은 JVM에서 순서대로 실행했으므로, 앞선 부하가 뒤 실행의 앱 상태에 미친 영향까지 제거한 실험은 아니에요.</p>
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">모델</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">동시성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p50 ms</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p95 ms</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p99 ms</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">성공 req/s</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8.69</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">10.25</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.88</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">111.9</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8.85</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">10.35</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.88</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">109.6</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8.83</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">10.54</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">12.14</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">110.6</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">14.86</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">22.90</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">32.93</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">262.5</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">14.98</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">26.82</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">44.56</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">245.8</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">15.07</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">24.25</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">50.37</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">248.8</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8.91</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.22</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">14.17</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">105.1</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">9.07</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.59</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">12.98</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">105.6</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">9.15</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.37</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">12.79</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">104.8</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">16.21</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">24.80</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">36.45</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">245.0</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">16.54</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">29.31</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">47.38</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">228.5</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">16.55</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">26.78</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">43.03</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">229.1</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">9.03</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.23</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.90</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">107.3</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">9.10</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.25</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">12.12</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">103.5</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">9.19</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.57</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">12.27</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">102.8</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">15.41</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">24.78</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">37.50</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">251.3</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">15.55</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">27.90</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">47.27</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">241.4</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">15.46</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">25.83</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">40.24</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">245.2</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>HTTP 지연은 요청을 보내기 시작한 시점부터 응답 본문을 끝까지 읽은 시점까지예요. 응답 JSON의 검증과 로컬 JSONL 기록은 이 지연 밖에 있지만, 작업자의 전체 실행 시간에는 들어가므로 처리량 분모에는 포함돼요. 상태 코드·전송 여부·지연·검증 오류를 요청마다 원시값으로 남겼어요.</p>
+<p>전체 완료 응답의 분위수와 성공 응답만의 분위수도 따로 구했어요. 예를 들어 빠른 429 응답이 많이 나와 전체 p95가 낮아져도, 이를 계측 비용이 작다는 성공으로 받으면 안 돼요. 타임아웃과 전송하지 못한 표본도 계획 요청 수·전송 수·완료 응답 수·성공 수에서 구분했어요. 이번 본 측정의 24,300건은 모두 성공했고, 이 오류 경계를 검증하는 별도 검사도 유지했어요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/test_execution_performance.py">실패 표본과 분모를 검사하는 회귀 테스트</a>에 그 입력이 있어요.</p>
+<p><span class="obsv-mark">표의 req/s와 p99는 같은 동시성 안에서 계측 전후를 비교하는 값이지, 세 서버의 운영 성능 순위를 정하는 값이 아니에요.</span></p>
+
+<h2>4. 중앙값의 비율과 비율의 중앙값을 구분했어요</h2>
+<p>표에서 p50 중앙값 두 개를 나누면 적용 비용이 바로 나올 것 같아요. 그런데 이번 증감률은 다른 순서로 계산했어요. 같은 모델·동시성·반복 번호의 기준 구성과 비교 구성을 먼저 짝지은 뒤, 반복별 증감률 3개의 중앙값을 구했어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 짝지은 증감률</div>
+  같은 반복 번호의 두 구성을 비교한 변화율이에요. 반복마다 비교값/기준값을 계산한 뒤 중앙값을 취하므로, 각 구성 중앙값을 먼저 나눈 결과와 일반적으로 같지 않아요.
+</div>
+
+<div class="obsv-code">반복 r의 증감률 = (비교 구성의 값[r] / 기준 구성의 값[r] - 1) × 100
+대표 증감률 = median(반복 1의 증감률, 반복 2의 증감률, 반복 3의 증감률)
+
+각 구성의 대표값 = median(실행 1의 값, 실행 2의 값, 실행 3의 값)
+대표값끼리 나눈 비율과 대표 증감률은 서로 다른 계산이에요.</div>
+<p>실제 Netty·동시성 4의 p50이 좋은 예예요. 표의 원래 중앙값은 미적용 15.407041ms, 메서드 추적 15.456333ms예요. 이 두 중앙값으로 계산한 증감률은 약 +0.32%지만, 짝지은 세 증감률은 약 +1.0608%·+0.3199%·+0.9147%여서 대표 증감률은 +0.9147%예요. 표를 반올림해서 생긴 차이가 아니라 집계 순서가 다른 결과예요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 265" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
+<defs><marker id="jjam6-paired-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
+<path d="M31 50 C135 47,253 52,359 49 C362 94,361 138,360 181 C253 184,135 180,33 183 C30 138,31 94,31 50 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
+<text x="195" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">Netty·동시성 4의 p50 변화</text>
+<text x="195" y="116" text-anchor="middle" font-family="Menlo, monospace" font-size="16" fill="#3d3a34">r1: +1.0608%</text>
+<text x="195" y="143" text-anchor="middle" font-family="Menlo, monospace" font-size="16" fill="#3d3a34">r2: +0.3199%</text>
+<text x="195" y="170" text-anchor="middle" font-family="Menlo, monospace" font-size="16" fill="#3d3a34">r3: +0.9147%</text>
+<path d="M366 116 C387 114,408 118,430 116" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#jjam6-paired-arrow)"/>
+<path d="M439 67 C510 64,593 69,666 66 C669 96,668 127,667 157 C593 160,510 156,441 159 C438 127,439 97,439 67 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
+<text x="552" y="103" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">3개 비율의 중앙값</text>
+<text x="552" y="139" text-anchor="middle" font-family="Menlo, monospace" font-size="21" fill="#3d3a34">+0.9147%</text>
+<text x="350" y="231" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">대표 p50 두 개로 계산한 증감률 +0.32%와는 계산 순서가 달라요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 같은 반복의 차이를 먼저 계산하고 세 차이의 중앙값을 취했어요</div>
+
+<p>동시성 4의 세 비교는 아래와 같아요. 양수인 지연·CPU·메모리는 비용 증가를 뜻하고, 양수인 성공 처리량은 성공 요청 수/초 증가를 뜻해요. 기호의 의미가 반대인 지표를 한 점수로 합치지 않았어요.</p>
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">모델</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">기준 → 비교</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p50</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p95</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">p99</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">HTTP CPU/성공</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">표본 RSS</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">성공 req/s</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+0.9%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+14.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+63.2%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+38.4%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+38.6%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-6.4%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.4%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+9.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+53.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+29.1%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+37.9%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-5.2%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-0.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-10.5%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+12.6%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-5.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-1.2%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.2%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+16.6%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+41.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+28.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+36.6%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-4.9%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+9.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+18.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+27.7%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+38.2%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-4.6%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+0.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-6.6%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-10.4%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+3.9%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+0.2%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.2%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+11.5%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+32.4%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+18.9%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+38.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-4.1%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+0.9%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+1.7%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+5.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+21.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+38.8%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-0.7%</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적 → 메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-0.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-7.3%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-23.5%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+3.5%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">-0.0%</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">+3.7%</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>반복 간 범위도 봐야 해요. MVC 일반의 미적용 대비 메서드 추적 p99 증감률 중앙값은 +53.0%였지만, 세 반복의 범위는 -5.3~+85.8%였어요. MVC 가상은 중앙값 +18.0%에 -3.3~+41.5%, Netty는 중앙값 +5.8%에 +1.4~+7.3%였어요. 이 편차를 지우고 대표값만 운영 예측치로 쓰지 않았어요.</p>
+<p>일부 지표에서 메서드 추적이 기본 추적보다 낮게 나온 것도 그대로 남겼어요. 예를 들어 MVC 일반·동시성 4의 HTTP CPU 증감률 중앙값은 약 -5.0%였지만 p99는 +12.6%였어요. 이를 메서드 계측이 CPU를 줄이는 기능이라고 해석하지 않았어요. <span class="obsv-mark">독립 JVM 3회는 관측된 차이와 편차를 보여 주지만, 통계적 유의성이나 원인을 확정하지는 못해요.</span></p>
+
+<h2>5. HTTP가 끝나도 CPU 작업이 끝난 것은 아니에요</h2>
+<p>HTTP 응답은 outbox 저장 뒤에 돌아올 수 있어요. Kafka 발행과 소비 효과, span을 내보내는 비동기 작업은 그 뒤에도 실행될 수 있어요. HTTP 요청 지연만 기록하면 이 후속 비용을 놓칠 수 있어서 CPU의 측정 구간을 나누었어요. 후속 효과 완료 뒤 추가로 기다리는 구간(tail)도 별도로 두었어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: cgroup CPU와 throttling</div>
+  Cgroup은 이번 앱 컨테이너의 자원 사용량과 제한을 읽는 단위예요. CPU 사용 증가분과 함께, CPU quota 때문에 실행이 제한된 시간·횟수도 읽었어요. 이 앱 밖의 DB·Redis·Kafka나 부하 클라이언트 CPU는 포함하지 않아요.
+</div>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 295" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
+<defs><marker id="jjam6-window-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
+<path d="M40 61 C158 58,280 63,399 60 C402 83,401 107,400 129 C280 132,158 128,42 131 C39 107,40 83,40 61 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4"/>
+<path d="M404 61 C448 58,489 63,529 60 C532 83,531 107,530 129 C489 132,448 128,406 131 C403 107,404 83,404 61 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
+<path d="M536 61 C574 58,615 63,655 60 C658 83,657 107,656 129 C615 132,574 128,538 131 C535 107,536 83,536 61 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
+<text x="220" y="91" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#4a7fb5">고정 요청의 HTTP 부하</text>
+<text x="220" y="117" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">마지막 응답까지 걸린 시간</text>
+<text x="467" y="91" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">DB 효과</text><text x="467" y="117" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">완료 대기</text>
+<text x="596" y="91" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">고정 대기</text><text x="596" y="117" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">0.5초</text>
+<path d="M43 160 C148 157,282 162,398 159" fill="none" stroke="#4a7fb5" stroke-width="2.3" marker-end="url(#jjam6-window-arrow)"/>
+<text x="220" y="189" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#4a7fb5">HTTP CPU 구간</text>
+<path d="M43 211 C222 208,451 213,655 210" fill="none" stroke="#3d3a34" stroke-width="2.3" marker-end="url(#jjam6-window-arrow)"/>
+<text x="350" y="243" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">완료 CPU 구간: HTTP + 후속 효과 + 고정 대기</text>
+<text x="350" y="278" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">대기 뒤에도 exporter 큐가 비었음을 증명한 것은 아니에요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 3. HTTP 구간과 후속 처리·고정 대기를 포함한 완료 구간을 구분했어요</div>
+
+<div class="obsv-code">CPU ms/성공 요청 = (끝 usage_usec - 시작 usage_usec) / 1,000 / 성공 요청 수
+평균 사용 코어 수 = CPU 사용 증가분(µs) × 1,000 / 측정 시작·종료 사이의 실제 경과 시간(ns)
+
+HTTP CPU 구간: 구간 시작 자원값 → HTTP 응답 완료 뒤 자원값
+완료 CPU 구간: 같은 시작 자원값 → DB 효과 완료 + 고정 0.5초 뒤 자원값
+추가 대기 CPU 구간: DB 효과 완료 시점의 자원값 → 고정 0.5초 뒤 자원값</div>
+<p>CPU는 개별 요청의 독점 사용 시간이 아니라 해당 앱 cgroup의 구간 증가분이에요. 같은 구간에서 실행된 예약 작업·Kafka 처리와 자원 표본을 읽는 shell·cat 비용도 들어 있어요. 측정 시작·종료 사이의 실제 경과 시간에는 경계에서 docker exec로 자원값을 읽는 시간도 포함돼요. 완료 응답 수로 나눈 값과 성공 응답 수로 나눈 값도 구분했어요.</p>
+<p>다음은 동시성 4에서 얻은 JVM 3개 각각의 지표를 중앙값으로 요약한 표예요. HTTP CPU와 완료 CPU의 차이를 exporter만의 비용이라고 차감하지 않아요. 뒤 구간에는 Kafka·DB 후속 작업과 고정 대기도 같이 들어 있기 때문이에요.</p>
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">모델</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">HTTP CPU ms/성공</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">완료 CPU ms/성공</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">표본 RSS MiB</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">표본 cgroup MiB</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">CPU 제한 시간 s</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">2.66</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4.36</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">270.0</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">253.6</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.253</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.65</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5.64</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">374.3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">365.0</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.794</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.47</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5.78</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">374.5</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">364.4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.687</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">2.83</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4.86</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">272.2</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">254.6</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.138</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.65</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">6.08</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">371.0</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">360.9</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.332</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.62</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">6.21</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">376.2</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">365.3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.244</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.02</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4.87</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">266.0</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">248.8</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.525</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.76</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5.73</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">368.1</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">359.0</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.796</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.61</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5.73</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">366.4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">357.2</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0.683</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>표 마지막 열은 HTTP 구간의 <code>throttled_usec</code> 증가분을 초로 바꾼 중앙값이에요. 실행이 제한된 횟수와 CPU 제어 주기 수 증가분도 해당 시점에 읽은 원시 자원값으로 남겼어요. Warmup은 이 측정 구간 앞에 있고, 기동 때의 누적 CPU와 종료 시간은 별도로 보관했어요. 종료 중 최종 전송에 사용한 CPU까지 측정했다고 하지는 않았어요. 측정 구간을 여는 위치는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/execution_performance.py">성능 비교 실행기</a>에서 확인할 수 있어요.</p>
+
+<h2>6. 메모리와 기동 시간도 별도 비용이에요</h2>
+<p>p50의 작은 증가는 낮은 메모리 비용을 보장하지 않아요. 위 표에서 미적용 앱의 최대 표본 RSS 중앙값은 약 266~272MiB였고, 메서드 추적 구성은 약 366~376MiB였어요. 이 역시 동시성 4·이번 JVM 설정에서 얻은 값이에요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: RSS, VmHWM, memory.current</div>
+  VmRSS는 Java 프로세스의 실제 메모리 상주량을 읽은 값이고, VmHWM은 프로세스 생애의 최대 상주량이에요. memory.current는 컨테이너의 메모리 사용량이에요. 세 값은 Java heap 크기와도 다르고, 서로 같은 측정값도 아니에요.
+</div>
+
+<p>약 1초 간격의 표본과 각 측정 구간 경계에서 읽은 자원값 중 VmRSS·memory.current의 최대값을 취했어요. 표본 사이의 순간적인 최대 사용량은 놓칠 수 있어요. 프로세스 생애의 VmHWM도 따로 남겼고, 이를 각 측정 구간에서 새로 발생한 최대값으로 바꾸어 쓰지 않았어요. 서로 따로 취한 최대값을 같은 시점의 메모리로 더하거나 빼서 에이전트 heap 사용량으로 추정하지 않았어요.</p>
+<p>시작은 Docker 실행 명령부터 HTTP 건강 확인 응답을 관측한 시점까지 측정했어요. Kafka partition이 소비자에게 할당된 시점도 따로 관측했어요. HTTP 포트가 열렸다는 사실만으로 Kafka 업무 준비까지 완료됐다고 간주하지 않았어요.</p>
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">모델</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">HTTP 준비 s</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">Kafka 할당 관측 s</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4.23</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.61</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.87</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.41</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 일반</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.92</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.37</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3.97</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.42</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.78</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.51</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">MVC 가상</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.66</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.38</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4.03</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.23</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">기본 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.65</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">11.10</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Netty</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">7.58</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">10.95</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>기동 시간도 각 구성의 JVM 3개 중앙값이고 준비 상태 확인 주기의 영향을 받아요. 메서드 추적을 켠 앱에서 HTTP 준비가 약 7.6~7.9초였다는 이번 결과는, 모든 배포 환경의 readiness 시간이나 자동 확장 완료 시간을 보장하는 숫자가 아니에요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ p50이 약 1% 늘었다고 전체 비용도 약 1%인 것은 아니에요</div>
+  동시성 4에서 요청당 HTTP CPU 증가의 모델별 중앙값은 21.8~29.1%, 최대 표본 RSS 증가는 37.9~38.8%였어요. 이 값에는 각각 다른 분모와 경계가 있어요. 이번에는 CPU profile이나 GC·heap 분석을 하지 않았으므로 원인을 특정 코드·큐·메모리 영역 하나로 단정하지 않아요.
+</div>
+
+<p>1 CPU 제한은 앱마다 적용한 값이고, VM의 15 vCPU는 DB·Kafka·Redis와 기존 앱이 함께 사용하는 환경의 자원이에요. 앱 cgroup의 CPU·메모리에는 별도 인프라나 Docker VM 전체 비용이 들어 있지 않아요. 따라서 이 표를 클러스터 전체 비용이나 운영 인프라 견적에 바로 대입하지 않았어요.</p>
+
+<h2>7. 빨리 끝난 요청이 실제로 일을 끝냈는지도 봤어요</h2>
+<p>HTTP 201만 확인하고 측정을 끝내면 Kafka 발행이 밀리거나 소비 효과가 빠진 구성도 빠르게 보일 수 있어요. 각 JVM은 고유한 실행 mode와 소비자 그룹을 쓰고, 구간마다 이전 요청의 outbox 발행과 효과 행 처리가 끝날 때까지 기다렸어요. 기존 데이터나 소비 offset을 지우고 맞춘 결과는 아니에요.</p>
+<p>검사 대상도 성공 ID만으로 제한하지 않았어요. 전송한 모든 합성 ID를 보존했어요. 타임아웃 뒤 DB 커밋이 일어나면 그 ID도 후속 처리에 포함해야 해요. 반대로 outbox가 없다는 이유만으로 서버 작업이 이미 끝났다고 판단하지 않도록, 응답이 없는 전송 ID의 요청 정리 기록도 함께 확인하는 판정을 두었어요.</p>
+
+<div style="overflow-x:auto;">
+<table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">검사 항목</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">본 실행에서 확인한 값</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">확대하지 않은 주장</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">측정 요청</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">24,300건 모두 성공</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">운영 트래픽의 오류율 0 보장</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">준비·측정 전체 업무</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">27,027개 입력의 발행·효과 행 확인</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">분산 시스템의 exactly-once 보장</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">중복·재시도·자원 표본 오류</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">본 실행에서는 없음</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">모든 장애에서 발생하지 않음</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">에이전트 두 구성</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">입력에 대응하는 HTTP 추적 18,018개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">SDK 생성량·전체 전송 유실률</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">메서드 추적 구성</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">선택 create 실행 9,009개 확인</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">모든 메서드·정확한 overload의 관측</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">대조 구성</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">미적용의 agent span 0개, 기본 추적의 선택 메서드 span 0개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">앱에 공통 관측 코드가 전혀 없음</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>27회 모두 비교 조건을 충족했어요. 실패 응답·중복·재시도·자원 표본 오류가 있거나 기대한 HTTP·선택 메서드 근거가 빠진 구성은 정상 성능 비교에서 제외하도록 만들었어요. 값을 버리는 것이 아니라 원시값과 오류를 보존하고 비교 자격을 따로 표시하는 방식이에요.</p>
+<p>수집 로그에서 특정 입력의 HTTP 원격 부모와 선택한 create 실행을 대조했어요. 이 대조는 앱 종료 때 내보낸 로그까지 읽은 결과예요. 각 측정 구간의 고정 대기 종료 순간에 이미 모든 span이 나왔다는 증거와는 달라요. 기대 입력의 근거가 빠지면 부분 수집으로 처리하고, 생성량·SDK 큐·전송 구간의 실제 유실량은 알 수 없는 값으로 남겼어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ DB 효과 완료와 exporter 큐 비움은 다른 조건이에요</div>
+  모든 구성에 후속 효과 완료 뒤 같은 0.5초 대기를 적용했고 그 CPU를 따로 보관했어요. 이 대기는 exporter 큐가 비었음을 증명하지 않아요. 종료 때의 최종 전송도 별도이므로 완료 CPU를 “모든 관측 작업이 끝날 때까지의 총비용”으로 부르지 않았어요.
+</div>
+
+<p>비교 실행기 자체의 실패 경계도 확인했어요. 독립 코드 검토에서 정리 중 stop·inspect 예외가 발생하면 결과 저장이나 컨테이너 제거가 건너뛰어질 수 있는 문제, 자원 파싱 오류가 sampler 스레드에서만 끝나는 문제를 발견했어요. 소유권이 확인된 컨테이너만 정리하고, 정리 실패·파싱 실패가 결과와 비교 자격에 반영되도록 고친 뒤 본 측정을 진행했어요. 원래 pilot과 본 실행의 측정기 해시는 구분해서 보존했어요.</p>
+<p>원시 지연·상태 배열과 자원 counter, artifact·이미지·agent·설정 해시는 공개 결과에 있어요. SQL·요청 본문·소스·인수·반환 본문·인증정보는 공개하지 않았어요. 재요약은 해시와 현재 판정기를 확인하는 작업이고 앱을 다시 실행하는 작업이 아니에요. 공개 결과 문서는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/EXECUTION-PERFORMANCE-RESULTS.md">측정 정의와 검토·재현 기록</a>을 함께 연결해 두었어요.</p>
+
+<h2>8. 앞으로 검증할 과제: 허용 비용과 운영 입력을 정해야 해요</h2>
+<p>기존 비교 계획에는 지연 증가 20%를 예산의 참고선으로 삼는 제안이 있었어요. 이를 이번 p50 증감률 중앙값에만 적용하면 미적용 대비 12개 비교에서 초과한 경우는 0개예요. 하지만 이것은 이번 입력의 p50에 참고선을 대입한 결과일 뿐이에요. CPU·메모리·p95·p99의 허용 기준도 아니고 운영 적용 승인도 아니에요. 원래 비교 질문과 예산 제안은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/CODE-ANALYSIS-COMPARISON.md">코드 분석·계측 비교 계획</a>에 있어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 비용 예산은 지표와 실패 조건까지 함께 정해요</div>
+  “20% 이내”만 적으면 어떤 부하·분위수·자원·오류율에서 판단할지 빠져요. 앞으로는 대표 업무·도착률·성공 조건을 정하고 p95/p99, CPU/성공 요청, RSS·기동 시간, 수집 범위의 허용값을 각각 토론해야 해요. 지금 관측한 값이 곧 그 허용값은 아니에요.
+</div>
+
+<p>먼저 CPU 중심 작업과 DB·외부 호출이 다른 비중으로 섞인 입력을 추가해야 해요. 이번 5ms DB 대기·검증 행 쓰기·공유 DB 풀의 결과가 실제 게시판이나 여러 MSA 업무를 대표하는지 확인해야 해요. Warmup·반복 수·실행 순서를 바꾸고 원시 분포와 계측 범위가 유지되는지도 봐야 해요.</p>
+<p>그다음에는 외부 도착률을 고정한 부하와 지연 급증·오류·재시도·큐 누적을 함께 검사해야 해요. 응답이 느려져도 입력이 줄지 않는 상황에서 업무와 관측의 제한이 어떻게 작동하는지 확인해야 수용량 질문에 답할 수 있어요. 공유 DB·Kafka·Redis의 비용과 경쟁도 별도 자원으로 측정해야 해요.</p>
+<p>관측 경로에서는 수집기 장애·네트워크 지연·exporter 큐 압박·샘플링을 넣고, 업무 결과와 부분 수집 표시가 맞는지 검사해야 해요. 이번 SDK outbox 문맥 단절과 Redis span 부재도 남아 있어요. 메서드 계측 범위를 늘렸을 때의 비용, 실제 앱의 정확한 메서드 식별·프로파일 연계 역시 추가 입력이 필요해요.</p>
+<p>운영 환경에서는 기동·종료·복원·롤링 업그레이드와 자동 확장, 테넌트 권한·공정성, Kubernetes·AWS 자원 및 CMDB·SIEM 연동의 자원 예산을 함께 검증해야 해요. 모두 플랫폼의 구현 대상이지만 이번 로컬 비교가 그 지원을 증명하는 것은 아니에요. <span class="obsv-mark">계측이 보이는지와 감당할 수 있는지를 같은 업무 조건에서 함께 검증하는 것이 이 비교의 목적이에요.</span></p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>새 JVM 27회·측정 요청 24,300건에서 선택 계측의 차이를 확인했지만, 작은 p50 증가만으로 CPU·RSS·p99 비용까지 작다고 판정하지 않았어요.</b><br><br>
+  성공 조건과 원시 표본을 보존하고 HTTP·후속 완료·수집의 경계를 구분해야 숫자를 제대로 읽을 수 있어요. 관측 기능의 도입 판단에는 보이는 근거와 지불한 비용이 함께 필요해요.
+</div>
+</div>

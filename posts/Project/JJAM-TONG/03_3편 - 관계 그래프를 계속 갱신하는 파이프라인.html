@@ -1,0 +1,211 @@
+<!-- tags: 폴링, 웹훅 재전송, reconciliation, lease fencing, Git 색인 -->
+<!-- lead: 변경 알림을 놓친 뒤 현재 관계는 복구됐지만 중간 이력은 남지 않았어요. 폴링·이벤트·혼합 방식의 48회 합성 비교와 18회 Git 비교를 바탕으로, 원본 재확인과 작업 소유권·삭제·재등록의 판정 기준을 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">JJAM-TONG 개발기</div>
+  1편. 코드 관측성에서 시작한 플랫폼 기획<br>
+  2편. 코드와 실행을 같은 버전의 근거로 연결하기<br>
+  <b>3편. 관계 그래프를 계속 갱신하는 파이프라인</b> &larr; 지금 이 글<br>
+  4편. 외부 프로젝트에 적용할 관측성 라이브러리 검증<br>
+  5편. 가상 스레드와 Netty와 Kafka 경계에서의 추적<br>
+</div>
+
+<p>게시판 서비스의 새 버전이 배포됐는데, 플랫폼에는 이전 코드와 자원 관계가 남아 있다고 해 볼게요. 사람이 관계를 고칠 때까지 기다리면 가장 바쁜 장애 조사 시간에 가장 오래된 화면을 읽게 돼요. 처음 연결을 잘하는 일과, 그 뒤의 변경을 계속 정확하게 반영하는 일은 별도 문제였어요.</p>
+<p>JJAM-TONG에서는 주기적으로 원본을 읽는 방식과 변경 이벤트를 받는 방식, 두 방식을 결합하는 안을 비교했어요. 첫 합성 비교는 48회, 후속 Git 비교는 18회 실행했어요. 혼합 방식이 현재 상태를 회복하는 데 도움이 되는 조건을 확인했지만, <b>놓친 중간 변경을 모두 되찾는다는 결론은 나오지 않았어요.</b></p>
+<p>어떤 알림을 믿을지, 실패한 작업을 누가 다시 맡을지, 삭제와 연결 해제를 어떻게 구분할지까지가 이 글의 질문이에요. 여기서 검증한 결과는 Git 파일 경로와 파일 내용을 저장하는 Git 객체인 blob의 관계 색인이에요. 메서드 호출을 분석한 결과는 아니며, 메서드 호출 그래프와 실제 배포 버전을 연결하는 검증과도 구분해서 읽어야 해요.</p>
+<ul>
+<li>현재 관계를 갱신할 때 폴링·이벤트·혼합 방식은 무엇을 놓칠까요?</li>
+<li>48회와 18회 비교에서 관찰한 지연과 공백은 어떻게 달랐을까요?</li>
+<li>중복·중단·소유권 전환이 있어도 마지막 정상 결과를 어떻게 지킬까요?</li>
+<li>삭제·연결 회수·재등록과 과거 이력은 어떤 기준으로 다뤄야 할까요?</li>
+</ul>
+
+<h2>1. 최신 관계와 과거의 사건은 같은 자료가 아니에요</h2>
+<p>서비스 이름이 바뀌었다면 현재 카탈로그는 새 이름을 보여 줘야 해요. 하지만 이름이 바뀌기 전 요청을 조사할 때는 당시 이름과 배포, 담당 관계를 찾아야 해요. 현재 화면을 갱신했다는 이유로 이전 근거를 덮어쓰면 두 질문 중 하나만 답하게 돼요.</p>
+<p>원본도 한곳으로 정할 수 없었어요. Git은 읽은 commit의 코드 파일을 확인할 수 있어요. 그것만으로 실제 실행 중인 이미지나 담당 조직, 보안 이벤트까지 확정할 수는 없어요. 공급원마다 어느 범위의 주장을 확인했는지 남겨야 해요. 이 글에서 원본을 기준으로 삼는다는 말은 <b>해당 원본이 확인할 수 있는 범위 안에서 판단한다</b>는 뜻이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 원본 기준 정보 (source of truth)</div>특정 종류의 상태를 확인할 기준으로 삼는 자료예요. Git 파일, 실제 실행 자원, 담당자 선언은 서로 다른 공급원이 책임질 수 있어서 한 원본의 성공을 전체 연결 성공으로 바꾸지 않아요.</div>
+<p>관계에는 종류도 필요해요. 사람이 선언한 의존성과 코드에서 찾은 호출 후보, 실행에서 관측한 호출은 다른 근거예요. 처음부터 하나의 ‘연결됨’으로 합치면 어떤 질문에 사용할 수 있는지 알 수 없어요. JJAM-TONG의 제안은 공급원의 주장과 출처를 보관하고, 그 위에서 조회용 관계를 만드는 방식이에요. 모든 원본을 중앙에 복제할지, 필요한 근거와 참조를 함께 보관할지는 아직 비교할 대안이에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/OSS-ARCHITECTURE-COMPARISON.md">근거 종류와 보관 대안</a>에 이 구분을 정리했어요.</p>
+<p><span class="obsv-mark">현재 상태로 수렴하는 일과 과거 사건을 빠짐없이 보관하는 일은 다른 성공 조건이에요.</span> 이 구분을 먼저 하지 않으면 이벤트가 유실된 뒤 현재 원본을 다시 읽은 결과를 ‘이력 복구 완료’라고 잘못 부르게 돼요.</p>
+
+<h2>2. 폴링과 이벤트를 비교하기 전에 이벤트의 의미부터 나눴어요</h2>
+<p>폴링은 일정에 따라 원본을 다시 확인해요. 알림이 없어도 원본이 살아 있으면 현재 상태를 확인할 기회가 생겨요. 대신 다음 확인 전까지 지연이 남고, 변경이 없어도 확인 비용이 들어요. 조회 사이에 생겼다가 사라진 상태는 지금 시점의 스냅샷(snapshot)만 읽어서는 알 수 없어요. 여기서 스냅샷은 특정 버전에서 확인한 파일·관계를 묶은 결과예요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 폴링과 재확인 (polling, reconciliation)</div>폴링은 정해진 시점에 원본을 확인하는 실행 방식이에요. 재확인은 원본 버전과 현재 게시한 결과를 비교하고 필요한 갱신을 수행하는 작업이며, 일정이나 변경 알림 모두 이 작업을 요청할 수 있어요.</div>
+<p>이벤트에는 서로 다른 두 의미가 있어요. 하나는 이벤트 본문 자체를 근거로 적용하는 방식이에요. 다른 하나는 ‘원본을 확인할 일이 생겼다’는 힌트만 전달하는 방식이에요. 후자는 알림을 받아도 원본이 중단되면 새 상태를 확인할 수 없어요. 앞선 실험의 이벤트와 후속 실험의 hints를 같은 이름으로 묶으면 장애 결과가 모순돼 보여요.</p>
+<div class="obsv-table-scroll" style="overflow-x:auto;margin:0 0 22px;"><table style="border-collapse:collapse;width:100%;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">방식</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">빠르게 할 수 있는 일</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">별도로 해결할 문제</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">주기적 조회</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">알림 없이 현재 원본을 재확인해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">주기 전 지연, 불필요한 확인, 중간 이력 공백이 남아요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">본문 반영형 이벤트</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">수신한 변경 근거를 적용해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">유실·역순·중복과 본문의 유효 범위, 이벤트 원장 보존을 다뤄야 해요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">알림형 이벤트</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">원본 재확인을 앞당겨요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">원본을 읽어야 하므로 원본 장애와 알림 유실을 함께 고려해요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">혼합</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">알림으로 앞당기고 일정으로 현재 상태를 다시 확인해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">두 트리거의 병합, 재시도, 호출 예산, 중간 이력 수집은 따로 필요해요.</td></tr>
+</tbody></table></div>
+<div class="obsv-fig"><svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="두 트리거가 같은 원본 재확인 작업을 요청해요" style="width:100%;max-width:700px;height:auto;">
+<defs><marker id="jt3-trigger-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M190 80 C229.0 82,229.0 133,268 135" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-trigger-arrow)"/>
+<path d="M190 205 C229.0 207,229.0 158,268 160" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-trigger-arrow)"/>
+<path d="M430 145 C466.5 147,466.5 143,503 145" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-trigger-arrow)"/>
+<path d="M30 45 C83.33 43,136.67 47,190 45 C192 68.33,189 91.67,190 115 C136.67 117,83.33 113,30 115 C28 91.67,32 68.33,30 45 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="110.0" y="75.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">변경 알림</text>
+<text x="110.0" y="99.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">확인을 앞당김</text>
+<path d="M30 170 C83.33 168,136.67 172,190 170 C192 193.33,189 216.67,190 240 C136.67 242,83.33 238,30 240 C28 216.67,32 193.33,30 170 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="110.0" y="200.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">주기적 확인</text>
+<text x="110.0" y="224.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">누락 후 재확인</text>
+<path d="M270 105 C323.33 103,376.67 107,430 105 C432 131.67,429 158.33,430 185 C376.67 187,323.33 183,270 185 C268 158.33,272 131.67,270 105 Z" fill="#fffdf7" stroke="#c07f18" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="350.0" y="140.0" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">보류 작업 병합</text>
+<text x="350.0" y="164.0" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">현재 원본 확인</text>
+<path d="M505 105 C560.0 103,615.0 107,670 105 C672 131.67,669 158.33,670 185 C615.0 187,560.0 183,505 185 C503 158.33,507 131.67,505 105 Z" fill="#fffdf7" stroke="#2e6b41" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="587.5" y="140.0" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">완전한 결과</text>
+<text x="587.5" y="164.0" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">버전별 게시</text>
+<text x="350" y="280" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">알림 본문의 과거 commit을 현재 결과로 직접 게시하지 않아요</text>
+</svg></div><div class="obsv-figcap">그림 1. 두 트리거가 같은 원본 재확인 작업을 요청해요</div>
+<p>GitHub의 공식 안내도 실패한 webhook을 자동으로 재전송하지 않는다고 설명해요. 그래서 재전송과 별개로 현재 상태를 재확인할 경로를 검토했어요. 이 사실이 모든 공급원에 같은 폴링 주기를 적용해야 한다는 뜻은 아니에요. <a href="https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks">GitHub webhook 재전송 문서</a>를 직접 확인했고, 운영 주기와 이력 보존 범위는 별도 결정으로 남겼어요.</p>
+
+<h2>3. 48회 합성 비교에서는 실패한 체크포인트도 결과였어요</h2>
+<p>첫 비교는 X01~X16의 16개 시나리오에 poll·events·hybrid 세 전략을 적용한 48회 실행이에요. 같은 SQLite 저장소 계약과 합성 공급원을 사용한 단일 Python 프로세스 실험이었어요. 실제 GitHub·AWS·OTel을 통합한 실행이나 분산 성능 시험은 아니에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/RESULTS.md">48회 비교 결과</a>에는 ‘일치’뿐 아니라 ‘지연/누락’을 그대로 남겼어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 체크포인트 (checkpoint)</div>일정 중 미리 정한 시점에서 결과를 독립 기대값과 비교하는 지점이에요. 같은 지연이 여러 체크포인트에서 관찰될 수 있으므로 체크포인트 미달 수를 서로 다른 장애 수로 세지 않아요.</div>
+<div class="obsv-table-scroll" style="overflow-x:auto;margin:0 0 22px;"><table style="border-collapse:collapse;width:100%;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">장면</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">관측한 차이</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">그 차이의 의미</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X02 정상 변경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">poll은 즉시 시점에 미달하고 주기 뒤 일치했어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">최종 수렴만 보면 즉시 반영 지연이 가려져요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X03 이벤트 유실</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">events는 미달, poll과 hybrid는 일치했어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">합성 원본 재확인이 알림 누락 뒤 현재 상태를 찾았어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X04 원본 장애 중 이벤트</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">본문 반영형 events와 hybrid는 일치했어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">이 결과를 원본을 다시 읽는 hints의 장애 내성으로 옮길 수 없어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X06 일부 페이지 실패</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">poll·hybrid는 초기 미달 뒤 회복했고 events에는 미달이 남았어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">부분 실패와 재확인 기회를 따로 봐야 해요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X13 짧은 담당자 변경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">poll이 변경 구간을 놓쳤어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">현재 소유자 확인과 짧은 이력 보존의 차이가 드러났어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">X14 유실된 중간 변경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">세 전략 모두 중간 이력은 미달하고 현재 상태는 일치했어요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">현재 원본 재조회만으로 사라진 이력을 생성할 수 없었어요.</td></tr>
+</tbody></table></div>
+<p>같은 입력을 처리해도 남긴 데이터 양이 달랐어요. 합성 변경 부하에서 poll은 원본 조회 42회·페이지 210개, 근거 버전(revision) 51개를 기록했어요. events는 원본 조회 1회·페이지 5개, 근거 버전 210개와 수신 기록(inbox) 200행을 남겼어요. hybrid는 조회 42회·페이지 210개를 수행하면서 근거 버전 210개와 수신 기록 200행을 남겼어요.</p>
+<p>이 숫자는 ‘조회가 적은 전략이 항상 저렴하다’는 결론이 아니에요. 보존한 근거와 수신 기록이 달랐기 때문이에요. 소규모 로컬 실행 시간과 SQLite 파일 크기를 클라우드 비용이나 제품 처리량 순위로 바꾸지 않았어요. <span class="obsv-mark">비교하려는 지연과 이력 범위를 같게 놓아야 비용 차이도 설명할 수 있어요.</span></p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 현재 상태 일치가 전부 통과라는 뜻은 아니에요</div>X14에서는 최종 원본과 일치해도 중간 이력의 기대값을 만족하지 못했어요. 현재 관계 조회에는 쓸 수 있는 결과가, 사고 당시 담당자나 짧은 배포 이력의 완전한 증거는 아닐 수 있어요.</div>
+
+<h2>4. 실제 Git을 사용한 18회 비교에서도 중간 commit은 남지 않았어요</h2>
+<p>후속 비교에서는 합성 Java 파일을 넣은 실제 임시 Git 저장소와 같은 머신 안에서 통신하는 loopback HTTP 수신기를 사용했어요. poll·hints·hybrid를 같은 Python 프로세스 안에서 처리하는 구성(in-process)과 작업마다 자식 Python 프로세스를 한 번 새로 띄우는 구성(one-shot subprocess)에서 각각 세 번 반복했으니 18회예요. 모두 같은 포함 경로와 파일·blob 색인 계약을 사용했어요. 세부 입력과 판정은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/HYBRID-RECONCILIATION.md">후속 실험 설계</a>에 있어요.</p>
+<p>각 실행에는 8개 체크포인트가 있었어요. 초기화, 즉시 변경, 오래된 알림, 주기 수렴, 알림 없는 변경 후 주기, 묶인 변경, 최종 현재 상태, 변경 없는 확인을 비교했어요. 입력 일정의 숫자는 주입한 논리 시각이지 실제 초 단위 갱신 SLO가 아니에요.</p>
+<div class="obsv-table-scroll" style="overflow-x:auto;margin:0 0 22px;"><table style="border-collapse:collapse;width:100%;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">실행 경계·전략</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">반복</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">한 실행의 확인/색인 생성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">한 실행의 목표 미달 / 8개</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">in-process / poll</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5 / 4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">in-process / hints</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4 / 3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">in-process / hybrid</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8 / 4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">subprocess / poll</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">5 / 4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">subprocess / hints</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">4 / 3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">1</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">subprocess / hybrid</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">3</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">8 / 4</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">0</td></tr>
+</tbody></table></div>
+<p>전체 144개 체크포인트에서 목표 미달은 24개였어요. 같은 지연을 반복 관찰한 결과가 포함되므로 이것을 독립 장애율로 환산하지 않았어요. hybrid의 0개도 모든 공급원·모든 이력의 무결함을 뜻하지 않아요. 이 일정의 현재 파일 색인 기대값에 대한 결과예요.</p>
+<p>같은 시기에 두 변경을 묶어 처리한 경우에는 세 방식 모두 중간 commit의 색인을 만들지 못했어요. 알림에 적힌 과거 commit을 직접 색인하지 않고, 작업 시점의 원본 ref를 다시 확인했기 때문이에요. 최신 파일 관계는 맞아도 지나간 모든 commit을 분석한 것은 아니에요.</p>
+<div class="obsv-fig"><svg viewBox="0 0 700 335" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="현재 결과가 맞아도 관찰하지 않은 중간 버전은 남을 수 있어요" style="width:100%;max-width:700px;height:auto;">
+<defs><marker id="jt3-history-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M185 80 C226.5 82,226.5 78,268 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-history-arrow)"/>
+<path d="M425 80 C466.5 82,466.5 78,508 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-history-arrow)"/>
+<path d="M108 115 C108.0 117,108.0 191,108 193" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-history-arrow)"/>
+<path d="M588 115 C588.0 117,588.0 191,588 193" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-history-arrow)"/>
+<path d="M30 45 C81.67 43,133.33 47,185 45 C187 68.33,184 91.67,185 115 C133.33 117,81.67 113,30 115 C28 91.67,32 68.33,30 45 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="107.5" y="75.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">원본 A</text>
+<text x="107.5" y="99.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">첫 확인</text>
+<path d="M270 45 C321.67 43,373.33 47,425 45 C427 68.33,424 91.67,425 115 C373.33 117,321.67 113,270 115 C268 91.67,272 68.33,270 45 Z" fill="#fffdf7" stroke="#c07f18" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="347.5" y="75.0" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">원본 B</text>
+<text x="347.5" y="99.0" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">확인 사이 변경</text>
+<path d="M510 45 C561.67 43,613.33 47,665 45 C667 68.33,664 91.67,665 115 C613.33 117,561.67 113,510 115 C508 91.67,512 68.33,510 45 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="587.5" y="75.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">원본 C</text>
+<text x="587.5" y="99.0" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">다음 확인</text>
+<path d="M30 195 C81.67 193,133.33 197,185 195 C187 216.67,184 238.33,185 260 C133.33 262,81.67 258,30 260 C28 238.33,32 216.67,30 195 Z" fill="#fffdf7" stroke="#2e6b41" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="107.5" y="222.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">색인 A</text>
+<text x="107.5" y="246.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">보관</text>
+<path d="M270 195 C321.67 193,373.33 197,425 195 C427 216.67,424 238.33,425 260 C373.33 262,321.67 258,270 260 C268 238.33,272 216.67,270 195 Z" fill="#fffdf7" stroke="#b3502f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="347.5" y="222.5" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">색인 B 없음</text>
+<text x="347.5" y="246.5" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">이력 공백</text>
+<path d="M510 195 C561.67 193,613.33 197,665 195 C667 216.67,664 238.33,665 260 C613.33 262,561.67 258,510 260 C508 238.33,512 216.67,510 195 Z" fill="#fffdf7" stroke="#2e6b41" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="587.5" y="222.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">색인 C</text>
+<text x="587.5" y="246.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">현재 상태 일치</text>
+<text x="350" y="305" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">현재 재확인은 중간 버전의 관측 사실을 만들어 주지 않아요</text>
+</svg></div><div class="obsv-figcap">그림 2. 현재 결과가 맞아도 관찰하지 않은 중간 버전은 남을 수 있어요</div>
+<p>실제 공개 GitHub 읽기도 별도로 했어요. 고정한 공개 commit의 포함 경로에서 파일 5개를 확인했고, 최초 조회와 조건부 재확인, 존재하지 않는 ref의 HTTP 422, 정상 ref로 돌아온 뒤의 회복을 관찰했어요. 이것은 GitHub 서비스 장애를 일으킨 시험도, GitHub가 발송한 실제 webhook 수신 시험도 아니에요. 429와 부분 tree는 loopback에서 주입했고 연결 회수는 로컬 switch로 검증했어요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/HYBRID-RESULTS.md">실제 실행과 주입·미실행 범위</a>에 이 경계를 나눠 적었어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 별도 프로세스가 분산 운영을 증명하지는 않아요</div>subprocess도 같은 머신의 SQLite를 공유했어요. 경과 시간에는 매 작업의 Python 프로세스 시작 비용이 들어가요. 상시 worker 처리량, 다중 머신 장애 격리, broker 내구성이나 운영 성능 우위로 해석하지 않았어요.</div>
+
+<h2>5. 수신 성공과 게시 성공 사이에 작업을 잃지 않아야 해요</h2>
+<p>웹훅에 성공 응답을 보낸 직후 프로세스가 중단됐다고 해 볼게요. 메모리에만 보관했다면 보낸 쪽은 전달이 끝났다고 생각하고, 받는 쪽에는 처리할 작업이 남지 않을 수 있어요. 후속 실험은 검증한 수신 기록을 durable inbox에 저장한 뒤 성공 응답하는 계약을 사용했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 영속 수신함 (durable inbox)</div>프로세스 재시작 뒤에도 처리할 수 있도록 수신 기록을 저장하는 경계예요. 저장했다는 확인과 실제 관계 갱신 완료는 별도 상태로 남겨요.</div>
+<p>서명·대상·event type·크기를 먼저 확인하고, delivery ID로 중복을 다뤘어요. GitHub는 재전송에도 같은 delivery ID를 사용한다고 안내해요. 따라서 이미 받은 ID라는 이유로 실패한 처리를 영원히 건너뛰면 안 돼요. 수신 여부와 처리 완료를 구분해야 해요. 이 공식 동작과 비동기 처리 권고는 <a href="https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks">GitHub webhook 권고</a>에서 확인했어요.</p>
+<p>작업을 병합할 때도 도착 시점이 중요해요. 같은 원본을 확인할 작업이 열 개 기다리면 한 번으로 합칠 수 있어요. 하지만 작업이 실행 중일 때 새 알림이 들어왔다면, 현재 작업이 끝났다는 이유로 새 요청까지 처리 완료로 바꾸면 안 돼요. 이미 시작한 작업이 그 변경을 읽었는지 아직 모르기 때문이에요.</p>
+<p>실험에서는 원본을 읽는 동안 DB 트랜잭션을 열어 두지 않았어요. 완전한 결과를 얻은 뒤, 최신 결과 표시·스냅샷·수신 기록의 처리 완료 상태·조건부 요청용 캐시를 한 트랜잭션에서 함께 확정했어요. 부분 수집이나 중단 뒤에는 마지막 성공 결과를 유지하면서 새 실패 상태를 보여 줬어요. 변경 없는 원본 확인은 성공일 수 있어도 색인 재생성 횟수는 늘리지 않았어요.</p>
+<p><span class="obsv-mark">마지막 시도, 마지막 성공, 마지막 원본 확인, 마지막 색인 생성은 서로 다른 시각이에요.</span> 재시도 버튼을 누를 때마다 오래된 결과의 신선도 표시가 새로워지면 장애가 화면에서 사라져 버려요.</p>
+
+<h2>6. worker가 두 개면 늦게 끝난 이전 작업을 막아야 해요</h2>
+<p>worker A가 원본을 읽는 동안 멈췄다가, worker B가 그 작업을 이어받아 새 결과를 게시할 수 있어요. 이후 A가 돌아와 오래된 결과를 게시하면 B의 결과가 덮어써져요. 동시에 한 작업만 맡도록 시작을 제한하는 것과, 마지막 쓰기의 유효한 소유자를 확인하는 것은 함께 필요해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 임대와 이전 소유자 차단 (lease, fencing)</div>lease는 제한된 시간 동안 작업을 맡을 권리예요. fencing은 소유권이 바뀐 뒤 예전 token으로 온 게시를 거절하는 검증이며, 느리게 끝난 이전 작업이 새 결과를 덮어쓰지 못하게 해요.</div>
+<div class="obsv-fig"><svg viewBox="0 0 700 335" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="소유권 전환 뒤에는 이전 작업의 늦은 게시를 거절해요" style="width:100%;max-width:700px;height:auto;">
+<defs><marker id="jt3-fence-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M210 78 C259.0 80,259.0 126,308 128" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-fence-arrow)"/>
+<path d="M210 218 C259.0 220,259.0 168,308 170" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-fence-arrow)"/>
+<path d="M475 132 C506.5 134,506.5 76,538 78" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-fence-arrow)"/>
+<path d="M475 165 C506.5 167,506.5 216,538 218" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#jt3-fence-arrow)"/>
+<path d="M30 40 C90.0 38,150.0 42,210 40 C212 65.0,209 90.0,210 115 C150.0 117,90.0 113,30 115 C28 90.0,32 65.0,30 40 Z" fill="#fffdf7" stroke="#c07f18" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="120.0" y="72.5" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">worker A</text>
+<text x="120.0" y="96.5" text-anchor="middle" fill="#c07f18" font-family="'Nanum Pen Script', cursive" font-size="21">이전 token</text>
+<path d="M30 180 C90.0 178,150.0 182,210 180 C212 205.0,209 230.0,210 255 C150.0 257,90.0 253,30 255 C28 230.0,32 205.0,30 180 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="120.0" y="212.5" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">worker B</text>
+<text x="120.0" y="236.5" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">현재 token</text>
+<path d="M310 105 C365.0 103,420.0 107,475 105 C477 133.33,474 161.67,475 190 C420.0 192,365.0 188,310 190 C308 161.67,312 133.33,310 105 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="392.5" y="142.5" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">게시 시점 검증</text>
+<text x="392.5" y="166.5" text-anchor="middle" fill="#4a7fb5" font-family="'Nanum Pen Script', cursive" font-size="21">현재 소유권 확인</text>
+<path d="M540 40 C583.33 38,626.67 42,670 40 C672 65.0,669 90.0,670 115 C626.67 117,583.33 113,540 115 C538 90.0,542 65.0,540 40 Z" fill="#fffdf7" stroke="#b3502f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="605.0" y="72.5" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">A 게시</text>
+<text x="605.0" y="96.5" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">거절</text>
+<path d="M540 180 C583.33 178,626.67 182,670 180 C672 205.0,669 230.0,670 255 C626.67 257,583.33 253,540 255 C538 230.0,542 205.0,540 180 Z" fill="#fffdf7" stroke="#2e6b41" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="605.0" y="212.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">B 게시</text>
+<text x="605.0" y="236.5" text-anchor="middle" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="21">수락</text>
+<text x="350" y="305" text-anchor="middle" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="21">먼저 시작했다는 사실만으로 마지막 쓰기 권한을 인정하지 않아요</text>
+</svg></div><div class="obsv-figcap">그림 3. 소유권 전환 뒤에는 이전 작업의 늦은 게시를 거절해요</div>
+<p>H09는 두 worker와 오래된 lease token을 다뤘고, H08은 수신 직후와 게시 트랜잭션 중 실제 자식 프로세스를 종료한 뒤 재처리했어요. H10은 연결 회수 뒤 예약·보류·진행 중 작업의 새 게시를 막는 계약을 확인했어요. 모두 제한된 로컬 실험의 결과예요.</p>
+<p>현재 실험의 lease에는 작업 중 갱신이 없어요. 긴 분석이 임대 시간을 넘을 때의 갱신·중단·재획득 정책, 영구 실패 격리와 상시 worker 운영은 앞으로 검증해야 해요. Git 파일을 빨리 읽은 시험이 대규모 메서드 분석의 작업 소유권까지 검증한 것은 아니에요.</p>
+<p>수신 뒤 내구성과 소유권 차단을 지켰다고 해서 분산 exactly-once를 달성했다고 말하지 않았어요. 입력별 수신·게시·재처리 결과를 확인한 것이고, 실제 broker와 네트워크 분할, 다중 머신에서 같은 계약이 성립하는지는 별도예요.</p>
+
+<h2>7. 복구·삭제·재등록은 서로 다른 판정을 요구해요</h2>
+<p>갱신이 중단됐을 때 다시 읽는 작업을 repair라고 부르기로 했어요. 다만 무엇을 복구하는지는 입력 종류마다 달라요. 현재 Git 파일 관계는 원본이 남아 있으면 다시 확인할 수 있어요. 보관하지 않은 trace나 과거 보안 이벤트는 현재 파일을 읽어서 재생성할 수 없어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 재확인 복구 (repair)와 재등록</div>repair는 실패하거나 빠진 현재 관계를 허용된 원본으로 다시 확인하는 작업이에요. 재등록은 연결이나 대상을 다시 활성화하는 과정이며, 예전 권한·이름·수신 작업을 그대로 되살려도 되는지는 별도 계약이 필요해요.</div>
+<div class="obsv-table-scroll" style="overflow-x:auto;margin:0 0 22px;"><table style="border-collapse:collapse;width:100%;font-size:15px;border:1px solid #b8aa90;">
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구체적 상황</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">원하는 판정</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">확인 수준</th></tr></thead>
+<tbody>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">페이지 일부 실패·권한 거절</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">읽지 못한 자원을 삭제로 처리하지 않고 마지막 성공과 실패를 구분해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">부분 tree·원본 실패는 로컬 계약 확인, 실제 공급원 권한은 후속이에요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">완전한 tree에서 파일 삭제 확인</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">새 스냅샷의 경로를 제거하되 이전 스냅샷을 보존해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">H06에서 파일·blob 범위로 확인했어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">파일 이름 변경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">새 경로 집합과 기존 스냅샷을 대조해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">H06의 파일 범위예요. 논리 서비스 동일성 판정은 별도예요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">연결 회수 중 이전 worker 완료</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">회수된 연결의 새 게시를 막아요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">로컬 switch로 확인했어요. 과거 자료의 조회 인가는 별도예요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">같은 이름으로 연결 재등록</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">새 허용 범위와 연결 세대에 맞는 작업만 수락하고 이전 token을 거절해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">재등록 계약과 실제 공급원 검증 과제예요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">원본 ref가 이전 commit으로 되돌아감</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">hash 크기로 최신을 추정하지 않고 실제 ref의 확인 결과를 기록해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">H13에서 되돌림과 설정 변경을 확인했어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">포함 경로·분석기 설정 변경</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">같은 commit이어도 설정이 다른 분석 결과로 구분해요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">파일 색인의 설정 계약을 확인했어요.</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">하나의 commit에서 다른 build 생성</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">commit이 같다는 이유로 artifact와 실행을 합치지 않아요.</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">합성 X09의 계약이며 Git 파일 실험의 실제 build 검증은 아니에요.</td></tr>
+</tbody></table></div>
+<p>서비스 선언에서 항목이 사라졌다면 그 선언 관계의 유효 기간을 닫을 수 있어요. 그렇다고 실제 실행 자원이 사라졌거나 과거 사고 근거까지 지워도 된다는 뜻은 아니에요. 다른 공급원이 유지하는 주장, 보존 정책, 현재 조회 권한을 함께 다뤄야 해요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/requirements/AUTOMATION.md">자동 발견·권한·삭제 요구</a>는 이 행동을 초안으로 두고 있어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 재등록 때도 현재 권한을 다시 확인해요</div>보존 중인 과거 자료와 다시 허용한 수집 범위는 다를 수 있어요. 이전 연결의 예약 작업이나 캐시가 재등록을 계기로 접근 범위를 넓히지 않는지 독립 기대값을 두고 확인할 계획이에요. 아직 구현됐다는 뜻은 아니에요.</div>
+
+<h2>8. 앞으로 검증할 과제는 공급원별 계약과 실제 분석 비용이에요</h2>
+<p>현재 제한적 결정은 코드·카탈로그·인프라의 현재 관계를 갱신할 때 주기 확인과 변경 알림이 같은 원본 재확인 작업을 요청하는 안을 우선 검증한다는 것이에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/decisions/0001-reconciliation-baseline.md">ADR 0001</a>은 이를 ‘실험 기본안’으로 기록해요. 운영 주기·보존 정책·언어·DB·broker·설치 환경을 확정한 결정이 아니에요.</p>
+<p>다음에는 실제 공급원별 호출 제한, 원본 이력 만료, 큰 목록의 부분 실패, 재등록과 권한 회수, 상시 worker와 긴 작업의 lease 갱신을 같은 판정 계약으로 시험해야 해요. 알림이 없는 환경에서 폴링이 목표를 만족하면 더 단순한 운영이 나을 수도 있고, 지연 예산이 엄격하면 알림 경로의 비용을 받아들여야 할 수도 있어요. 보편적인 승자를 정하지 않은 이유예요.</p>
+<p>메서드 그래프에서는 파일이 바뀐 범위만 다시 분석해도 되는지부터 별도 검증이 필요해요. public API, 공통 타입, interface 구현이 바뀌면 다른 파일의 호출 후보도 달라질 수 있어요. ‘파일 diff를 계산했다’는 결과를 ‘증분 메서드 분석이 정확하다’로 바꾸지 않고 전체 분석 결과를 독립 비교 기준으로 삼을 계획이에요.</p>
+<p>원본을 다시 읽어 확인할 관계와 발생 시점에 수집해야만 남는 사건은 파이프라인도 분리해서 논의해야 해요. 모듈을 같은 프로세스에 둘지 worker로 나눌지는 실패 격리·지연·운영 비용의 비교 문제이고, 그 전에 지켜야 할 것은 버전·권한·출처·완전한 게시의 계약이에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/DISCUSSIONS.md">갱신과 자동화 설계 토론</a>의 OPEN 항목을 실제 판별 결과로 줄여 갈 예정이에요.</p>
+
+<div class="obsv-summary">
+<div class="obsv-st2">✍️ 오늘의 요약</div>
+<b>48회 합성 비교와 18회 Git 비교는 현재 관계를 다시 확인하는 안의 장점과 공백을 함께 보여 줬어요.</b><br><br>
+변경 알림, 영속 수신, 완전한 게시와 현재 작업 소유권을 연결하되, 파일 색인 검증을 메서드 그래프나 기업 운영 지원 완료로 확대하지 않아요. 자동 갱신의 성공은 최신 화면뿐 아니라, 무엇을 확인했고 무엇을 놓쳤는지 설명하는 결과까지 포함해요.
+</div>
+</div>

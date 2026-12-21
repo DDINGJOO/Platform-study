@@ -1,0 +1,172 @@
+<!-- tags: tail 샘플링, head 샘플링, decision_wait, 스팬 기반 메트릭 -->
+<!-- lead: 앱에서 트레이스를 10%만 수집한 뒤 tail 샘플링으로 에러를 전부 남기면 충분할까요? OpenTelemetry의 head·tail 샘플링 순서, 늦게 도착하는 스팬, 수집 용량과 스팬 기반 에러율의 편향을 살펴봐요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">추적과 디버깅, 7편</div>
+  1편. 관찰 가능성은 로그를 쌓는 일이 아니다<br>
+  2편. 모든 대시보드가 초록불인데, 주문은 실패하고 있었다<br>
+  3편. 트레이스는 큐를 어떻게 건너는가<br>
+  4편. 주문이 두 번 결제됐어요<br>
+  5편. user_id는 금지가 아니라 이사다<br>
+  6편. 카오스 엔지니어링은 관측 배관 위에 올라간다<br>
+  실습-1. 코드 한 줄 안 고치고 서비스 세 개를 추적한다<br>
+  실습-2. Kafka를 건너도 트레이스가 이어지는지 본다<br>
+  실습-3. 로그의 trace_id에서 트레이스를 바로 연다<br>
+  실습-4. 지연을 주입하고 트레이스로 원인을 찾는다<br>
+  <b>7편. 에러 트레이스를 전부 남기려 했는데 왜 사라질까</b> &larr; 지금 이 글<br>
+  8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
+</div>
+
+<p>실패한 요청의 트레이스를 찾는데 검색 결과가 비어 있다고 해 볼게요. 앱에서는 트레이스를 10%만 수집하고, 수집기에는 에러 트레이스를 모두 남기는 규칙을 넣었습니다. 실패 기록은 뒤에서 골라 남기니 괜찮다고 생각하기 쉬운 구성이에요.</p>
+<p>그런데 <b>수집기에 도착하지 않은 실패도 그 규칙으로 남길 수 있을까요?</b> 샘플링을 적용하는 순서, 판정까지 기다리는 시간, 지표를 만드는 위치를 나눠 살펴봤어요. 아래 숫자는 동작을 설명하기 위한 가정이며, 운영 측정값은 아닙니다.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 트레이스와 스팬 (trace · span)</div>
+  트레이스는 요청 하나가 여러 서비스를 거치는 실행 기록이에요. 스팬은 그 안의 HTTP 호출이나 DB 조회 같은 작업 한 구간이며, 같은 트레이스의 스팬은 trace ID를 공유합니다.
+</div>
+
+<h2>1. 시작할 때 버리면 실패 결과를 알 수 없어요</h2>
+<p>요청을 받는 순간에는 나중에 DB 조회가 실패할지 알 수 없어요. 이때 수집 여부를 정하는 방식이 <b>head 샘플링</b>입니다. 일찍 버리면 이후 기록과 전송 비용을 줄일 수 있지만, 완료 뒤에 드러나는 실패를 기준으로 고를 수는 없어요. <a href="https://opentelemetry.io/docs/concepts/sampling/#head-sampling">OpenTelemetry의 head 샘플링 설명</a>도 이 한계를 명시합니다.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: head 샘플링</div>
+  요청의 전체 결과가 나오기 전에 보관 여부를 정해요. 여기서는 시작 시점에 결과와 무관하게 10%를 선택하는 경우를 가정합니다.
+</div>
+<p>서비스마다 독립적으로 다시 고르면 한 요청의 기록 중 일부만 남을 수 있어요. <a href="https://opentelemetry.io/docs/specs/otel/trace/sdk/#parentbased">ParentBased 샘플러</a>는 기본적으로 부모의 수집 결정을 따릅니다. 다만 컨텍스트 전파와 각 서비스의 설정이 맞아야 해요. <span class="obsv-mark">요청별 선택을 일관되게 하는 것과 실패 요청을 골라내는 것은 다른 문제입니다.</span></p>
+
+<h2>2. 뒤에서 전부 남겨도 앞에서 버린 기록은 없어요</h2>
+<p>실패 여부나 전체 지연을 보고 고르려면 스팬을 모아 판단해야 해요. 이게 <b>tail 샘플링</b>입니다. 앱에서 이미 버린 스팬은 수집기의 판정 대상에 들어오지 않아요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: tail 샘플링</div>
+  모인 스팬의 상태·소요 시간·속성을 보고 트레이스 보관 여부를 정해요. 모든 스팬이 도착할 때까지 무한히 기다린다는 뜻은 아닙니다.
+</div>
+<div class="obsv-code">실제 실패 요청                  100건
+head에서 10% 선택               기대값 10건
+tail에서 도착한 실패를 모두 보관   기대값 10건</div>
+<p>결과와 무관한 10% 선택, 전송 손실 없음, 실패의 정확한 표시와 충분한 tail 대기·용량을 가정한 기대값이에요. 실제 건수는 달라질 수 있습니다. <span class="obsv-mark">tail의 ‘전부’는 그 단계에 도착해서 조건을 만족한 기록에 대한 말이에요.</span> head와 tail의 병용은 부하를 줄이지만, 실패 전수 보관과는 요구가 달라요. <a href="https://opentelemetry.io/docs/concepts/sampling/#tail-sampling">공식 문서도 두 방식의 병용을 설명합니다.</a></p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sampling-loss-title" style="width:100%;max-width:700px;height:auto;">
+<title id="sampling-loss-title">실패 100건 중 head에서 기대값 10건이 남고 tail에서도 그 10건만 보관한다</title>
+<defs><marker id="sampling-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<g font-family="'Nanum Pen Script', cursive" text-anchor="middle" fill="#3d3a34" stroke-linecap="round" stroke-linejoin="round">
+<path d="M25 57 C82 54,142 60,202 56 C204 82,201 109,203 137 C145 140,82 136,27 139 C24 108,26 82,25 57 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+<text x="114" y="88" font-size="25">실패 요청 100건</text><text x="114" y="117" font-size="20">결과는 뒤늦게 확인</text>
+<path d="M215 98 C233 97,247 100,265 98" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr1)"/>
+<path d="M278 57 C324 55,365 59,410 56 C412 83,409 110,411 138 C365 140,322 137,280 139 C277 111,279 82,278 57 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/>
+<text x="345" y="88" font-size="25">head 10%</text><text x="345" y="117" font-size="21">기대값 10건</text>
+<path d="M424 98 C442 96,458 100,477 98" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr1)"/>
+<path d="M490 57 C548 55,610 59,674 56 C676 83,673 110,675 138 C614 140,550 137,492 139 C489 111,491 82,490 57 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
+<text x="582" y="88" font-size="25">tail 에러 전부 보관</text><text x="582" y="117" font-size="21">기대값 10건 그대로</text>
+<text x="350" y="193" font-size="25" fill="#b3502f">앞에서 버린 나머지는 tail 판정 대상에 없어요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 뒤 단계의 보관 규칙은 앞 단계의 누락을 복구하지 못해요.</div>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 실패가 스팬에 표시되어 있나요?</div>
+  상태가 ERROR인 스팬을 고르는 정책은 업무상 실패를 자동으로 알아내지 않아요. 응답은 200인데 업무 처리는 실패했다면 그 결과를 속성이나 상태로 계측하고, 정책도 그 기준을 읽어야 해요. <a href="https://opentelemetry.io/docs/specs/semconv/general/recording-errors/">오류 기록 규약</a>에 맞춰 실패의 의미부터 확인합니다.
+</div>
+
+<h2>3. 기다리는 시간이 지나면 아직 안 온 실패를 놓쳐요</h2>
+<p>수집기가 먼저 받은 스팬만 보면 성공인데, 나중에 온 스팬에는 실패가 있을 수 있어요. tail sampling processor의 기본 <code>trace-complete</code> 방식은 <code>decision_wait</code>를 기준으로 모인 데이터를 판정해요. 이름에 complete가 있어도 전체 도착을 보장하지 않습니다.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 판정 대기 시간 (decision_wait)</div>
+  수집기가 첫 스팬을 받은 뒤 판정까지 기다리는 기준 시간이에요. 뒤따르는 작업의 종료 시점과 스팬 전송·배치 지연에 따라 나머지 스팬이 늦게 도착할 수 있습니다.
+</div>
+<p>첫 스팬을 받은 시각을 0초로 잡고 대기 시간을 10초로 설정했다고 해 볼게요. 10초에 폐기를 결정한 뒤 에러 스팬이 12초에 도착하면, <b>기존 판정이 유지되는 동안에는 늦은 에러가 그 판정을 바꾸지 못해요.</b> 판정 기록까지 사라지고 별도 캐시도 없다면 새로 모아 다시 판정할 수 있어요. 캐시는 스팬 데이터를 지운 뒤에도 결정을 기억하는 설정입니다. <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/e84644477e851eed55c02e9bbb1d353621fa7a07/processor/tailsamplingprocessor/README.md#late-arriving-spans">늦게 도착하는 스팬 문서</a>에 이 차이가 정리돼 있어요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sampling-wait-title" style="width:100%;max-width:700px;height:auto;">
+<title id="sampling-wait-title">첫 스팬 도착 0초, 폐기 판정 10초, 에러 스팬 도착 12초의 시간 순서</title>
+<defs><marker id="sampling-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<g font-family="'Nanum Pen Script', cursive" text-anchor="middle" stroke-linecap="round" fill="#3d3a34">
+<path d="M65 98 C220 96,432 101,650 98" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr2)"/>
+<path d="M90 88 C89 94,91 102,90 110 M460 88 C459 94,461 102,460 110 M570 88 C569 94,571 102,570 110" fill="none" stroke="#3d3a34" stroke-width="2.5"/>
+<text x="95" y="55" font-size="23" fill="#4a7fb5">첫 스팬 도착</text><text x="90" y="140" font-size="22">0초</text>
+<text x="433" y="55" font-size="23" fill="#c07f18">폐기 판정</text><text x="460" y="140" font-size="22">10초</text>
+<text x="588" y="55" font-size="23" fill="#b3502f">에러 도착</text><text x="570" y="140" font-size="22">12초</text>
+<text x="350" y="188" font-size="23" fill="#b3502f">판정이 남아 있다면 늦은 에러도 기존 결정을 따라요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 대기 시간 안에 도착한 정보가 보관 여부를 좌우해요.</div>
+
+<h2>4. 더 기다리려면 저장소 앞의 수집 용량이 커져요</h2>
+<p>대기 시간을 늘리면 늦는 스팬을 더 볼 수 있지만, 판정 전 데이터를 더 오래 들고 있어야 해요. 메모리에 보관하는 구성에서 대략적인 대기량을 계산해 봤습니다.</p>
+<div class="obsv-code">수집기 한 대에 새 트레이스가 초당 1,000개 도착
+판정까지 30초 대기 → 약 30,000개가 판정 대기
+
+보관 중 트레이스당 평균 10스팬, 스팬당 1KiB라고 가정
+30,000 × 10 × 1KiB ≈ 293MiB</div>
+<p>일정한 유입과 대기 시간을 가정한 단순 계산이에요. 자료구조·큐·캐시의 추가 메모리는 뺐으니 실제 메모리 설정값으로 쓰면 안 됩니다. 저장 비율이 10%여도 <b>판정 전 수집량까지 10%로 줄지는 않아요.</b> <code>num_traces</code>는 보관할 트레이스 수이며 바이트 한도가 아닙니다. 한도 때문에 판정 전에 밀려나는 기록도 확인해야 해요. <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/e84644477e851eed55c02e9bbb1d353621fa7a07/processor/tailsamplingprocessor/README.md#dropped-traces">processor의 용량·조기 폐기 설명</a>을 함께 봅니다.</p>
+<p>수집기를 늘릴 때는 같은 trace ID의 스팬이 같은 판정 수집기로 가야 해요. 무작위로 나누면 에러 스팬과 다른 스팬을 각각 보고 서로 다르게 판단할 수 있습니다. <a href="https://opentelemetry.io/docs/collector/scaling/#scaling-stateful-collectors">Collector 확장 문서</a>는 trace ID 기준으로 분배하는 계층을 제시해요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sampling-route-title" style="width:100%;max-width:700px;height:auto;">
+<title id="sampling-route-title">trace ID를 기준으로 분배하여 트레이스 T의 모든 스팬은 수집기 A로, U는 B로 모은다</title>
+<defs><marker id="sampling-arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<g font-family="'Nanum Pen Script', cursive" text-anchor="middle" fill="#3d3a34" stroke-linecap="round" stroke-linejoin="round">
+<path d="M30 91 C80 88,122 94,167 90 C169 115,166 142,168 166 C124 169,77 165,32 168 C29 144,31 118,30 91 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+<text x="100" y="121" font-size="23">여러 서비스</text><text x="100" y="150" font-size="20">T와 U의 스팬</text>
+<path d="M181 130 C201 128,224 132,247 130" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr3)"/>
+<path d="M260 91 C313 89,366 94,420 90 C422 115,419 142,421 167 C365 169,310 166,262 168 C259 143,261 117,260 91 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/>
+<text x="340" y="122" font-size="24">trace ID로 분배</text><text x="340" y="151" font-size="19">같은 ID → 같은 곳</text>
+<path d="M434 117 C457 117,471 68,496 66" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr3)"/>
+<path d="M434 143 C459 143,471 192,496 194" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#sampling-arr3)"/>
+<path d="M510 30 C561 28,613 33,670 30 C672 54,669 80,671 105 C615 108,558 104,512 107 C509 81,511 55,510 30 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
+<text x="590" y="60" font-size="23">판정 수집기 A</text><text x="590" y="88" font-size="20">T를 모아 판단</text>
+<path d="M510 157 C562 155,616 160,670 157 C672 183,669 207,671 232 C616 235,560 231,512 234 C509 207,511 181,510 157 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+<text x="590" y="188" font-size="23">판정 수집기 B</text><text x="590" y="216" font-size="20">U를 모아 판단</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 3. 여러 수집기로 분산해도 한 트레이스의 스팬은 한곳에 모아요.</div>
+
+<h2>5. 메트릭이 어디서 만들어졌는지도 확인해요</h2>
+<p>에러는 전부 남기고 성공은 조금 남긴 뒤, 보관한 건수를 그대로 나눠 에러율을 계산하면 어떻게 될까요? 아래는 선택 확률에 따른 가중치 보정이 없는 경우예요.</p>
+<div class="obsv-code">실제: 요청 10,000건 = 실패 100건 + 성공 9,900건
+실제 에러율: 100 / 10,000 = 1%
+
+보관: 실패 100건 + 성공 중 99건을 선택했다고 가정
+보관된 요청의 에러율: 100 / 199 ≈ 50.25%</div>
+<p>실패를 우선 보관한 결과를 원래 요청 분포로 읽은 오류예요. <b>모든 요청을 앱에서 따로 세는 카운터</b>는 트레이스 선택과 분리할 수 있어요. 반면 <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/e84644477e851eed55c02e9bbb1d353621fa7a07/connector/spanmetricsconnector/README.md#overview">span metrics connector</a>는 받은 스팬으로 건수와 지연을 집계합니다.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 스팬 기반 메트릭 (span metrics)</div>
+  트레이스의 스팬을 입력으로 요청 수·에러 수·처리 시간을 계산한 지표예요. 앞단에서 스팬을 버렸다면 집계 입력에도 그 누락이 반영됩니다.
+</div>
+<p>이 집계를 tail 앞에 두면 tail이 만드는 선택 편향은 피할 수 있어요. 그래도 앱의 head 샘플링이나 전송 손실이 이미 있었다면 전수 집계는 아닙니다. 한 요청에서 여러 스팬이 생기므로, 요청 수를 셀 때는 어느 서비스의 어떤 스팬을 세는지도 정해야 해요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 스터디에서 설계해 볼 세 가지</div>
+  &bull; 실패 전수 보관이 필요하다면 수집기 이전에 무엇이 버려지는지부터 확인해요.<br>
+  &bull; 늦는 스팬과 판정 전 폐기를 측정하고 대기 시간·수집 용량을 함께 정해요.<br>
+  &bull; 경고에 쓰는 지표가 앱의 전체 요청에서 나오는지, 선택된 스팬에서 나오는지 확인해요.
+</div>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  head에서 버린 기록은 tail에서 복구할 수 없고, tail도 도착 시점과 수집 용량의 영향을 받아요. 실패를 우선 보관한 트레이스의 비율을 실제 에러율로 읽어서도 안 됩니다.<br><br>
+  <b>샘플링 설계는 몇 퍼센트를 남길지와 함께, 어떤 실패를 놓칠 수 있는지 정하는 일이에요.</b>
+</div>
+</div>

@@ -1,0 +1,135 @@
+<!-- tags: OpenTelemetry, trace ID, SpanContext, Context 전파, Java virtual thread -->
+<!-- lead: trace ID를 받았는데 collector에는 span이 없을 수 있어요. OpenTelemetry API 전용 어댑터가 확인한 문맥과, 실제 메서드 실행·기록·전송을 분리해 읽는 방법을 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<style>
+.obsv-wrap table { border-collapse: collapse; width: 100%; margin: 0 0 22px; font-size: 15px; border: 1px solid #b8aa90; }
+.obsv-wrap th, .obsv-wrap td { padding: 10px 12px; text-align: left; vertical-align: top; border: 1px solid #b8aa90; }
+.obsv-wrap th { background: #eee7d8; border-bottom: 2px solid #9c8b6a; }
+
+.obsv-wrap .obsv-table { overflow-x:auto; margin:0 0 22px; }
+.obsv-wrap .obsv-table table { min-width:640px; margin-bottom:0; }
+@media (max-width:640px) { .obsv-wrap .obsv-fig { overflow-x:auto; text-align:left; } .obsv-wrap .obsv-fig svg { min-width:700px; display:block; } .obsv-wrap .obsv-fig::before { content:"↔ 그림은 좌우로 밀어서 볼 수 있어요"; display:block; position:sticky; left:0; font-size:13px; color:#8a8272; margin-bottom:8px; } }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+<div class="obsv-st">JJAM-TONG 개발기</div>
+12편. 메서드 10만 개 조건에서 PostgreSQL과 Neo4j를 비교하기<br>
+13편. 버전별 근거를 보관하는 첫 PostgreSQL 구현<br>
+14편. 잘못된 빌드 연결과 저장 실패를 막는 검증<br>
+15편. 화면에서 사라진 메서드는 어디에 있을까<br>
+<b>16편. trace ID가 있는데 실행 기록은 없을 수 있다</b> &larr; 지금 이 글
+</div>
+
+<p>합성 조사에서 trace ID 하나를 받았다고 해 볼게요. ID 형식은 맞고, 선택한 분석본의 빌드 식별자와 설정 해시도 맞습니다. 그런데 collector에는 span이 없고, 그 ID가 어느 메서드에서 만들어졌는지도 알 수 없습니다. 이때 “실행 기록을 찾았다”라고 말하면 조사 결과의 주장 범위가 한 단계 넓어져요.</p>
+<p>OpenTelemetry API 어댑터가 이번에 확인한 것은 호출자가 건넨 문맥이에요. <b>문맥이 유효하다는 사실, span이 기록 중이라는 사실, 내보낸 관측이 있다는 사실, 정확한 메서드가 실행됐다는 사실은 서로 다른 질문</b>이에요. 이 글은 그 네 질문을 섞지 않고 읽는 방법을 정리합니다.</p>
+
+<h2>1. trace ID로 확인할 수 있는 범위부터 좁혀요</h2>
+<p>trace ID는 분산된 작업의 문맥을 이어 붙일 때 쓰는 식별자예요. 그래서 다음 작업으로 전달할 가치는 있지만, ID만으로 그 작업이 현재 프로세스에서 실행됐거나 저장소까지 전송됐다고 판단할 수는 없어요. 먼저 어느 단계의 근거인지 구분해야 해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: SpanContext</div><code>SpanContext</code>는 trace ID, span ID, 원격에서 온 문맥인지와 같은 전파 식별자를 담은 값이에요. 이 글에서는 다음 작업이 어떤 trace 문맥을 이어받았는지 말할 때만 사용해요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: Span·exporter·collector</div>Span은 분산 추적에서 작업 하나를 나타내는 단위예요. exporter는 기록된 span을 내보내는 구성 요소이고, collector는 전송된 관측 데이터를 수신하는 수집 구성 요소예요. Span 객체가 있다는 사실만으로 기록·전송·수신까지 확인되는 것은 아니에요.</div>
+<div class="obsv-table"><table><thead><tr><th>확인한 값</th><th>말할 수 있는 범위</th><th>아직 말할 수 없는 것</th></tr></thead><tbody>
+<tr><td>유효한 <code>SpanContext</code></td><td>호출자가 준 전파 문맥에 유효한 trace ID와 span ID가 있어요.</td><td>현재 메서드 실행, span 기록, collector 수신</td></tr>
+<tr><td><code>Span.isRecording()</code></td><td>그 <code>Span</code>이 현재 기록 중인지 알 수 있어요.</td><td>exporter 전송 성공, 수신·저장 성공</td></tr>
+<tr><td>내보낸 span을 수신한 기록</td><td>수집 경로가 그 관측을 받았다고 말할 수 있어요.</td><td>요청 전체가 빠짐없이 수집됐다는 보장</td></tr>
+<tr><td>계측 identity와 정확한 메서드 식별</td><td>어떤 계측이 어떤 메서드 호출을 나타내는지 별도로 연결할 수 있어요.</td><td>동명이인 overload를 이름만으로 고른다는 주장</td></tr>
+</tbody></table></div>
+<p>표의 첫 줄과 마지막 줄 사이에는 필요한 정보가 많아요. <span class="obsv-mark">유효한 문맥은 전파의 근거이지, 메서드 실행이나 전송이 확인됐다는 표시는 아니에요.</span></p>
+
+<div class="obsv-fig"><svg viewBox="0 0 700 265" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="문맥과 기록과 수신과 정확한 메서드 실행을 구분하는 네 단계">
+<defs><marker id="p16-stage-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M25 46 C69 42,133 48,172 45 C175 75,174 112,171 138 C125 142,68 136,25 140 C22 108,27 76,25 46 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.5"/><text x="98" y="78" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">유효한 문맥</text><text x="98" y="106" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">traceId · spanId</text>
+<path d="M182 92 C199 87,209 96,225 92" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-stage-arr)"/>
+<path d="M235 46 C280 42,344 48,383 45 C386 75,385 112,382 138 C336 142,279 136,235 140 C232 108,237 76,235 46 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/><text x="308" y="78" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">기록 중 span</text><text x="308" y="106" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">isRecording()</text>
+<path d="M393 92 C410 87,420 96,436 92" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-stage-arr)"/>
+<path d="M446 46 C491 42,555 48,594 45 C597 75,596 112,593 138 C547 142,490 136,446 140 C443 108,448 76,446 46 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/><text x="519" y="78" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2e6b41">수신한 관측</text><text x="519" y="106" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">collector input</text>
+<path d="M604 92 C620 87,632 96,646 92" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-stage-arr)"/>
+<path d="M535 174 C578 170,638 177,675 174 C678 201,677 227,674 249 C628 253,577 247,535 251 C532 228,537 199,535 174 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.5"/><text x="605" y="207" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">정확한 메서드 실행</text><text x="605" y="231" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">instrumentation identity</text>
+<path d="M648 110 C667 127,668 145,643 171" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-stage-arr)"/>
+<text x="350" y="205" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">앞 단계가 뒤 단계를 자동으로 증명하지 않아요</text>
+</svg></div>
+<div class="obsv-figcap">그림 1. 같은 trace ID가 있어도, 다음 단계의 관측과 메서드 식별은 별도 근거가 필요해요.</div>
+
+<h2>2. API만 쓰는 어댑터는 현재 문맥을 몰래 읽지 않아요</h2>
+<p>이번 Java 17 어댑터는 OpenTelemetry API, 즉 계측 코드가 호출하는 인터페이스만 사용해요. SDK는 span을 만들고 처리하는 소프트웨어 개발 키트이고, exporter는 기록을 collector 같은 다음 단계로 보내는 구성 요소예요. 이 모듈은 둘을 초기화하지 않고, span을 만들거나 전송하지도 않아요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: API와 SDK</div>API는 애플리케이션과 라이브러리가 호출하는 약속이고, SDK는 span 생성·처리·전송 같은 실행 기능을 제공할 수 있는 구현이에요. 이 어댑터는 API 계약만 사용하므로 SDK 설정이나 exporter의 결과를 확인하지 않아요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: identity</div>여기서 identity는 분석본·빌드·설정이 무엇인지 대조하는 명시적 식별값이에요. 호출자가 준 값이 서로 맞아도, 원격 프로세스가 실제로 그 빌드에서 실행됐다는 인증 결과는 아니에요.</div>
+<p>입력도 명시적이에요. 호출자가 <code>Span</code>, 선택한 분석 identity, 런타임 빌드 identity, 선택한 telemetry 설정 해시와 런타임 설정 해시를 건넵니다. 호출자가 원하면 <code>Span.current()</code>를 인수로 넘길 수 있지만, 라이브러리가 스스로 <code>Span.current()</code>를 호출해 현재 스레드를 읽지는 않아요.</p>
+<div class="obsv-code">호출자가 제공하는 입력
+Span suppliedSpan
+AnalysisIdentity selectedAnalysis
+BuildIdentity runtimeBuild
+SHA-256 selectedTelemetryConfig
+SHA-256 runtimeTelemetryConfig
+
+어댑터가 복사하는 값
+traceId, spanId, remote, sampled, recording</div>
+<p>이 목록은 메서드 이름, 인수, 반환값, 요청 본문을 읽지 않아요. 코드의 <code>capture</code>가 유효한 문맥에서 복사하는 것도 이 허용 목록뿐이에요. 위 목록은 실행을 재현하는 코드가 아니라, 어댑터가 받는 입력과 결과에 남기는 범위를 읽기 위한 상태 예시예요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 설정 identity도 두 종류예요</div>정적 분석을 만들 때 쓴 분석기 설정과, 런타임 계측에 쓴 telemetry 설정은 서로 다른 종류예요. 어댑터는 선택한 telemetry 설정 해시와 런타임 telemetry 설정 해시를 별도 입력으로 받아 비교해요. telemetry 설정 해시가 비어 있을 때 분석기 설정 해시로 대신 채우지 않아요.</div>
+
+<h2>3. 비기록 문맥도 유효할 수 있지만, collector 수신을 증명하지는 않아요</h2>
+<p>유효한 <code>SpanContext</code>는 기록 중이 아닐 수 있어요. 커밋의 시험은 <code>Span.wrap</code>으로 만든 비기록 span, <code>sampled=false</code>인 문맥, 원격 부모 문맥도 유효한 문맥으로 보존해요. 이것은 다른 작업으로 전파할 식별자가 있다는 뜻이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: recording</div><code>recording</code>은 그 <code>Span</code>이 현재 이벤트와 속성을 기록하는 상태인지 나타내요. 유효한 전파 문맥과는 다른 값이므로, 비기록 span도 trace ID와 span ID를 가질 수 있어요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: sampled와 remote</div><code>sampled</code>는 샘플링 플래그이고, <code>remote</code>는 문맥이 다른 프로세스에서 전파됐는지 나타내는 플래그예요. 둘 중 하나만으로 exporter 전송 성공이나 현재 프로세스의 메서드 실행을 판정하지 않아요.</div>
+<div class="obsv-fig"><svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="비기록이고 비샘플링인 유효 문맥은 전파 식별자를 보존하지만 collector 수신을 뜻하지 않는 모습">
+<defs><marker id="p16-context-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M32 48 C105 43,193 51,266 47 C270 78,268 115,266 141 C192 146,107 137,32 142 C29 113,34 77,32 48 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.6"/><text x="150" y="79" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25">유효한 SpanContext</text><text x="150" y="108" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">traceId · spanId · remote</text>
+<path d="M277 94 C312 88,333 98,364 94" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-context-arr)"/>
+<path d="M377 48 C445 43,529 51,598 47 C602 78,600 115,598 141 C528 146,446 137,377 142 C374 113,379 77,377 48 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/><text x="488" y="79" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24">recording=false</text><text x="488" y="108" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">sampled=false 가능</text>
+<path d="M487 151 C486 171,487 182,486 199" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="8 8" marker-end="url(#p16-context-arr)"/>
+<path d="M371 202 C442 197,534 205,604 201 C607 218,606 232,603 246 C533 250,441 243,371 247 C368 231,373 216,371 202 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/><text x="488" y="226" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">collector 수신은 별도 사실</text>
+<text x="150" y="204" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d6591">문맥 전파는 가능해요</text>
+</svg></div>
+<div class="obsv-figcap">그림 2. 비기록·비샘플링 문맥을 버리지 않되, 수신된 실행 기록으로 확대하지 않아요.</div>
+<p>따라서 “trace ID가 있는데 collector에 없다”는 현상은 모순이 아닐 수 있어요. 호출자가 유효한 문맥을 전달했어도 recording이 아니거나, SDK와 exporter가 없거나, 전송과 수신을 확인하는 별도 수집 경로가 없을 수 있어요. 이 글의 API 전용 시험은 그 원인을 하나로 특정하거나, 모든 요청의 전체 수집을 시험하지 않았어요.</p>
+
+<h2>4. 맞는 빌드여도 정확한 메서드 실행을 증명하지 않아요</h2>
+<p>선택한 분석본과 런타임 빌드, telemetry 설정이 모두 맞으면 어댑터는 <code>CONTEXT_AVAILABLE</code>으로 결과를 만들고 선택한 분석본만 연결해요. 하나가 누락되면 <code>UNRESOLVED</code>, 빌드나 telemetry 설정이 다르면 <code>MISMATCH</code>예요. 누락이나 불일치에서 최신 분석본을 대신 고르지 않아요.</p>
+<div class="obsv-code">입력 상태                         결과             분석본 연결
+유효 문맥 + build/config 일치      CONTEXT_AVAILABLE  선택한 분석본만
+문맥 또는 identity 누락            UNRESOLVED         연결하지 않음
+build/config 불일치                MISMATCH           연결하지 않음
+
+최신 분석본으로 자동 대체          하지 않음</div>
+<p>이 상태표는 커밋에 포함한 테스트가 확인한 계약이에요. 그러나 분석본 연결은 호출자가 준 identity를 비교한 결과예요. 그 identity가 실제 실행 출처를 증명하는 서명은 아니고, span 이름에서 메서드 이름을 추측하지도 않아요.</p>
+<p>특히 정적 분석의 가능한 호출선과 span의 부모·link는 서로 다른 관계예요. 정적 후보는 코드에서 가능한 경로이고, 부모와 link는 수집된 span이 제공한 관측 관계예요. 합성 in-memory stream 계약도 둘을 분리하고, 이름만 같은 overload는 정확한 descriptor를 선택하지 않은 채 <code>UNRESOLVED_CODE_SYMBOL</code>으로 남겨요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: overload</div>한 클래스에 이름은 같지만 매개변수 형식이 다른 메서드가 여러 개 있는 경우예요. 클래스와 메서드 이름만으로는 어느 선언이 실행됐는지 정확히 고를 수 없어요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 외부 작업 span일 수도 있어요</div>존재하는 span이 HTTP 호출이나 데이터베이스 요청 같은 외부 작업을 나타낼 수 있어요. 메서드 호출 계측 identity가 없다면, 그 span을 애플리케이션의 특정 메서드 실행이라고 바꾸어 말하지 않아요. 부모 span과 link도 정적 호출 후보를 실제 호출로 바꾸지 않아요.</div>
+
+<h2>5. 비동기 경계에서는 전달과 복원을 명시해요</h2>
+<p>스레드가 바뀌면 현재 문맥이 자동으로 따라간다고 가정하기 쉬워요. 이 어댑터의 테스트는 일반 <code>Executor</code>와 JDK 21 virtual thread에서 같은 경계를 확인했어요. 래핑하지 않은 작업자는 활성 문맥을 상속하지 않고, <code>Context.taskWrapping</code>으로 감싼 작업자는 제출 시점의 문맥을 복원해요. 작업이 끝난 뒤에는 이전 문맥으로 돌아와야 다음 요청에 섞이지 않아요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: Scope와 context wrapping</div><code>Scope</code>는 현재 스레드에 문맥을 잠시 적용하고 닫을 때 이전 값으로 되돌리는 범위예요. context wrapping은 executor에 제출한 작업에서 그 문맥을 명시적으로 복원하는 방식이에요.</div>
+<div class="obsv-fig"><svg viewBox="0 0 700 285" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="raw executor는 활성 문맥을 상속하지 않고 wrapped executor는 제출 문맥을 복원한 뒤 이전 문맥으로 돌아가는 흐름">
+<defs><marker id="p16-exec-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="70" y="38" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">제출 스레드: Scope에 문맥 있음</text>
+<path d="M28 56 C103 52,190 61,266 57 C269 83,268 101,266 122 C190 127,104 118,28 123 C25 100,30 78,28 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/><text x="147" y="87" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23">raw executor</text><text x="147" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">문맥 없음</text>
+<path d="M277 89 C306 83,325 94,352 89" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-exec-arr)"/>
+<path d="M365 56 C441 52,530 61,605 57 C608 83,607 101,605 122 C529 127,442 118,365 123 C362 100,367 78,365 56 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.5"/><text x="485" y="87" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">유효 문맥 아님</text><text x="485" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">자동 상속 없음</text>
+<path d="M28 171 C103 167,190 176,266 172 C269 198,268 216,266 237 C190 242,104 233,28 238 C25 215,30 193,28 171 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.5"/><text x="147" y="202" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21">Context.taskWrapping</text><text x="147" y="226" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">명시적 전달</text>
+<path d="M277 204 C306 198,325 209,352 204" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-exec-arr)"/>
+<path d="M365 171 C441 167,530 176,605 172 C608 198,607 216,605 237 C529 242,442 233,365 238 C362 215,367 193,365 171 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/><text x="485" y="201" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">작업 안에서 복원</text><text x="485" y="226" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">종료 뒤 이전 문맥</text>
+<text x="350" y="273" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">일반 executor와 JDK 21 virtual thread에서 같은 규칙을 확인했어요</text>
+</svg></div>
+<div class="obsv-figcap">그림 3. 전달 여부와 작업 뒤 복원을 함께 확인해야 요청 사이의 문맥이 섞이지 않아요.</div>
+<p>이 검증은 raw executor와 wrapped executor, virtual thread의 이 한 경계에 한정돼요. 모든 임의 비동기 라이브러리의 문맥 전달을 해결했다는 뜻은 아니에요. Reactor 구독 문맥, Kafka 전파와 배치 link, 자동 메서드 계측은 앞으로 각각 실제 입력과 수집 경로로 검증해야 해요.</p>
+
+<p>근거: <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/README.md">OpenTelemetry API context adapter README</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/main/java/io/jjamtong/otelcontext/OtelContextAdapter.java">명시 입력과 상태 판정 코드</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java/io/jjamtong/otelcontext/ContextAdapterTest.java">31개 API/context 확인</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java21/io/jjamtong/otelcontext/VirtualThreadContextTest.java">JDK 21 virtual thread 확인</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/docs/decisions/0014-otel-api-runtime-boundary.md">ADR 0014</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/390c54f/experiments/trace_stream_contract/README.md">합성 trace stream 계약의 정적·관측 관계 경계</a>.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>trace ID가 있다는 사실은 전파 문맥이 유효하다는 단서일 수 있지만, 메서드 실행과 exporter 전송, collector 수신을 함께 증명하지는 않아요.</b><br><br>호출자가 명시적으로 준 문맥과 identity를 대조하고, 누락·불일치에서는 연결하지 않으며, 실제 메서드 실행은 별도의 계측 identity와 관측 근거로만 말해야 해요.</div>
+</div>

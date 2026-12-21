@@ -1,0 +1,122 @@
+<!-- tags: Java 정적 분석, Spring 의존성 주입, WALA 호출 그래프, Spring Qualifier, Spring Profile -->
+<!-- lead: API 메서드가 인터페이스를 호출할 때, 정적 분석기는 실제 Spring 구현체까지 어디까지 따라갈 수 있을까요? 작은 Spring 입력 두 개를 실행하고 18회 비교한 결과와, 소스 선언을 보존하는 방법을 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<style>
+.obsv-wrap h1 { word-break:keep-all; text-wrap:balance; font-family: 'Nanum Pen Script', cursive; font-size: 42px; line-height: 1.3; margin: 30px 0 22px; color: #2f2c26; }
+.obsv-table { overflow-x:auto; margin:0 0 22px; }
+.obsv-table table { border-collapse:collapse; width:100%; min-width:640px; font-size:14px; border:1px solid #b8aa90; }
+.obsv-table th, .obsv-table td { padding:10px 12px; text-align:left; vertical-align:top; border:1px solid #b8aa90; }
+.obsv-table th { background:#eee7d8; border-bottom:2px solid #9c8b6a; }
+@media (max-width: 640px) { .obsv-wrap .obsv-fig { overflow-x:auto; text-align:left; } .obsv-wrap .obsv-fig svg { min-width:700px; display:block; } .obsv-wrap .obsv-fig::before { content:"↔ 그림은 좌우로 밀어서 볼 수 있어요"; display:block; position:sticky; left:0; font-size:13px; color:#8a8272; margin-bottom:8px; } }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">JJAM-TONG 개발기</div>
+  14편. <a href="https://dding-shark.tistory.com/742">잘못된 빌드 연결과 저장 실패를 막는 검증</a><br>
+  15편. <a href="https://dding-shark.tistory.com/801">화면에서 사라진 메서드는 어디에 있을까</a><br>
+  16편. <a href="https://dding-shark.tistory.com/802">trace ID가 있는데 실행 기록은 없을 수 있다</a><br>
+  번외. <a href="https://dding-shark.tistory.com/800">SpringApplication.run()을 찾으면 API도 찾을 수 있을까</a><br>
+  <b>17편. Java 정적 분석기 만들기: Spring 의존성 주입과 메서드 호출 관계</b> &larr; 지금 이 글
+</div>
+
+<h1>Java 정적 분석기 만들기: Spring 의존성 주입과 메서드 호출 관계</h1>
+<p>컨트롤러 메서드에서 서비스 인터페이스를 호출하는 코드를 보면, 그 구현체와 그 안의 private 메서드까지 한 번에 보고 싶어져요. API 코드를 수정할 때 어떤 메서드까지 영향을 받는지 찾는 데도 필요한 정보예요. 하지만 Spring은 객체를 만들고 고르는 일을 컨테이너에 맡겨요. 소스의 호출 한 줄만 읽어서는 그 선택이 보이지 않을 수 있어요.</p>
+<p><b>코드를 실행하지 않고 Spring의 주입 대상과 메서드 호출 관계를 어디까지 알아낼 수 있을까요?</b> 이 글에서는 작은 Spring 입력 두 개를 실제로 실행해 정답 쌍을 만들고, 세 정적 호출 그래프 정책을 18회 비교한 결과를 읽어 봐요. 이어서 소스에서 확실히 보이는 주입 선언을 별도 근거로 남기는 구현도 살펴봅니다.</p>
+
+<div class="obsv-callout"><div class="obsv-ct">💡 먼저 나눌 사실</div>소스에 인터페이스 호출이 있다는 사실, Spring이 특정 빈을 선택했다는 사실, 실행 중 그 구현체가 호출됐다는 사실은 서로 달라요. 정적 분석기는 이 셋을 한 결과로 섞지 않고 각각의 근거와 상태를 남겨야 해요.</div>
+
+<h2>1. 타입만으로는 Spring의 주입 대상을 고를 수 없어요</h2>
+<p>아래 코드는 글을 설명하기 위해 단순화한 Java 예시예요. <code>Api.handle()</code>은 <code>ServicePort.apply()</code>를 호출한다고 소스에 명시합니다. 그러나 <code>ServicePort</code>를 구현한 클래스가 여러 개라면, 어떤 객체가 <code>port</code> 필드에 들어왔는지는 이 클래스만 읽어서 결정할 수 없어요.</p>
+<div class="obsv-code">interface ServicePort { int apply(String input); }
+
+final class SelectedPort implements ServicePort {
+  public int apply(String input) { return helper(input); }
+  private int helper(String input) { return input.length() + 7; }
+}
+
+final class Api {
+  private final ServicePort port;
+  Api(ServicePort port) { this.port = port; }
+  int handle(String input) { return port.apply(input); }
+}</div>
+<p>이 예시는 실제로 컴파일해 <code>new Api(new SelectedPort()).handle("alpha")</code>가 <code>12</code>를 반환하는 것을 확인했어요. 다만 Spring 애플리케이션에서는 호출자가 직접 <code>new SelectedPort()</code>를 쓰지 않을 수 있어요. 컨테이너가 <code>@Bean</code>, 컴포넌트 검색, 설정을 바탕으로 객체를 만들고 생성자에 넣을 수 있기 때문이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 의존성 주입 (dependency injection, DI)</div>객체가 필요한 협력 객체를 직접 생성하지 않고, 외부가 생성자나 메서드 매개변수로 제공하는 방식이에요. 호출 코드는 인터페이스만 알아도 되지만, 분석기는 실제 제공 객체를 알아내려면 추가 근거가 필요해요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 빈 (bean)</div>Spring 컨테이너가 생성·관리하는 객체예요. Spring은 생성자 인수와 <code>@Bean</code> 메서드의 인수를 다른 빈으로 주입할 수 있어요. <a href="https://docs.spring.io/spring-framework/reference/core/beans/dependencies/factory-collaborators.html">Spring의 팩터리 협력 객체 문서</a>가 이 매개변수 기반 관계를 설명해요.</div>
+<p>같은 타입의 빈이 둘이면 타입 정보만으로는 주입할 빈을 결정하지 못해요. <code>@Qualifier("selectedPort")</code>는 타입에 맞는 후보를 더 좁히는 조건이에요. <code>@Profile("fixture")</code>는 실행 환경에서 <code>fixture</code> 프로필이 활성일 때 해당 빈 정의를 등록 대상으로 삼게 해요. 어노테이션을 읽는 것만으로 그 환경에서 어떤 프로필을 켰는지까지 알 수는 없어요. 따라서 <span class="obsv-mark">소스의 타입은 후보 집합을 줄일 수 있지만, 그 자체로 실행 시 객체 선택을 증명하지는 못해요.</span></p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: Qualifier</div><code>@Qualifier</code>는 같은 타입의 후보 가운데 주입 대상을 구별할 때 쓰는 한정자예요. 이름이 같아 보이는 어노테이션이 아니라 실제 Spring 어노테이션인지도 확인해야 해요. <a href="https://docs.spring.io/spring-framework/reference/core/beans/annotation-config/autowired-qualifiers.html">Spring의 qualifier 문서</a>에서 선택 규칙을 확인할 수 있어요.</div>
+<div class="obsv-fig"><svg viewBox="0 0 700 255" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="인터페이스 호출과 Spring 빈 선택의 구분"><defs><marker id="p18-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs><path d="M27 53 C102 49,185 56,252 52 C255 82,254 111,252 139 C183 143,103 137,27 141 C24 110,29 81,27 53 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.6"/><text x="139" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="26" fill="#3d3a34">Api.handle()</text><text x="139" y="116" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#3d6591">ServicePort.apply()</text><path d="M264 96 C304 89,329 102,363 96" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#p18-a)"/><path d="M379 26 C465 21,562 29,671 25 C674 56,672 86,671 113 C562 118,466 110,379 116 C376 85,381 55,379 26 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/><text x="525" y="62" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">Spring 컨테이너</text><text x="525" y="89" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">Bean · Qualifier · Profile</text><path d="M395 158 C480 152,571 161,660 157 C663 184,662 213,660 233 C572 238,480 230,395 235 C392 210,397 183,395 158 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/><text x="527" y="190" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2e6b41">선택된 구현체?</text><text x="527" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">소스 호출만으로는 확정하지 않음</text><path d="M526 119 C526 132,527 142,527 151" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#p18-a)"/></svg></div>
+<div class="obsv-figcap">그림 1. 인터페이스 호출은 소스에서 보이지만, 실제 빈 선택에는 컨테이너의 조건이 더해져요.</div>
+
+<h2>2. 작은 입력 두 개를 실행하고 18번 비교했어요</h2>
+<p>이 질문을 확인하려고 Spring이 실제로 기동하는 작은 합성 입력 두 개를 따로 만들었어요. 하나는 Spring이 <code>@Qualifier</code> 조건에 맞는 구현체를 골라 API 생성자에 주입해요. 다른 하나는 활성 프로필의 <code>@Bean</code>과 팩터리, API로 들어오는 JDK 프록시를 사용해요. 프록시는 대상 객체 앞에서 호출을 받아 전달하는 객체예요. WALA(Java 호출 그래프를 계산하는 정적 분석 라이브러리)의 세 정책에, 입력별로 같은 구체 API 시작 메서드와 같은 클래스패스를 제공했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 호출 그래프 (call graph)</div>메서드를 노드로, 호출 가능 관계를 간선으로 표현한 그래프예요. 정적 분석의 간선은 실행을 관측한 사실이 아니라 입력과 분석 정책에서 계산한 후보일 수 있어요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 양성 관계 (positive pair)</div>이 실험에서 실제로 관측한 호출자 → 피호출자 쌍이에요. 관측하지 못한 관계는 불가능한 관계가 아니라, 이 실험에서 확인하지 못한 관계예요.</div>
+<div class="obsv-table"><table><thead><tr><th>입력</th><th>실제 Spring 실행에서 고정한 구조</th><th>실행 관측</th></tr></thead><tbody><tr><td>생성자 주입</td><td><code>@Bean</code> 인수와 <code>@Qualifier</code>로 선택한 구현체를 API 생성자에 전달해요. 선택하지 않은 구현체도 등록해요.</td><td>API → 선택 구현체 → private helper, 양성 쌍 2개</td></tr><tr><td>프로필·팩터리·API 프록시</td><td><code>fixture</code> 프로필의 빈을 팩터리가 주입하고, API 객체를 JDK 프록시로 감싸요.</td><td>API → 선택 구현체 → private helper, 양성 쌍 2개</td></tr></tbody></table></div>
+<p>실행 근거는 OTel(OpenTelemetry)로 수집한 요청 Trace 대신 Java의 <code>StackWalker</code>로 만들었어요. <code>StackWalker</code>는 현재 실행 중인 호출 스택을 읽는 API예요. 대상 메서드에 들어갈 때 호출자와 피호출자 쌍을 기록하고, 분석 출력과 독립적으로 작성한 정답표의 두 쌍이 실제로 실행됐는지 대조했어요. 두 번째 입력의 프록시는 API로 <em>들어오는</em> 경로에만 있어요. 분석은 그 프록시 뒤의 구체 API 메서드에서 시작해요. API 뒤의 서비스 호출은 인터페이스를 통해 구현체로 전달되는 일반 Java 호출이며, 서비스 측 프록시 지원을 시험한 결과가 아니에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: CHA와 CFA</div>CHA는 타입 계층을 바탕으로 호출 후보를 넓히는 정책이에요. 0-1-CFA와 NCFA-1은 각각 객체 할당 위치와 호출 문맥을 구분하는 WALA 정책이에요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 비교의 고정 범위</div>각 입력에 CHA, 0-1-CFA, NCFA-1을 적용하고 정책별로 새 JVM에서 3회 반복했어요. 그래서 2개 입력 × 3개 정책 × 3회, 총 18회 정적 분석이에요. Spring의 주입·프록시 모델과 리플렉션 확장은 이 비교에서 사용하지 않았어요.</div>
+<div class="obsv-table"><table><thead><tr><th>입력</th><th>정책</th><th>관측 양성 쌍 적중/누락</th><th>미해결 호출</th><th>양성 정답표로 분류하지 못한 후보</th></tr></thead><tbody><tr><td rowspan="3">생성자 주입</td><td>CHA</td><td>2 / 0</td><td>0</td><td>2</td></tr><tr><td>0-1-CFA</td><td>0 / 2</td><td>1</td><td>0</td></tr><tr><td>NCFA-1</td><td>0 / 2</td><td>1</td><td>0</td></tr><tr><td rowspan="3">프로필·팩터리·API 프록시</td><td>CHA</td><td>2 / 0</td><td>0</td><td>1</td></tr><tr><td>0-1-CFA</td><td>0 / 2</td><td>1</td><td>0</td></tr><tr><td>NCFA-1</td><td>0 / 2</td><td>1</td><td>0</td></tr></tbody></table></div>
+<p>세 반복에서 각 행의 수는 같았어요. CHA는 두 입력에서 관측한 2개 쌍을 모두 후보에 남겼지만, 양성 정답표로 분류하지 못한 후보도 생성자 입력에서 2개, 프로필 입력에서 1개 남겼어요. 이 후보들을 모두 오탐이라고 부를 근거는 없어요. 독립적으로 불가능하다고 입증한 관계 집합이 없기 때문이에요.</p>
+<p>0-1-CFA와 NCFA-1은 두 입력 모두 관측 양성 쌍을 찾지 못했고, 서비스 인터페이스 호출 하나를 미해결로 남겼어요. <span class="obsv-mark">이번 모델과 입력에서는 객체 문맥을 더 구분해도 Spring이 만든 객체 연결의 공백이 사라지지 않았어요.</span></p>
+<div class="obsv-fig"><svg viewBox="0 0 700 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="두 Spring 입력과 세 호출 그래프 정책의 비교"><defs><marker id="p18-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs><path d="M23 38 C96 33,174 42,244 37 C247 65,246 93,244 120 C174 124,97 118,23 123 C20 94,25 65,23 38 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.6"/><text x="133" y="72" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23">입력 2개</text><text x="133" y="98" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d6591">실행 양성 쌍: 각 2개</text><path d="M257 80 C296 75,320 85,353 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#p18-b)"/><path d="M370 26 C463 21,568 30,679 25 C682 55,681 88,679 116 C568 121,463 112,370 118 C367 88,372 55,370 26 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/><text x="524" y="59" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">CHA</text><text x="524" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">2/2 유지, 추가 후보</text><path d="M370 150 C463 144,568 153,679 148 C682 177,681 209,679 236 C568 241,463 233,370 238 C367 210,372 178,370 150 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/><text x="524" y="184" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">0-1-CFA · NCFA-1</text><text x="524" y="211" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">0/2, 미해결 호출 1개</text><path d="M253 106 C297 130,321 164,354 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#p18-b)"/></svg></div>
+<div class="obsv-figcap">그림 2. 같은 시작점과 클래스패스에서도, Spring이 만든 연결을 모델링하지 않으면 정책별 결과가 달라져요.</div>
+
+<h2>3. 이 비교가 증명한 것과 증명하지 않은 것</h2>
+<p>이 결과를 "Spring은 정적 분석이 불가능하다"로 읽으면 안 돼요. 이번 분석 시작점은 정확한 API 메서드이고, WALA에 Spring 컨테이너의 빈 등록 상태를 복사하지 않았어요. 이 설정에서 0-1-CFA와 NCFA-1은 API에서 구현체로 가는 관계를 찾지 못했어요. 시작 메서드를 지정하는 일과 그 메서드가 사용하는 객체의 생성·주입 관계를 모델링하는 일은 별개였어요.</p>
+<div class="obsv-fig"><svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="정적 호출과 컨테이너 생성 관계의 분리"><defs><marker id="p18-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs><path d="M25 40 C103 35,179 44,253 39 C256 67,255 96,253 120 C180 125,103 116,25 122 C22 95,27 66,25 40 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.6"/><text x="139" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23">API 시작 메서드</text><text x="139" y="102" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">invokeinterface</text><path d="M265 81 C302 76,326 86,357 81" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#p18-c)"/><path d="M371 40 C455 35,548 44,674 39 C677 67,676 96,674 120 C548 125,456 116,371 122 C368 95,373 66,371 40 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-dasharray="8 8"/><text x="523" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">구현체 객체</text><text x="523" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">주입 선택의 근거는 없음</text><path d="M155 170 C267 157,415 179,542 168" fill="none" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="1 7" marker-end="url(#p18-c)"/><text x="351" y="211" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">빈 등록 · 선택 · 프로필 · 프록시 정보를 별도 입력으로 표현해야 해요</text></svg></div>
+<div class="obsv-figcap">그림 3. 호출 그래프 정책을 바꾸는 일과 프레임워크 생성 관계를 입력으로 복원하는 일은 다른 작업이에요.</div>
+<p>또한 CHA가 이 두 입력에서 양성 쌍을 보존했다고 해서 항상 가장 좋은 정책이라는 뜻도 아니에요. 입력이 작고 반복 횟수도 3회라서 기업 애플리케이션의 성능, 메모리, 수용량 결론을 낼 수 없어요. 새 알고리즘 선택을 DB나 UI에 연결한 실험도 아닙니다.</p>
+<p>반대로 구현체 안의 <code>apply() → private helper()</code>는 일반 Java 호출이라 정적 필수 관계로 따로 확인할 수 있어요. API에서 구현체로 넘어가는 경계와 구현체 내부의 직접 호출을 같은 정확도 숫자로 합치지 않은 이유도 여기에 있어요.</p>
+
+<h2>4. 실행하지 않아도 얻을 수 있는 것은 선언 근거예요</h2>
+<p>호출 그래프가 비어 있는 지점을 무작정 추측으로 채우지 않고, 먼저 소스가 확실히 말하는 것을 수집하도록 했어요. 공개 이슈 <a href="https://github.com/DDINGJOO/JJAM-TONG/issues/139">#139</a>에서 구현한 수집기는 기존 JavaParser가 만든 구문 트리(AST, 소스의 문법 구조를 표현한 트리)를 다시 사용해요. 여기서 명시적 생성자 매개변수와 확인 가능한 Spring <code>@Bean</code> 메서드 매개변수를 기록해요. 이 선언 수집 과정에서는 대상 애플리케이션이나 빌드를 실행하지 않아요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 선언 근거 (declaration evidence)</div>소스에 어떤 생성자·팩터리 매개변수가 적혀 있는지와 그 위치를 보존한 기록이에요. 실제 빈 등록, 선택, 런타임 호출을 증명하는 기록은 아니에요.</div>
+<p>결과는 <code>jjamtong.service-source.v1</code> 스냅샷의 선택적 <code>springInjection</code> 객체에 들어가며, 정책 이름은 <code>source-declarations-only.v1</code>이에요. 일반 생성자도 기록해요. 따라서 생성자 매개변수가 있다는 사실은 남기지만, 그것만으로 Spring이 주입했다고 말하지 않아요. 매개변수가 없는 생성자나 메서드는 이 매개변수 목록에 기록을 만들지 않아요.</p>
+<div class="obsv-code">{
+  "schema": "jjamtong.spring-injection-declarations.v1",
+  "policy": "source-declarations-only.v1",
+  "status": "DECLARATIONS_ONLY",
+  "records": [{
+    "kind": "constructor_parameter",
+    "consumerRef": "example-constructor-id",
+    "parameterIndex": 0,
+    "requestedType": "java.lang.String",
+    "typeEvidence": "RESOLVED_TYPE",
+    "qualifier": {"status": "LITERAL", "value": "primary", "reasonCodes": []},
+    "profileDeclarations": [{"scope": "type", "status": "LITERAL", "values": ["edge"]}],
+    "status": "DECLARED"
+  }]
+}</div>
+<p>위 JSON은 문자열 인수를 받는 별도 생성자의 선언을 가정한 형식 예시예요. 필드를 줄였고 식별자는 설명용 값으로 바꿨어요. 실제 기록에는 모듈, 상대 경로, 행, 클래스 이름, 소스 출처도 남아요. <code>consumerRef</code>는 매개변수를 소유한 생성자 또는 <code>@Bean</code> 메서드의 식별자이며, 이 예시에서는 생성자를 가리켜요. <code>parameterIndex</code>는 0부터 시작해요. 타입 해석에 실패하면 소스 표기와 <code>SOURCE_SPELLING_ONLY</code>를 남기며, 성공한 정규 타입 이름을 만들어 내지 않아요.</p>
+<p><code>@Bean</code>의 메서드 인수 주입과 프로필 선언의 의미는 <a href="https://docs.spring.io/spring-framework/reference/core/beans/java/bean-annotation.html">Spring의 @Bean 문서</a>, <a href="https://docs.spring.io/spring-framework/docs/7.0.10/javadoc-api/org/springframework/context/annotation/Profile.html">Spring 7.0.10 @Profile API</a>도 함께 확인했어요. 여기서 수집한 것은 타입과 메서드에 적힌 프로필 선언을 각각 보존한 값이며, 실행 환경에서 활성화된 프로필은 아니에요.</p>
+
+<h2>5. 모르면 partial로 남겨야 다음 단계가 안전해요</h2>
+<p>소스 수집의 전체 상태는 <code>DECLARATIONS_ONLY</code> 또는 <code>PARTIAL</code>이고, 개별 기록은 <code>DECLARED</code> 또는 <code>PARTIAL</code>이에요. 이는 선언을 얼마나 읽었는지 나타내는 상태예요. 별도 정규화·해결 단계에서 쓸 <code>resolved</code>, <code>ambiguous</code>, <code>unsupported</code>, <code>missing</code>과 같은 뜻이 아니므로 섞으면 안 돼요.</p>
+<div class="obsv-table"><table><thead><tr><th>소스에서 만난 경우</th><th>수집기가 남기는 것</th><th>수집기가 하지 않는 것</th></tr></thead><tbody><tr><td>문자열 리터럴 <code>@Qualifier("primary")</code></td><td><code>LITERAL</code> 값과 소스 위치</td><td>그 조건의 빈이 등록·선택됐다고 확정하지 않음</td></tr><tr><td>계산식이 든 qualifier·profile</td><td><code>UNRESOLVED</code>, qualifier 값 <code>null</code> 또는 빈 프로필 값 목록과 부분 사유</td><td>식을 실행하거나 원문 표현식을 진단에 복사하지 않음</td></tr><tr><td>Spring 소속인지 모호한 단순 이름, 충돌 import, wildcard import에만 의존한 이름</td><td>해석하지 못한 이유와 <code>PARTIAL</code></td><td>이름이 <code>Bean</code>이라는 이유로 Spring 어노테이션이라고 확정하지 않음</td></tr><tr><td>다른 패키지의 어노테이션으로 확인됨</td><td>Spring 선언으로 채택하지 않음</td><td>확인된 비대상과 모호한 상태를 같게 취급하지 않음</td></tr><tr><td>단순 이름을 가릴 상위 타입의 근거가 부족함, 파일 파싱 실패</td><td>관련 진단 위치와 부분 상태</td><td>없는 선언이나 선택 결과를 채워 넣지 않음</td></tr></tbody></table></div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이름이 같다는 이유로 연결하지 않기</div>로컬 <code>@Bean</code>을 Spring 것으로 오해하면 이후 분석이 없는 주입 관계를 만들 수 있어요. 이 수집기는 완전 수식 이름과 가림이 없는 명시 import로 소속을 확인해요. 명시 import와 wildcard import가 함께 있다는 이유만으로 실패시키지는 않아요. 소속을 확정할 수 없는 wildcard 이름이나 상속 관계는 부분 결과로 남기며, 메타 어노테이션의 일반 해석은 지원을 넓혀야 할 범위예요.</div>
+<p>구조가 바뀌어도 특정 폴더나 클래스 이름을 외워 통과하지 않도록 검사도 만들었어요. 비표준 소스 루트와 분리 모듈, 같은 완전 수식 이름이 다른 모듈에 있는 경우, 파일 추가·변경·삭제, 파싱 실패를 비교해 기록의 모듈·경로·부분 상태가 유지되는지 확인해요. 이것은 "한 샘플에서 보였다"보다 강한 회귀 근거예요.</p>
+<p>사람은 선언 위치와 이유를 보고 다음에 필요한 설정을 요청할 수 있어요. 에이전트는 <code>records</code>, 진단, 입력 출처를 함께 읽어 후보 근거와 미해결 이유를 구분할 수 있어요. 다만 실제 빈 선택으로 이어 가려면 소스 선언 외에 명시 설정과 프로필, 등록 규칙을 결합하는 단계가 필요해요. 이번 선언 JSON만으로 호출 그래프를 복구했다고 말할 수는 없어요.</p>
+
+<h3>근거와 실험 범위</h3>
+<p>실험 내용과 검토 기록은 <a href="https://github.com/DDINGJOO/JJAM-TONG/issues/133">공개 이슈 #133</a>, 선언 수집의 범위와 회귀 조건은 <a href="https://github.com/DDINGJOO/JJAM-TONG/issues/139">공개 이슈 #139</a>에서 확인할 수 있어요. 이 글의 수치는 로컬에 보존한 원시 그래프·실행 기록·정답표와 대조했어요. Spring의 일반 동작을 설명하는 공식 문서와 이 실험의 측정 근거는 구분해 읽어야 해요. 프록시가 호출을 받아 전달하는 방식은 <a href="https://docs.spring.io/spring-framework/reference/core/aop/proxying.html">Spring AOP 프록시 문서</a>에서 확인할 수 있어요.</p>
+
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>정적 분석기는 소스의 인터페이스 호출과 구현체 내부의 직접 호출은 읽을 수 있지만, Spring 컨테이너가 만든 주입 연결은 별도 모델과 근거 없이는 확정할 수 없어요.</b><br><br>두 작은 Spring 입력의 18회 비교에서는 CHA가 관측 양성 쌍을 남겼고 0-1-CFA·NCFA-1은 서비스 호출을 미해결로 남겼어요. 이 결과는 보편적인 정책 순위가 아니라, 프레임워크 생성 관계를 추측하지 않고 선언·설정·실행 근거를 분리해야 한다는 실험 결과예요.</div>
+</div>

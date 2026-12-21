@@ -1,0 +1,100 @@
+<!-- tags: PostgreSQL 스트리밍 복제, WAL, LSN, 복제 지연, 읽기 일관성 -->
+<!-- lead: PostgreSQL 복제본이 새 분석 결과의 변경 기록을 받았는데 조회하면 결과가 없었어요. 로그를 받은 위치와 적용한 위치를 나눠 보고, 조회를 시작해도 되는 시점을 어떻게 정했는지 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 20편</div>
+  19편. PostgreSQL 조회 11만 건 중 5만 건이 실패한 지점을 찾아서<br>
+  <b>20편. PostgreSQL 복제본에 변경 기록이 도착했는데 왜 조회되지 않을까?</b> &larr; 지금 이 글<br>
+  21편. 읽기 권한을 회수한 직후, 복제본은 어떤 응답을 줘야 할까?<br>
+  22편. 로그인은 됐는데 호출 그래프를 볼 수 없어요<br>
+  23편. 같은 빌드를 두 번 분석해도 호출 그래프가 섞이지 않으려면<br>
+  번외. 자동 개발을 맡긴 맥이 두 번 재부팅된 뒤 바꾼 것들
+</div>
+<p>주 데이터베이스에서 게시를 마친 분석 결과를 대기 데이터베이스에서는 읽을 수 없었어요. 복제 연결이 끊겼을까요? 대기 쪽에 물어보니 이번 게시를 확인하는 데 필요한 위치까지 변경 기록을 이미 받았어요.</p>
+<p>여기까지는 제가 의도한 상황이었어요. 복제본이 기록을 받는 일은 계속하게 두고, 받은 기록을 적용하는 일만 멈춰 뒀거든요. 문제는 이 차이를 모르는 조회 서버가 사용자에게 <b>“이 빌드의 분석 결과가 없어요”</b>라고 답할 수도 있다는 거예요.</p>
+
+<h2>1. 백업을 마친 뒤에 새로 쓴 데이터를 골랐어요</h2>
+<p>처음부터 양쪽에 같은 분석 결과가 들어 있다면 복제가 멈춰도 조회가 성공해요. 그래서 이번에는 PostgreSQL 17.11 두 대를 로컬에서 띄우고, 주 DB의 기본 백업으로 대기 DB를 만든 다음에 검증용 분석 결과 두 건을 차례로 게시했어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어 · 물리 스트리밍 복제</div>
+  주 DB가 남기는 변경 기록을 대기 DB가 이어서 받고 적용해요. 처음 복사해 둔 데이터와 복사를 마친 뒤에 생긴 변경을 구분해 볼 수 있어요.
+</div>
+<p>처음에는 왜 두 번 쓰는지가 궁금할 수 있어요. 첫 번째 게시에서는 적용을 일부러 멈췄다가 재개해요. 두 번째 게시에서는 멈추는 단계 없이 기록이 계속 넘어가는지 확인해요. 한 번 따라잡은 복제본이 다음 변경도 받는지 보려는 거예요. 이번에는 복제본에서 분석 테이블을 변경하지 못하는지도 확인했어요.</p>
+
+<h2>2. 받은 곳과 읽을 수 있는 곳 사이에 322,056바이트가 남았어요</h2>
+<p>두 DB가 같은 변경을 어디까지 처리했는지 숫자로 맞춰 볼 방법이 필요했어요. PostgreSQL에서는 변경을 기록하는 로그를 WAL이라고 불러요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어 · WAL과 LSN</div>
+  WAL은 데이터 변경을 기록하는 로그예요. 로그 안의 위치를 나타내는 값을 LSN이라고 해요. 같은 복제 이력을 따라가는 두 DB라면 목표 위치와 현재 위치의 차이를 구할 수 있어요.
+</div>
+<div class="obsv-code">주 DB에서 디스크에 기록한 위치   pg_current_wal_flush_lsn()
+대기 DB에서 받은 위치            pg_last_wal_receive_lsn()
+대기 DB에서 적용한 위치          pg_last_wal_replay_lsn()</div>
+<p>첫 게시를 끝낸 뒤 주 DB에서 목표 위치를 읽었어요. 대기 DB의 수신 위치가 목표에 도달할 때까지 기다린 다음 적용 위치를 확인했어요. 그 상태에서 같은 분석 실행을 지정해 조회했더니 실제로 결과를 읽을 수 없었어요.</p>
+<div class="obsv-fig">
+<svg viewBox="0 0 700 277" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="복제본의 수신 위치는 목표 이상이지만 적용 위치는 322,056바이트만큼 뒤에 있어요.">
+<text x="350" y="37" fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="27" text-anchor="middle">같은 순간에 확인한 세 위치</text><text x="29" y="90" fill="#3d6591" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="start">주 DB 기록</text><path d="M184 83 Q370 80 652 83" stroke="#3d3a34" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M184 83 Q265 86 546 83" stroke="#3d6591" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M546 73 q-2 10 1 20" stroke="#3d6591" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="29" y="147" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="start">복제본 수신</text><path d="M184 140 Q370 137 652 140" stroke="#3d3a34" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M184 140 Q265 143 546 140" stroke="#2e6b41" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M546 130 q-2 10 1 20" stroke="#2e6b41" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="29" y="204" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="start">복제본 적용</text><path d="M184 197 Q370 194 652 197" stroke="#3d3a34" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M184 197 Q265 200 315 197" stroke="#b3502f" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M315 187 q-2 10 1 20" stroke="#b3502f" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="606" y="92" fill="#3d6591" font-family="'Nanum Pen Script', cursive" font-size="22" text-anchor="middle">목표</text><text x="607" y="148" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="22" text-anchor="middle">도달</text><text x="437" y="188" fill="#b3502f" font-family="'Nanum Pen Script', cursive" font-size="22" text-anchor="middle">322,056바이트</text><path d="M319 213 Q434 210 546 213" stroke="#b3502f" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M536 207 Q542 211 546 213 Q541 217 535 219" stroke="#b3502f" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="350" y="255" fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="25" text-anchor="middle">수신은 끝났어도 적용할 기록이 남아 있어요.</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 목표와 적용 위치의 차이를 표시했어요. 선의 길이는 개념을 설명하기 위한 예시예요.</div>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의할 점</div>
+  322,056바이트는 그 시점에 목표까지 남아 있던 로그 구간의 길이예요. 분석 파일의 크기를 잰 값도, 앞으로 기다릴 시간을 뜻하는 값도 아니에요.
+</div>
+
+<h2>3. 주 DB의 어느 위치를 기다릴지도 다시 골랐어요</h2>
+<p>처음에는 주 DB가 로그를 삽입한 위치까지 기다리면 충분하다고 생각했어요. 그런데 기본 백업 직후에는 다음 로그 페이지의 머리말로 예약된 구간까지 삽입 위치에 잡힐 수 있었어요. 새 쓰기가 없으면 대기 DB가 적용할 기록도 없는데 조회기는 계속 기다렸어요.</p>
+<p>그래서 이 실험에서는 게시자가 주 DB의 디스크 기록을 기다리고 나서 커밋을 마치는 조건을 뒀어요. 조회기는 주 DB에서 이미 디스크에 기록한 위치를 읽어요. 그 시점까지 확정한 변경을 대기 DB에서 읽고 싶었기 때문이에요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어 · 로컬 동기 커밋</div>
+  여기서 게시가 끝났다는 말은 주 DB 쪽의 기록이 끝났다는 뜻이에요. 대기 DB에서 그 변경을 읽을 수 있을 때까지 게시자를 기다리게 하지는 않았어요.
+</div>
+<p>둘을 구분하고 나니 ‘최신’이라는 표현에도 기준 시각을 붙일 수 있었어요. <span class="obsv-mark">이번 조회가 주 DB에 목표 위치를 물어본 시점</span>이에요. 응답이 사용자에게 도착할 때까지 새로 생긴 변경까지 포함한다고 말할 수는 없어요.</p>
+
+<h2>4. 따라잡은 직후에 한 번 더 트랜잭션을 끝내요</h2>
+<p>조회기는 대기 DB에 연결한 뒤 적용 위치가 목표 이상인지 확인해요. 그런데 이 확인을 시작할 때는 아직 변경이 적용되기 전이었을 수 있어요. 그때 보던 데이터를 그대로 사용해도 될까요?</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어 · 스냅샷</div>
+  조회가 어느 시점의 데이터를 볼 수 있는지 정하는 기준이에요. 로그 위치를 확인하는 동안 변경이 적용돼도 이미 잡아 둔 기준이 새로워진다고 가정하지 않았어요.
+</div>
+<p><code>StreamingReader</code>는 적용을 확인한 연결에서 먼저 <code>rollback()</code>을 호출해 확인용 트랜잭션을 끝내요. 같은 연결로 새 트랜잭션을 열어 분석 결과를 읽어요. 연결을 바꾸면 방금 확인한 대상과 실제로 읽는 대상이 다를 수 있으니까요.</p>
+<p>위치 비교에는 전제가 있어요. 같은 DB 클러스터에서 나온 고정된 한 쌍을 사용하고, 시스템 식별자와 데이터베이스 이름, 로그인과 실행 역할도 맞춰 봐요. 복제 원본을 바꾸거나 한쪽을 승격한 뒤에도 숫자만 대조해서 같은 이력이라고 판단하지는 않아요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 두 숫자를 평균 내지 않았어요</div>
+  첫 번째는 적용 재개를 요청하기 직전부터 실제 분석 결과를 읽어 대조하기까지 27.7밀리초였어요. 두 번째는 게시를 마친 뒤 새 목표 위치까지 적용된 것을 확인하기까지 29.2밀리초였어요. 확인에 든 시간도 들어 있고, 각각 한 번씩 관측했어요.
+</div>
+
+<h2>5. 주 DB가 멈추면 여전히 읽을 수 있을까요?</h2>
+<p>대기 DB를 직접 읽는 별도 서버에서는 주 DB를 중단하기 전과 후에 각각 여섯 응답이 기준과 일치했어요. 대기 DB가 쓰기를 거절하는 것도 확인했어요. 그렇다면 주 DB가 없어도 평소의 조회 경로를 그대로 쓸 수 있을까요?</p>
+<div class="obsv-fig">
+<svg viewBox="0 0 700 244" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="대기 DB만 읽기 · 주 DB 중단 뒤에도 · 기준 응답 6건 일치 / 두 DB 대조하기 · 주 DB의 위치를 모르면 · 최신 상태 확인 보류. 같은 복제본을 읽어도 답할 수 있는 질문이 달라요.">
+<path d="M26 23 Q181 19 337 24 Q340 100 336 177 Q181 180 27 176 Q23 100 26 23 Z" stroke="#5a9e6f" stroke-width="2.5" fill="#fffdf7" stroke-linecap="round" stroke-linejoin="round"/><text x="181" y="62" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="27" text-anchor="middle">대기 DB만 읽기</text><path d="M52 80 Q176 77 311 80" stroke="#2e6b41" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="181" y="116" fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="middle">주 DB 중단 뒤에도</text><text x="181" y="151" fill="#2e6b41" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="middle">기준 응답 6건 일치</text><path d="M361 23 Q516 19 672 24 Q675 100 671 177 Q516 180 362 176 Q358 100 361 23 Z" stroke="#e5a33c" stroke-width="2.5" fill="#fdf3dd" stroke-linecap="round" stroke-linejoin="round"/><text x="516" y="62" fill="#a86b12" font-family="'Nanum Pen Script', cursive" font-size="27" text-anchor="middle">두 DB 대조하기</text><path d="M387 80 Q511 77 646 80" stroke="#a86b12" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="516" y="116" fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="middle">주 DB의 위치를 모르면</text><text x="516" y="151" fill="#a86b12" font-family="'Nanum Pen Script', cursive" font-size="24" text-anchor="middle">최신 상태 확인 보류</text><text x="350" y="220" fill="#3d3a34" font-family="'Nanum Pen Script', cursive" font-size="25" text-anchor="middle">같은 복제본을 읽어도 답할 수 있는 질문이 달라요.</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 대기 DB에 남은 내용을 읽는 시험과 새 조회의 기준 시점을 정하는 시험을 나눴어요.</div>
+<p>평소의 조회기는 요청을 받을 때마다 주 DB에서 목표 위치를 다시 얻어요. 주 DB가 응답하지 않으면 그 값을 확인할 수 없어서 조회를 보류해요. 이 실험은 주 DB와 대기 DB의 역할을 고정했어요. 대기 DB를 새 주 DB로 바꿔 쓰기를 이어 가는 절차는 검증하지 않았어요.</p>
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>복제본이 기록을 받았다는 답만으로는 새 분석 결과가 보이는지 알 수 없었어요.</b><br><br>
+  주 DB의 어느 위치를 기준으로 삼았는지, 대기 DB가 어디까지 적용했는지, 그 뒤에 새 조회를 시작했는지를 차례로 확인했어요.
+</div>
+</div>

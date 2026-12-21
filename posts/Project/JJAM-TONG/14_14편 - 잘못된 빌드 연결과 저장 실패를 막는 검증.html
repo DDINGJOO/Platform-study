@@ -1,0 +1,121 @@
+<!-- tags: PostgreSQL 트랜잭션, 빌드 식별자, statement_timeout, OpenTelemetry span, EvidenceTimeout -->
+<!-- lead: 같은 메서드 이름과 성공 응답만으로는 이전 빌드의 trace를 새 코드에 연결할 수 없어요. PostgreSQL 저장 경계에서 충돌·롤백·시간 초과·입력 필드를 거부하고, 보존한 Java 근거를 다시 조회한 검증을 정리했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<style>
+.obsv-table { overflow-x:auto; margin:0 0 22px; }
+.obsv-table table { border-collapse:collapse; width:100%; min-width:620px; font-size:15px; border:1px solid #b8aa90; }
+.obsv-table th, .obsv-table td { padding:10px 12px; text-align:left; vertical-align:top; border:1px solid #b8aa90; }
+.obsv-table th { background:#eee7d8; border-bottom:2px solid #9c8b6a; }
+</style>
+<style>
+@media (max-width: 640px) {
+  .obsv-wrap .obsv-fig { overflow-x: auto; text-align: left; }
+  .obsv-wrap .obsv-fig svg { min-width: 700px; display: block; }
+  .obsv-wrap .obsv-fig::before { content: "↔ 그림은 좌우로 밀어서 볼 수 있어요"; display: block; position: sticky; left: 0; font-size: 13px; color: #8a8272; margin-bottom: 8px; }
+  .obsv-wrap table { min-width: 610px; }
+}
+</style>
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">JJAM-TONG 개발기</div>
+  10편. 관측성 플랫폼의 DB는 조회 질문부터 정한다<br>
+  11편. PostgreSQL 중심이라는 가정을 빼고 16개 구성을 비교하기<br>
+  12편. 메서드 10만 개 조건에서 PostgreSQL과 Neo4j를 비교하기<br>
+  13편. 버전별 근거를 보관하는 첫 PostgreSQL 구현<br>
+  <b>14편. 잘못된 빌드 연결과 저장 실패를 막는 검증</b> &larr; 지금 이 글<br>
+</div>
+
+<p>저장된 분석 색인 하나를 다시 읽으면 성공 응답은 쉽게 만들 수 있어요. 하지만 같은 클래스와 메서드 이름을 가진 이전 빌드의 span을 새 빌드에 붙이면, 화면은 그럴듯해도 근거는 틀립니다. 저장 도중 일부 관계만 남아도 재시도 결과를 믿을 수 없어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: trace와 span</div>trace는 한 요청에서 이어진 작업 기록이고, span은 그 안의 메서드 호출이나 외부 통신 같은 한 작업 구간의 기록이에요.</div>
+<p>그래서 이번 검증은 정상 저장의 확인에서 멈추지 않았어요. <b>잘못된 빌드 연결을 거절하고, 실패 뒤에 남은 것이 없으며, 시간 제한 안에 말할 수 있는 범위만 반환하는가</b>를 계약과 PostgreSQL 경로, 보존한 Java 근거 재조회로 나눠 확인했어요.</p>
+
+<h2>1. 성공한 저장 하나로는 충분하지 않아요</h2>
+<p>발행자가 동시에 같은 분석 실행 ID를 저장하면 마지막 요청이 앞선 내용을 덮어쓰면 안 돼요. 원본 색인과 메서드, 호출 관계를 쓰다가 실패했을 때도 일부 행이 남으면 안 됩니다. 이 경계는 하나의 트랜잭션으로 묶었고, 같은 ID를 동시에 발행한 실제 PostgreSQL 시험에서는 한 발행자만 성공하고 다른 발행자는 충돌했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 트랜잭션 (transaction)</div>여러 DB 변경을 하나의 작업으로 취급하는 단위예요. 중간에 실패하면 이번 발행에서 쓴 원본·메서드·관계가 함께 롤백되어야 재시도 기준이 남아요.</div>
+<div class="obsv-code">검증 결과
+같은 실행 ID 동시 발행        한 발행자 성공, 다른 발행자 충돌
+관계 저장 뒤 투영 실패        원본·메서드·호출 관계 전체 ROLLBACK
+다른 테넌트 또는 해시 조회    데이터 선택 또는 해시 불일치 거부</div>
+<p>관계 저장 뒤 예외를 넣은 시험은 이 롤백을 확인했어요. 따라서 성공한 행복 경로만 보고 저장소가 안전하다고 결론 내리지 않았습니다. <span class="obsv-mark">충돌 거부와 전체 롤백은 잘못된 과거를 새로 만들지 않기 위한 최소 조건이에요.</span></p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 테넌트 조건은 인증이 아니에요</div>근거의 저장 키와 조회 조건에 <code>tenant_id</code>와 실행 ID를 사용하고, 다른 테넌트 라벨 또는 분석 해시를 조회하는 시험도 했어요. 이것은 저장 데이터의 선택과 해시 불일치 거부를 확인한 것이에요. 사용자 인증, 권한 판정, 감사 기능을 구현하거나 시험한 결과는 아니에요.</div>
+
+<div class="obsv-fig"><svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="동시 충돌은 성공한 기록을 유지하고 투영 실패는 이번 발행을 모두 롤백하는 두 경로">
+<defs><marker id="p14-tx-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M30 30 C108 27,199 34,277 30 C280 61,279 94,277 123 C198 127,107 122,30 125 C27 94,32 61,30 30 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+<text x="153" y="67" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">동시 발행: 한 발행자 성공</text><text x="153" y="98" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">동일 ID · 다른 본문</text>
+<path d="M285 77 C322 72,352 81,393 77" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p14-tx-arr)"/>
+<path d="M407 30 C486 27,590 34,669 30 C672 61,671 94,669 123 C589 127,486 122,407 125 C404 94,409 61,407 30 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/>
+<text x="538" y="67" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">다른 발행자는 충돌</text><text x="538" y="98" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">성공한 기록 유지</text>
+<path d="M30 174 C108 171,199 178,277 174 C280 205,279 238,277 267 C198 271,107 266,30 269 C27 238,32 205,30 174 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+<text x="153" y="211" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">투영 중 예외</text><text x="153" y="242" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">원본 · 메서드 · 호출 저장 도중</text>
+<path d="M285 221 C322 216,352 225,393 221" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p14-tx-arr)"/>
+<path d="M407 174 C486 171,590 178,669 174 C672 205,671 238,669 267 C589 271,486 266,407 269 C404 238,409 205,407 174 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
+<text x="538" y="211" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">전체 ROLLBACK</text><text x="538" y="242" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">이번 발행의 부분 저장 없음</text>
+</svg></div>
+<div class="obsv-figcap">그림 1. 같은 실행 ID의 동시 발행과 투영 실패는 성공 하나가 아니라 충돌·롤백 결과로 판정해요.</div>
+
+<h2>2. 조회는 모른다는 결과도 정확히 말해야 해요</h2>
+<p>그래프를 읽다가 시간이 끝났을 때, 이미 방문한 노드와 호출 관계가 있다면 결과를 모두 버릴 이유는 없어요. 대신 상태를 <code>PARTIAL</code>로 두고 <code>TIME_BUDGET</code>을 이유에 남겨요. 순환 호출은 방문 집합으로 종료하고, 깊이·노드·호출 수 상한도 결과의 제한 사유로 남겨요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 부분 결과 (PARTIAL)</div>탐색이 시작된 뒤 예산이나 분석 범위 때문에 전체 답을 만들지 못했다는 상태예요. 누락을 성공처럼 보이지 않게 이유와 함께 반환해요.</div>
+<p>반대로 소비자가 색인 존재를 확인하기도 전에 <code>EvidenceTimeout</code>을 받으면, 루트가 없었다고 말할 근거가 없어요. 이 경우 reader는 <code>UNRESOLVED</code>와 <code>TIME_BUDGET</code>을 반환해요. 실제 DB의 <code>pg_sleep(0.1)</code> 문장을 10ms 제한으로 취소한 시험과, 탐색 경계의 모의 시험을 나눠 확인했습니다.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: statement_timeout</div>PostgreSQL 문장이 정해진 시간보다 오래 실행되면 DB가 취소하는 제한이에요. 애플리케이션의 작업 전체를 멈춘다는 뜻은 아니므로, 어느 단계에서 취소됐는지를 상태로 구분해요.</div>
+<div class="obsv-fig"><svg viewBox="0 0 700 270" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="색인 사전 확인 시간 초과는 UNRESOLVED이고 탐색 중 시간 초과는 PARTIAL인 구분">
+<defs><marker id="p14-time-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M30 40 C101 36,161 43,228 40 C231 71,230 94,228 121 C160 125,98 120,30 124 C27 94,31 69,30 40 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
+<text x="129" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24">색인 확인</text><text x="129" y="104" text-anchor="middle" font-family="Menlo,monospace" font-size="12" fill="#8a8272">reader</text>
+<path d="M235 81 C277 75,293 81,329 80" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p14-time-arr)"/>
+<path d="M337 40 C403 36,465 43,530 40 C533 70,532 94,530 121 C464 125,401 120,337 124 C334 95,339 68,337 40 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.5"/>
+<text x="434" y="73" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">EvidenceTimeout</text><text x="434" y="104" text-anchor="middle" font-family="Menlo,monospace" font-size="11" fill="#8a8272">시작 전 취소</text>
+<path d="M537 80 C575 75,597 81,645 80" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p14-time-arr)"/>
+<text x="594" y="151" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">UNRESOLVED</text><text x="594" y="178" text-anchor="middle" font-family="Menlo,monospace" font-size="12" fill="#8a8272">TIME_BUDGET</text>
+<path d="M82 190 C148 183,222 191,290 188 C293 214,292 240,290 258 C220 262,150 256,82 260 C79 237,84 211,82 190 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
+<text x="186" y="222" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23">탐색 중 취소</text><text x="186" y="247" text-anchor="middle" font-family="Menlo,monospace" font-size="11" fill="#8a8272">누적 노드·호출 있음</text>
+<path d="M297 225 C344 220,374 228,420 223" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p14-time-arr)"/>
+<text x="520" y="220" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#c07f18">PARTIAL</text><text x="520" y="247" text-anchor="middle" font-family="Menlo,monospace" font-size="12" fill="#8a8272">TIME_BUDGET + 누적 결과</text>
+</svg></div>
+<div class="obsv-figcap">그림 2. 색인을 확인하기 전과 탐색을 시작한 뒤의 시간 초과는 같은 실패가 아니에요.</div>
+
+<h2>3. 저장하기 전에 받지 않을 필드를 정해요</h2>
+<p>색인의 허용 목록은 요청 본문, 토큰, SQL, URL, 이벤트, 예외 메시지 같은 payload를 담는 확장 필드를 받지 않도록 제한해요. 허용하지 않은 중첩 필드나 소스 본문을 넣으면 DB 발행 전에 거부하고, CLI 오류도 입력 본문을 다시 출력하지 않는지 시험했어요. 이는 비밀을 찾아내는 탐지기가 아닙니다. 허용한 구조 밖의 필드를 저장 경계에서 받지 않는 규칙이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: allowlist</div>저장할 필드 이름과 구조를 미리 열거하는 규칙이에요. 목록에 없으면 거부하지만, 목록 안의 값이 민감한지 판별하거나 인증을 대신하지는 않아요.</div>
+<div class="obsv-callout"><div class="obsv-ct">💡 입력 차단과 접근 제어를 섞지 않아요</div>payload 거부는 저장 형식을 좁히고, 테넌트 SQL 조건은 다른 테넌트의 행을 선택하지 않게 해요. 누가 어떤 근거를 볼 수 있는지는 기업 인증·인가와 감사 검증이 필요한 별도 과제예요.</div>
+
+<h2>4. 보존한 두 빌드와 trace를 다시 대조했어요</h2>
+<p>이번 공통부는 기존 Java 라이브러리에 DB 드라이버를 넣은 구현이 아니라 Python 로컬 도구예요. 새 JVM이나 업무 요청을 실행하지 않았고, <code>fixture.board</code> 합성 입력의 두 Java 빌드에서 보존한 색인과 합성 telemetry 로그를 읽었어요. 두 빌드와 두 분석기의 조합으로 4개 그래프 검사를 수행해, 원본 관계를 독립 탐색한 도달 메서드 집합과 비교했어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 재조회 (replay)</div>이미 보존한 색인과 로그를 현재 저장·조회 코드로 다시 읽는 작업이에요. 새 실행을 발생시키지 않으므로, 새 JVM 실행 시험이나 운영 부하 시험을 대체하지 않아요.</div>
+<div class="obsv-code">2 Java builds × 2 analyzers = 4 graph checks
+old build trace: 5 spans -&gt; OBSERVED
+new build trace: 0 spans -&gt; MISMATCH</div>
+<p>trace 결과는 이전 빌드에서 <code>OBSERVED</code>, 새 빌드에서 <code>MISMATCH</code>였고 span 수는 각각 5개와 0개였어요. 빌드 식별자 또는 telemetry 설정 해시가 맞지 않는 span은 연결하지 않습니다. 같은 이름만 보고 새 코드의 실행 근거라고 하지 않는 검증이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 빌드 식별자 (build identity)</div>span 리소스에 기록된 코드·산출물 조합을 대상 색인과 대조하는 값이에요. 원격 빌드 출처를 증명하지는 않으며, 대상 색인과 일치하지 않으면 그 span은 연결 후보에서 제외해요.</div>
+<p>구현과 함께 남긴 고정된 검증 기록에는 <span class="obsv-mark">9개 계약 + 17개 PostgreSQL 경로 + 12개 기존 근거 회귀, 총 38개 통과</span>로 적혀 있어요. 17개에는 실제 SQL 경로뿐 아니라 모의와 CLI 경계 검사도 들어 있습니다. 공개한 재조회 JSON은 전체 시험 실행 로그가 아니라, 보존 입력을 다시 읽은 결과예요. 그 결과에서 두 <code>publications.created</code>가 모두 <code>false</code>인 것은 동일 색인을 다시 발행했을 때 기존 기록을 유지했다는 근거예요. 이 JSON만으로 PostgreSQL 재시작 자체를 증명하는 것은 아닙니다.</p>
+
+<h2>5. 통과한 범위 다음에 무엇을 검증할까요</h2>
+<p>이 결과는 첫 PostgreSQL 저장·조회 경계와 보존한 작은 입력을 검증한 범위예요. Neo4j의 실제 어댑터, 실제 대형 코드에서의 지속 수용량, 고가용성·보존·삭제·인증·인가와 감사는 완료했다고 말할 수 없습니다. 기존 그래프 규모 비교 수치를 이 공통부의 수용량 측정값으로 바꾸지도 않아요.</p>
+<div class="obsv-table"><table><thead><tr><th>순서</th><th>앞으로 검증할 항목</th><th>먼저 필요한 이유</th></tr></thead><tbody>
+<tr><td>1</td><td>Neo4j 실제 어댑터와 조회 데이터의 지연·재구축</td><td>추상 계약이 다른 저장 어댑터에서도 같은 실패 경계를 지키는지 확인해요.</td></tr>
+<tr><td>2</td><td>더 큰 실제 코드와 지속 부하</td><td>작은 합성 입력의 통과를 수용량이나 운영 성능으로 확대하지 않아요.</td></tr>
+<tr><td>3</td><td>고가용성, 보존·삭제, 인증·인가·감사</td><td>테넌트 SQL 범위와 allowlist가 해결하지 않는 운영·접근 통제를 검증해요.</td></tr>
+<tr><td>4</td><td>부분 재분석, 정확한 overload 식별, outbox SDK 문맥</td><td>이름만 같은 메서드와 갱신된 분석 결과를 정확히 연결하는 조건을 넓혀요.</td></tr>
+</tbody></table></div>
+<p>출처: <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/docs/experiments/VERSIONED-EVIDENCE-STORE.md">버전별 근거 저장소 실험 기록</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/validation.py">입력 검증 코드</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/postgres.py">PostgreSQL 어댑터</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/docs/experiments/versioned-evidence-store-replay.json">보존 근거 재조회 결과</a>.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>근거 저장소의 성공은 저장되었다는 한 줄이 아니라, 틀린 빌드 연결·부분 저장·모르는 상태를 어떻게 거절하고 남기는지로 확인해요.</b><br><br>38개 시험의 검증 기록과 보존 입력 재조회 JSON은 각각 증명하는 범위가 달라요. 인증·인가, 가용성, 대형 코드, Neo4j 실제 어댑터와 정확한 overload 연결은 의존 순서대로 앞으로 검증할 항목으로 남겨요.</div>
+</div>
