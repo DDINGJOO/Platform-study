@@ -1,5 +1,5 @@
 <!-- tags: 가상 스레드, Reactor Context, Kafka 재시도, traceparent -->
-<!-- lead: 요청 문맥을 DB와 Kafka까지 전달했는데, 자동 계측의 트레이스는 예약 발행 지점에서 끊겼어요. 가상 스레드·Netty의 21개 수동 검증과 별도 SDK 실험을 나눠, 문맥 누락과 재시도·타임아웃을 어떻게 판정했는지 정리해요. -->
+<!-- lead: 요청 문맥을 DB와 Kafka까지 그대로 넘겼는데도 OpenTelemetry 자동 계측으로 보니 트레이스가 예약 발행 지점에서 끊겨 있었어요. 가상 스레드와 Netty, Kafka 재시도, 타임아웃에서 무엇을 확인해야 하는지 실험 결과로 정리했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -18,6 +18,49 @@
 .obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
 .obsv-fig { margin: 26px 0 8px; text-align: center; }
 .obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 그림 1: 같은 traceparent 문자열이 요청에서 outbox를 거쳐 소비까지 간다 */
+/* 그림 2: 문자열은 trace B 쪽으로 넘어가지만 스팬은 이어지지 않는다 */
+/* 그림 3: 기다리는 동안 가상 스레드가 carrier에서 분리되는지 */
+@media (prefers-reduced-motion: no-preference) {
+  .jjam05a-tag { animation: jjam05a-tag 12s ease-in-out infinite; }
+  .jjam05b-tag { animation: jjam05b-tag 16s ease-in-out infinite; }
+  .jjam05c-up1 { animation: jjam05c-up1 12s ease-in-out infinite; }
+  .jjam05c-up2 { animation: jjam05c-up2 12s ease-in-out infinite; }
+  .jjam05c-pin { animation: jjam05c-pin 12s linear infinite; }
+}
+@keyframes jjam05a-tag { 0%, 4% { transform: translateX(0); opacity: 0; } 6% { transform: translateX(0); opacity: 1; } 15% { transform: translateX(236px); opacity: 1; } 21% { transform: translateX(236px); opacity: 1; } 30% { transform: translateX(472px); opacity: 1; } 32%, 100% { transform: translateX(472px); opacity: 0; } }
+@keyframes jjam05b-tag { 0%, 21% { transform: translateX(0); opacity: 0; } 22% { transform: translateX(0); opacity: 1; } 30% { transform: translateX(236px); opacity: 1; } 33%, 100% { transform: translateX(236px); opacity: 0; } }
+@keyframes jjam05c-up1 { 0%, 11% { transform: translateY(17px); } 16%, 97% { transform: translateY(0); } 100% { transform: translateY(17px); } }
+@keyframes jjam05c-up2 { 0%, 25% { transform: translateY(17px); } 30%, 97% { transform: translateY(0); } 100% { transform: translateY(17px); } }
+@keyframes jjam05c-pin { 0%, 35% { opacity: 0; } 39%, 96% { opacity: 1; } 100% { opacity: 0; } }
 </style>
 
 <div class="obsv-wrap">
@@ -30,26 +73,37 @@
   7편. 수용량과 자동 확장을 연결하는 검증 계획<br>
 </div>
 
-<p>같은 요청 ID를 HTTP와 DB, Kafka에서 찾았어요. 그러면 요청의 실행 흐름도 끝까지 연결됐다고 말해도 될까요? 이번 실험에서는 그렇게 말할 수 없었어요. 직접 전달한 문자열은 끝까지 남았지만, 나중에 자동 계측을 붙이자 예약 발행 작업의 트레이스가 원래 HTTP 트레이스와 달랐어요.</p>
-<p>이 차이를 보려면 처음부터 성공한 요청만 확인해서는 부족했어요. Kafka 처리를 두 번 실패시키고, 같은 이벤트를 다시 보내고, 헤더를 지워 보고, HTTP 클라이언트가 먼저 연결을 끊는 입력까지 넣었어요. <b>업무 결과가 맞는지, 문맥이 맞는지, 관측 도구가 무엇을 실제로 연결했는지</b>를 각각 판정해야 했기 때문이에요.</p>
-<p>여기서는 별도 로컬 대상에서 수행한 세 실행 모델의 21개 수동 검증, 뒤이어 수행한 자동 계측의 기능 흐름 3개, 그리고 작은 Java 입력으로 실행한 JDK별 pinning 검사를 구분해서 다뤄요. Pinning은 가상 스레드가 실행을 맡은 플랫폼 스레드에 고정되는 현상이에요. 서로 다른 실험의 통과 수를 합쳐 플랫폼 전체의 지원 완료로 표현하지 않았어요.</p>
-
+<p>요청에 붙인 추적 ID가 HTTP에도 DB에도 Kafka에도 다 남아 있었어요. 이쯤이면 요청이 끝까지 이어졌다고 봐도 될 것 같지만 이번 실험에서는 아니었어요. 코드로 직접 넘긴 ID는 Kafka 소비자까지 그대로 갔는데, 같은 계열의 앱에 OpenTelemetry(OTel) 자동 계측을 붙였더니 예약 작업이 Kafka로 이벤트를 보내는 구간이 원래 HTTP 요청과 다른 트레이스로 찍혔어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 트레이스와 스팬</div>
+  HTTP 처리나 DB 조회 같은 작업 하나를 실행한 기록이 스팬(span)이고, 추적 ID(trace ID)가 같은 스팬을 모으면 트레이스가 돼요. 이번에는 앱 밖에서 OTel agent를 붙여 이 기록이 저절로 남게 했는데, 이 글에서는 이 방식을 자동 계측이라고 부를게요.
+</div>
+<p>JJAM-TONG은 제가 만들고 있는 관측성 플랫폼이에요. 요청의 트레이스를 찾으면 그때 실행된 메서드와 그 빌드의 소스까지 이어서 조회할 수 있게 하려고 해요. 조회 결과를 믿으려면 스레드가 바뀔 때 추적용 정보(문맥)가 빠지거나 다른 요청과 섞이지 않아야 해요. 그래서 성공하는 요청만 보내지 않고, Kafka 처리를 일부러 두 번 실패시키거나 같은 이벤트를 다시 보내 보기도 했어요. 헤더에서 문맥을 지워 보고, HTTP 클라이언트가 먼저 연결을 끊게도 해 봤어요. 판정할 때는 <b>업무 결과가 맞는지, 문맥이 맞는지, 관측 도구가 실제로 무엇을 연결했는지</b>를 따로 봤어요.</p>
+<p>실험은 세 가지를 했는데, 확인하는 내용이 서로 달라서 통과 수를 합치지는 않았어요.</p>
 <ul>
-  <li>스레드가 바뀌어도 같은 요청이라고 판단하려면 어떤 근거가 필요할까요?</li>
-  <li>누락과 재시도를 성공한 연결로 오인하지 않으려면 무엇을 검사해야 할까요?</li>
-  <li>클라이언트 타임아웃과 서버 처리 취소는 이번 입력에서 어떻게 달랐을까요?</li>
-  <li>수동 문맥 전달이 통과한 뒤 자동 계측에서는 무엇이 실패했을까요?</li>
+  <li><b>수동 문맥 검증</b>(1절부터 6절까지): 문맥을 코드로 직접 넘기면서, 스레드 구성이 다른 앱 세 개에 입력을 7개씩 넣어 21개를 검증했어요.</li>
+  <li><b>자동 계측 확인</b>(7절): OTel agent를 붙인 뒤 앱마다 요청을 하나씩, 모두 3개 보내고 스팬이 이어지는지 봤어요.</li>
+  <li><b>pinning 검사</b>(8절): 가상 스레드가 플랫폼 스레드에 고정되는 현상이 두 JDK에서 나타나는지 작은 Java 프로그램으로 확인했어요.</li>
 </ul>
-
-<h2>1. 같은 일을 시키되 실행 경계는 바꾸었어요</h2>
-<p>기존 게시판을 Netty로 전환하면 업무 코드를 바꾼 영향까지 섞여요. 그래서 관측 대상 저장소에 작은 검증 모듈을 따로 두었어요. 세 구성 모두 HTTP 요청을 받고 Redis에 합성 값을 저장·조회한 뒤, PostgreSQL에 발행 대기 기록(outbox)을 저장해요. 예약 작업이 이를 Kafka로 보내고, 소비자가 처리 결과를 다시 DB에 기록해요.</p>
-<p>플랫폼 저장소에는 비교 실행기와 공개 결과를 두고, 대상 앱은 별도 로컬 저장소에 유지했어요. 이 대상의 소스 전체는 공개 원격 저장소에 올라가 있지 않아요. 공개 문서와 실행기만으로 앱 전체를 재생성할 수 있다고 안내하지 않는 이유예요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/decisions/0003-execution-model-comparison.md">분리한 대상과 비교 범위를 정한 ADR 0003</a>에 이 결정을 남겼어요.</p>
-
+<p><b>이 글에서 다룰 것</b></p>
+<ul>
+  <li>스레드가 계속 바뀌는데 같은 요청인지는 무엇을 보고 알 수 있을까요?</li>
+  <li>문맥이 빠졌거나 재시도한 경우까지 정상 연결로 잘못 세지 않으려면 무엇을 검사해야 할까요?</li>
+  <li>클라이언트가 타임아웃으로 끊으면 서버도 하던 처리를 멈출까요?</li>
+  <li>직접 넘긴 추적 ID는 끝까지 갔는데 자동 계측의 트레이스는 왜 끊겼을까요?</li>
+  <li>가상 스레드 pinning은 두 JDK에서 어떻게 달랐을까요?</li>
+</ul>
+<h2>1. 같은 일을 세 가지 스레드 구성에서 돌려 봤어요</h2>
+<p>기존 게시판 앱을 Netty로 바꿔서 비교하면 업무 코드를 고친 영향까지 섞여 버려요. 그래서 별도 저장소에 작은 검증용 앱을 만들고 세 구성에 같은 일을 시켰어요. HTTP 요청이 들어오면 Redis에 테스트 값을 저장했다가 다시 읽고, PostgreSQL에 outbox 행을 저장해요. 예약 작업이 이 행을 읽어 Kafka로 보내면, Kafka 소비자가 받아서 처리한 결과를 다시 DB에 기록해요. 요청을 보내고 결과를 검사하는 일은 앱 밖의 비교 실행기(Python 스크립트)가 맡았어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: outbox와 효과 행</div>
+  Kafka로 보낼 이벤트를 업무 DB에 먼저 저장해 두는데, 이 발행 대기 기록이 outbox예요. 효과 행은 이 실험의 Kafka 소비자가 처리 결과를 DB에 기록한 행이고요. 발행이 끝났는지와 효과가 반영됐는지는 따로 검사했어요.
+</div>
+<p>세 구성은 실행 모델이 서로 달라요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 실행 모델</div>
-  HTTP 요청이나 후속 작업을 어떤 스레드와 실행기에서 처리할지 정한 구성이에요. 이번 글에서는 MVC의 플랫폼 스레드, MVC의 가상 스레드, Netty와 별도 블로킹 작업 실행기를 비교해요. 플랫폼 스레드는 운영체제 스레드에 대응해요. 가상 스레드는 JVM이 플랫폼 스레드에 배치해 실행하는 스레드예요. Netty의 이벤트루프는 여러 연결의 이벤트를 번갈아 처리하고, 이 실험에서는 DB 작업을 별도 스레드에 맡겼어요.
+  HTTP 요청이나 후속 작업을 어떤 스레드에서 처리하는지를 이 글에서는 실행 모델이라고 불러요. 플랫폼 스레드는 운영체제 스레드에 대응하고, 가상 스레드는 JVM이 플랫폼 스레드에 배치해서 실행해요. Netty에서는 이벤트루프가 여러 연결의 이벤트를 번갈아 처리하는데, 이번 Netty 구성에서는 DB처럼 기다려야 하는 작업을 별도 스레드에 맡겼어요.
 </div>
-
 <div style="overflow-x:auto;">
 <table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
 <thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">HTTP 진입</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">DB·Redis 작업</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">고정한 제한</th></tr></thead>
@@ -60,94 +114,110 @@
 </tbody>
 </table>
 </div>
-
-<p>세 앱은 각각 1 CPU·512MiB로 제한했어요. Spring Boot는 4.1.2, 앱의 Temurin JRE는 21.0.13이었어요. MVC의 HTTP 서버는 Tomcat 11.0.27이고, Netty 구성은 Reactor 3.8.8·Reactor Netty 1.3.8·Netty 4.2.19.Final을 사용했어요. MVC에도 Redis 클라이언트인 Lettuce 때문에 Netty 의존성이 들어 있지만, 그것만으로 HTTP 서버를 Netty라고 판정하지 않았어요.</p>
-<p>기존 로컬 Kafka broker 4.3.2·Redis 8.10.3·PostgreSQL 17.11을 사용했고, 앱의 Kafka client는 4.2.2였어요. Broker와 client의 버전도 따로 기록했어요. 실제 RDS나 Kubernetes에서 실행한 검증은 아니에요. <span class="obsv-mark">실행 모델은 의존성 이름만으로 정하지 않고, 실제 진입·작업 스레드와 산출물의 버전으로 확인했어요.</span> 버전과 최종 JAR 해시는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/EXECUTION-MODEL-RESULTS.md">실행 조건 기록</a>에 있어요.</p>
-
-<h2>2. 요청 문맥과 스레드의 수명을 분리했어요</h2>
-<p>요청을 받은 스레드의 이름을 저장해 두었다가 Kafka 소비 스레드 이름과 비교해도 같은 요청인지 알 수 없어요. 실제로 요청 스레드, 예약 작업, Kafka 소비자의 스레드는 서로 달랐어요. 필요한 것은 스레드 이름이 아니라 요청에서 시작한 문맥과 이벤트 ID, 그리고 그 일을 처리한 빌드 식별 정보였어요.</p>
-
+<p>세 앱은 각각 1 CPU·512MiB로 제한하고 로컬에서 돌렸어요. 실제 RDS나 Kubernetes에서는 검증하지 않았어요. 버전은 다음과 같아요.</p>
+<ul>
+  <li>앱: Spring Boot 4.1.2, Temurin JRE 21.0.13, Kafka 클라이언트 4.2.2</li>
+  <li>HTTP 서버: MVC 두 구성은 Tomcat 11.0.27, Netty 구성은 Reactor 3.8.8·Reactor Netty 1.3.8·Netty 4.2.19.Final</li>
+  <li>인프라: Kafka broker 4.3.2, Redis 8.10.3, PostgreSQL 17.11</li>
+</ul>
+<p>의존성 목록만 보고 실행 모델을 판단하면 틀릴 수 있어요. MVC 앱에도 Redis 클라이언트인 Lettuce 때문에 Netty가 들어 있지만 HTTP 요청은 Tomcat이 받거든요. <span class="obsv-mark">그래서 의존성 이름 대신, 요청을 받고 작업한 스레드가 실제로 무엇인지, 최종 JAR에 어떤 버전이 들었는지를 확인했어요.</span></p>
+<p>전체 조건과 JAR 해시는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/EXECUTION-MODEL-RESULTS.md">실행 조건 기록</a>에, 비교 범위를 왜 이렇게 정했는지는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/decisions/0003-execution-model-comparison.md">설계 결정 기록 ADR 0003</a>에 적어 뒀어요. 다만 검증용 앱의 소스는 제 로컬 저장소에만 있어서, 공개한 실행기와 문서만 가지고 앱 전체를 다시 만들 수는 없어요.</p>
+<h2>2. 스레드가 바뀌어도 요청의 문맥은 이어져야 해요</h2>
+<p>스레드 이름으로는 같은 요청인지 알 수 없어요. 이 실험에서도 요청을 받은 스레드와 예약 작업의 스레드, Kafka 소비자의 스레드가 서로 달랐어요. 그래서 스레드 이름 대신 요청에 실려 온 문맥과 이벤트 ID를 따라가고, 그 일을 어느 빌드가 처리했는지도 확인했어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 문맥과 scope</div>
-  여기서 문맥은 요청을 구분하려고 전달한 합성 traceparent 헤더 값이에요. 추적 ID·부모 작업 ID·플래그를 담은 문자열이며, 이번에는 이 값을 직접 전달했어요. scope는 특정 작업 동안만 그 값을 현재 문맥으로 열고, 작업이 끝나면 이전 값으로 되돌리는 범위를 뜻해요.
+  요청을 구분하려고 넘기는 <code>traceparent</code> 헤더 값을 이 글에서는 문맥이라고 해요. 추적 ID와 부모 작업 ID, 플래그를 담은 문자열인데, 이번에는 비교 실행기가 테스트용으로 만든 값을 코드로 직접 넘겼어요. 특정 작업을 하는 동안만 그 값을 현재 문맥으로 두고 작업이 끝나면 이전 값으로 되돌리는데, 그 범위가 scope예요.
 </div>
-
-<p>SDK 문맥은 계측 라이브러리가 관리하는 현재 추적 상태예요. 직접 보관한 문자열과 구분해요.</p>
-
+<p>아래 그림에 이 문자열이 지나가는 길을 그렸어요. 그림에 나오는 SDK Context는 OTel의 계측 라이브러리(SDK)가 관리하는 현재 추적 상태예요. 직접 넘긴 문자열과는 별개라서 7절에서 SDK 문맥이라는 이름으로 따로 확인해요.</p>
 <div class="obsv-fig">
-<svg viewBox="0 0 700 285" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
+<svg class="fm" viewBox="0 0 700 285" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="코드로 넘긴 traceparent 문자열이 HTTP 요청에서 DB outbox를 거쳐 Kafka 소비까지 같은 값으로 전해지는 흐름. 스팬이 이어지는지는 따로 확인한다">
 <defs><marker id="jjam5-context-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
+<text x="350" y="34" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">코드로 넘긴 traceparent 문자열이 가는 길</text>
+<g class="fm-1">
 <path d="M28 58 C86 55,145 60,202 57 C205 88,204 119,203 148 C145 151,86 147,30 150 C27 118,28 87,28 58 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
+<text x="115" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">HTTP 요청·작업</text>
+<text x="115" y="113" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">요청의 문맥 읽기</text>
+<text x="115" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">요청·작업 스레드</text>
+<path d="M67 156 C99 154,131 158,163 155 C165 163,164 171,163 178 C131 180,99 176,68 179 C66 171,67 163,67 156 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8"/>
+<text x="115" y="171" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">traceparent</text>
+</g>
+<g class="fm-3">
 <path d="M265 58 C325 55,382 60,438 57 C441 88,440 119,439 148 C382 151,325 147,267 150 C264 118,265 87,265 58 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
+<text x="351" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2e6b41">DB outbox</text>
+<text x="351" y="113" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">문자열 그대로 보관</text>
+<text x="351" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">발행할 때까지 대기</text>
+<path d="M303 156 C335 154,367 158,399 155 C401 163,400 171,399 178 C367 180,335 176,304 179 C302 171,303 163,303 156 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8"/>
+<text x="351" y="171" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">traceparent</text>
+</g>
+<g class="fm-5">
 <path d="M501 58 C556 55,617 60,672 57 C675 88,674 119,673 148 C617 151,556 147,503 150 C500 118,501 87,501 58 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.5"/>
-<text x="115" y="87" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#4a7fb5">HTTP 요청·작업</text>
-<text x="115" y="114" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">요청 문맥을 읽어요</text>
-<text x="115" y="139" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">eventId + traceparent</text>
-<text x="351" y="87" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2e6b41">DB outbox</text>
-<text x="351" y="114" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">문자열을 보관해요</text>
-<text x="351" y="139" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">SDK Context와 구분</text>
-<text x="587" y="87" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#c07f18">발행·Kafka 소비</text>
-<text x="587" y="114" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">헤더를 다시 읽어요</text>
-<text x="587" y="139" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">eventId + attempt</text>
+<text x="587" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#c07f18">발행·Kafka 소비</text>
+<text x="587" y="113" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">헤더에 실어 보내고 읽기</text>
+<text x="587" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">예약 작업·소비자 스레드</text>
+<path d="M539 156 C571 154,603 158,635 155 C637 163,636 171,635 178 C603 180,571 176,540 179 C538 171,539 163,539 156 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8"/>
+<text x="587" y="171" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">traceparent</text>
+</g>
+<g class="fm-2">
 <path d="M207 104 C227 102,244 106,258 104" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#jjam5-context-arrow)"/>
+</g>
+<g class="fm-4">
 <path d="M444 104 C463 102,481 106,495 104" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#jjam5-context-arrow)"/>
-<path d="M56 188 C224 185,458 190,645 187" fill="none" stroke="#8a8272" stroke-width="1.7" stroke-dasharray="8 8"/>
-<text x="350" y="217" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">각 작업은 scope 종료 후 이전 문맥으로 돌아가야 해요</text>
-<text x="350" y="252" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">문자열의 연속성과 SDK span의 인과관계는 따로 검증해요</text>
+</g>
+<g class="fm-6">
+<text x="233" y="175" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="26" fill="#3d3a34">=</text>
+<text x="469" y="175" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="26" fill="#3d3a34">=</text>
+</g>
+<g class="fm-mo jjam05a-tag">
+<path d="M67 156 C98 154,132 158,163 155 C165 162,164 171,163 178 C132 180,98 176,68 179 C66 172,67 163,67 156 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8"/>
+<text x="115" y="171" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">traceparent</text>
+</g>
+<path d="M56 196 C224 193,458 198,645 195" fill="none" stroke="#8a8272" stroke-width="1.7" stroke-dasharray="8 8"/>
+<g class="fm-7">
+<text x="350" y="226" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">작업이 끝날 때마다 scope를 닫고 이전 문맥으로 되돌려요</text>
+</g>
+<g class="fm-8">
+<text x="350" y="260" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">SDK Context가 이어지는지는 7절에서 따로 확인해요</text>
+</g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 수동 문맥 검증은 요청·저장·발행·소비의 값을 비교하지만 SDK 연결을 대신 증명하지 않아요</div>
-
+<div class="obsv-figcap">그림 1. 수동 문맥 검증에서는 요청·저장·발행·소비의 값이 같은지 비교해요. SDK가 만드는 스팬이 이어지는지는 따로 확인해야 해요</div>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: ThreadLocal과 Reactor Context</div>
-  ThreadLocal은 현재 스레드에 묶인 값을 읽는 방식이고, Reactor Context는 이번 Netty 흐름에서 작업 스레드가 바뀌어도 요청 문맥을 읽도록 넣어 둔 값의 모음이에요. 작업 스레드가 바뀌는 지점에서 ThreadLocal 값이 저절로 맞아 있을 것이라고 가정하지 않았어요.
+  ThreadLocal은 현재 스레드에 묶어 둔 값을 읽는 방식이라, 다른 스레드로 넘어가면 그 값을 그대로 믿을 수 없어요. 이번 Netty 흐름에서는 작업 스레드가 바뀌어도 요청 문맥을 읽을 수 있어야 해서 Reactor Context에 값을 넣어 뒀어요.
 </div>
-
-<p>Netty에서는 Reactor Context에서 요청 문맥을 읽고, JDBC·Redis 작업을 수행하는 별도 작업 스레드 안에서만 ThreadLocal scope를 열었어요. 정상 완료와 예외 모두에서 이전 값을 복원하도록 검사했어요. 이때 사용한 명시적 전달 코드와 프레임워크·에이전트의 자동 전파는 다른 검증 대상이에요.</p>
+<p>Netty 구성에서는 요청을 받는 스레드와 DB 작업을 하는 스레드가 달라요. 그래서 요청 문맥은 Reactor Context에 두고, ThreadLocal scope는 JDBC·Redis 작업을 하는 별도 스레드 안에서만 열었어요. 작업이 정상적으로 끝나든 예외가 나든 이전 값으로 되돌아가는지도 검사했어요.</p>
 <div class="obsv-code">설명용 의사 코드
 요청 진입: 요청 A의 문맥을 읽고 Reactor Context에 저장
 작업 전환: 별도 작업 스레드에서 A의 문맥으로 scope 열기
 작업 실행: JDBC·Redis·outbox 저장
 작업 종료: scope를 닫고 이전 ThreadLocal 값 복원
 다음 요청: 이전 요청의 값이 남아 있으면 실패</div>
-<p>값을 한 번 제대로 읽는 것뿐 아니라, 작업이 끝난 뒤 다른 요청에 값이 남지 않는지도 확인한다는 뜻이에요.</p>
-<p>기록 단계는 <code>request-ingress</code>, <code>request-work</code>, <code>request-clean</code>, <code>outbox-publish</code>, <code>publisher-clean</code>, <code>consumer-attempt</code>, <code>consumer-clean</code>으로 나누었어요. 단계마다 문맥·스레드의 가상 여부·빌드 ID·최종 앱 JAR 해시를 남겼고, 비어야 할 정리 단계의 현재 값도 확인했어요.</p>
-
-<h2>3. 기대값은 성공 응답 밖에 두었어요</h2>
-<p>앱이 스스로 “정상”이라고 응답하는지만 보면 관측 코드의 오류를 같이 믿게 돼요. 비교 실행기는 자신이 보낸 합성 문맥과 기대 빌드·artifact를 기준으로 앱의 기록을 검사했어요. 서로 다른 문맥 12개를 동시 요청 3개로 보내고, 각 문맥이 자신의 요청·작업·발행·소비에만 나타나는지 비교했어요.</p>
-
+<p>문맥은 한 번 제대로 읽었다고 안심할 수 없어요. 같은 스레드가 다음 요청에서 다시 쓰일 때 앞 요청의 값이 남아 있으면 다음 요청의 기록에 엉뚱한 문맥이 붙거든요.</p>
+<p>확인한 단계는 요청의 진입·작업·정리, outbox의 발행·정리, Kafka의 소비 시도·정리까지 모두 일곱 개예요. 단계마다 문맥과 빌드 ID, 실행한 JAR의 해시를 기록하고 가상 스레드에서 돌았는지도 남겼어요. 정리 단계는 현재 문맥이 비어 있어야 통과로 쳤어요. 이 검증에서는 제가 직접 작성한 전달 코드를 봤고, 프레임워크나 agent가 문맥을 자동으로 넘겨 주는지는 다루지 않았어요. agent를 붙였을 때 어떻게 되는지는 7절에서 따로 볼게요.</p>
+<h2>3. 앱의 성공 응답 대신 미리 정한 기대값으로 검사했어요</h2>
+<p>앱이 스스로 “정상”이라고 한 응답만 믿으면 관측 코드가 틀렸을 때도 통과해 버려요. 그래서 비교 실행기는 자기가 보낸 문맥과 기대하는 빌드 정보를 기준으로 앱의 기록을 검사했어요. 서로 다른 문맥을 붙인 요청 12개를 동시에 3개씩 보내고, 각 문맥이 자기 요청의 작업·발행·소비 기록에만 나타나는지 확인했어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 독립 기대값과 음성 대조군</div>
-  독립 기대값은 앱의 성공 표시와 별개로 검사자가 미리 정한 결과예요. 음성 대조군은 문맥을 일부러 지우거나 틀리게 바꾸어, 검사가 그 입력을 정상 연결로 받아들이지 않는지 확인하는 입력이에요.
+  앱이 성공이라고 표시하든 아니든 검사하는 쪽에서는 결과를 미리 정해 두는데, 이 값이 독립 기대값이에요. 음성 대조군은 일부러 틀리게 만든 입력이에요. 문맥을 지우거나 바꿔서 넣어 보고, 이런 입력까지 정상 연결로 통과시키지는 않는지 확인해요.
 </div>
-
-<p>여기서 효과 행은 Kafka 소비자가 처리 결과를 DB에 기록한 행이에요.</p>
-
+<p>구성마다 입력을 7개씩 넣었고, 기대값은 이렇게 정해 뒀어요.</p>
 <div style="overflow-x:auto;">
 <table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
-<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성별 입력</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">독립적으로 정한 기대값</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">성공으로 받으면 안 되는 상태</th></tr></thead>
+<thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성별 입력</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">미리 정한 기대값</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">성공으로 치면 안 되는 상태</th></tr></thead>
 <tbody>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">서로 다른 문맥 12개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">각 단계의 문맥·빌드·artifact가 요청별로 일치</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">다른 요청 문맥이 섞이거나 정리 뒤 값이 남음</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">소비 두 번 실패</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">실패·실패·반영의 시도 3개, 효과 행 1개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">실패를 지우거나 업무 효과가 늘어남</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">같은 이벤트 재발행</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">중복 시도는 남고 효과 행은 1개 유지</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">재발행을 새 업무 효과로 처리</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Kafka 문맥 헤더 제거</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">소비 문맥은 누락 상태로 관측</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">outbox 값을 가져와 정상 연결인 척 채움</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">INSERT 뒤 예외</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">HTTP 503, outbox·효과 행 0개, 문맥 정리</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">실패 응답 뒤에도 삽입 결과가 남음</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">DB 1초 대기·12개 요청</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">작업 상한과 DB 풀 제한, 건강 확인 응답 유지</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">무제한 작업 수용이나 이벤트루프 정체</td></tr>
-<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">50ms 뒤 클라이언트 타임아웃</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">응답 실패와 후속 서버 결과를 따로 기록</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">클라이언트 오류만으로 서버 롤백을 단정</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">서로 다른 문맥 12개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">각 단계의 문맥·빌드 ID·JAR 해시가 요청별로 일치</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">다른 요청의 문맥이 섞이거나 정리한 뒤에도 값이 남음</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Kafka 소비가 두 번 실패</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">시도 3개(실패·실패·반영), 효과 행 1개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">실패 기록이 사라지거나 효과 행이 늘어남</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">같은 이벤트를 다시 발행</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">중복 시도가 기록에 남고 효과 행은 그대로 1개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">다시 발행한 이벤트를 새 업무로 처리</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">Kafka 헤더에서 문맥 제거</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">소비자 기록에 문맥이 없다고 남음</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">outbox의 값을 가져와 정상 연결인 것처럼 채움</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">INSERT 뒤 예외</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">HTTP 503, outbox·효과 행 0개, 문맥 정리</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">실패로 응답했는데 INSERT한 행이 남아 있음</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">DB에서 1초 기다리는 요청 12개</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">동시 작업과 DB 연결이 상한을 넘지 않고, 헬스 체크(health check)에는 계속 응답</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">작업을 제한 없이 받거나 이벤트루프가 멈춤</td></tr>
+<tr><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">50ms 뒤 클라이언트 타임아웃</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">클라이언트의 실패와 그 뒤 서버의 결과를 따로 기록</td><td style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;">클라이언트 오류만 보고 서버가 롤백했다고 단정</td></tr>
 </tbody>
 </table>
 </div>
-
-<p>이 7개 입력을 세 구성에서 실행해 총 21개를 통과했어요. 별도로 앱의 기존·신규 단위 검사 10개와 실행기 판정 검사 6개도 통과했어요. 실행기 검사는 문맥 교차, 누락 단계, 다른 빌드, 중복 효과 같은 잘못된 기록을 실제로 거절하는지 확인해요. <span class="obsv-mark">통과 수에는 정상 업무뿐 아니라, 틀린 연결을 틀렸다고 판정한 경우도 들어 있어요.</span> <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/execution_lab/test_oracles.py">독립 판정 검사의 입력</a>과 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/execution-model-results.json">21개 실제 실행의 JSON</a>을 함께 남겼어요.</p>
-
-<h2>4. 재시도와 중복은 같은 종류의 성공이 아니었어요</h2>
-<p>첫 소비와 두 번째 소비가 실패했을 때 이벤트 자체의 ID를 바꾸면 하나의 이벤트가 세 개로 보일 수 있어요. 반대로 시도 번호를 남기지 않으면 두 번 실패한 사실을 잃어요. 그래서 eventId는 유지하고, 소비 시도의 번호와 결과를 구분했어요.</p>
-
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: outbox와 효과 행</div>
-  Outbox는 업무 DB에 저장한 발행 대기 기록이에요. 효과 행은 이 실험의 Kafka 소비자가 처리 결과를 DB에 기록한 행을 뜻해요. 발행 완료와 효과 반영은 각각 따로 검사해요.
-</div>
-
+<p>세 구성에서 7개씩, 모두 21개가 통과했어요. 앱의 단위 테스트 10개와 비교 실행기의 판정 검사 6개는 따로 돌렸는데 역시 통과했고요. 판정 검사에서는 비교 실행기에 문맥이 섞인 기록, 단계가 빠진 기록, 다른 빌드의 기록, 효과가 중복된 기록을 넣어 보고 정말 거절하는지 확인해요. <span class="obsv-mark">통과 수에는 정상으로 처리한 경우뿐 아니라 틀린 연결을 틀렸다고 판정한 경우도 들어 있어요.</span> 판정 검사 말고 앞의 21개 안에도 Kafka 헤더에서 문맥을 지운 입력이 구성마다 하나씩 있거든요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/execution_lab/test_oracles.py">판정 검사의 입력</a>과 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/execution-model-results.json">21개 실행의 결과 JSON</a>은 저장소에서 볼 수 있어요.</p>
+<h2>4. 재시도와 중복, 문맥 누락은 서로 다르게 기록했어요</h2>
+<p>Kafka 소비가 두 번 실패했다가 성공하는 경우를 볼게요. 시도할 때마다 이벤트 ID를 새로 만들면 이벤트 하나가 세 개로 보이고, 반대로 시도 번호를 남기지 않으면 두 번 실패했다는 사실이 사라져요. 그래서 테스트용으로 만든 eventId는 그대로 두고, 소비를 시도할 때마다 번호와 결과를 따로 남겼어요.</p>
 <div class="obsv-code">같은 합성 eventId를 유지한 실제 판정 결과
 attempt 1 → retryable-failure
 attempt 2 → retryable-failure
@@ -157,30 +227,26 @@ attempt 3 → applied
 같은 이벤트를 다시 발행한 뒤
 attempt 4 → duplicate
 효과 행 수 → 여전히 1</div>
-<p>실패는 시도 기록에 남기고, 중복 발행이 업무 효과를 한 번 더 만들지는 않는지 확인했어요.</p>
-<p>효과 행이 한 개였다는 결과는 해당 DB의 유일 키와 처리 방식으로 확인한 결과예요. 분산 시스템 전체가 exactly-once, 즉 모든 장애와 재처리에서도 업무 효과를 정확히 한 번만 만든다는 보장은 아니에요. 이번 재시도 입력은 두 번 실패한 뒤 성공하도록 제한했어요. 재시도가 끝내 소진된 경우의 복구나 별도 실패 보관·재처리 정책까지 검증한 것은 아니에요.</p>
-<p>문맥 누락 입력은 더 엄격하게 다뤘어요. 원래 outbox에는 요청 문맥이 있었지만 Kafka 헤더에서 이를 지웠어요. 소비자가 누락을 그대로 기록하고, 일반적인 정상 연결 검사는 실패해야 통과예요. 원본 DB를 다시 조회해 그럴듯한 문맥으로 채우면 실제 전송 경계의 누락을 숨기게 되기 때문이에요.</p>
-
+<p>두 번 실패한 것이 시도 기록에 그대로 남았고, 세 번째 시도에서 효과가 반영됐어요(applied). 다시 발행한 이벤트는 중복(duplicate)으로 기록됐고 효과 행은 늘지 않았어요.</p>
+<p>효과 행이 계속 1개였던 건 이 DB 테이블의 유니크 키와 처리 방식 덕분이지, 분산 시스템 전체에서 exactly-once가 보장돼서가 아니에요. exactly-once라고 하려면 장애가 나거나 다시 처리하는 모든 상황에서 업무 효과가 정확히 한 번만 생겨야 하거든요. 재시도도 두 번 실패한 뒤 성공하는 입력만 확인했어요. 재시도를 다 쓰고도 실패한 메시지를 복구하거나, 따로 보관했다가 다시 처리하는 정책은 검증하지 않았어요.</p>
+<p>문맥을 지운 입력에서는 문맥이 빠졌다는 걸 찾아내야 통과예요. outbox에는 요청 문맥을 남겨 둔 채 Kafka 헤더의 문맥만 지웠어요. 그러면 소비자 기록에는 문맥이 없다고 그대로 남아야 하고, 정상 연결인지 확인하는 검사에서는 이 기록이 걸러져야 해요. 여기서 outbox를 다시 조회해 그럴듯한 문맥을 채워 넣으면, Kafka로 보내는 구간에서 문맥이 빠졌다는 사실이 가려져요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 누락 탐지 성공과 연결 복구 성공은 달라요</div>
-  이 실험은 “소비자 문맥이 없음을 알아냈다”를 통과 조건으로 삼았어요. 문맥을 복구하지 않았고, 수집·전송 유실이 없다는 판정도 하지 않았어요. 이벤트 ID를 통한 업무 인과관계와 자동 계측 도구인 OpenTelemetry(OTel)의 부모·Span Links 관계도 같은 의미로 취급하지 않았어요. 여기서 span은 작업의 실행 기록이고, 부모와 link는 그 기록 사이의 관계를 나타내요.
+  <div class="obsv-ct">⚠️ 누락을 찾은 것과 연결을 복구한 것은 달라요</div>
+  이 검사로 알아낸 것은 소비자에게 문맥이 없다는 사실뿐이에요. 빠진 문맥을 복구하지는 않았고, 수집하거나 전송하는 동안 유실이 없었는지도 이걸로는 알 수 없어요.
 </div>
-
-<h2>5. 오류 응답 뒤에 서버가 무엇을 했는지 확인했어요</h2>
-<p>트랜잭션 안에서 outbox를 INSERT한 다음 예외를 주입했어요. 독립 기대값은 HTTP 503, outbox 행 0개, 소비 효과 행 0개였어요. 삽입이 롤백됐는지와 scope 정리가 끝났는지를 함께 봤어요. HTTP 상태만 검사했다면 DB에 잘못 남은 행을 놓칠 수 있었어요.</p>
-<p>반대로 클라이언트를 50ms 뒤 타임아웃시키는 입력에서는 오류 응답만으로 롤백을 기대하지 않았어요. 이번 MVC 일반·가상 구성은 클라이언트 타임아웃 뒤에도 outbox와 효과 행이 각각 1개였고, Netty 구성은 각각 0개를 관측했어요. 그 뒤 새 요청의 문맥이 깨끗한지도 확인했어요.</p>
-
+<h2>5. 오류로 응답한 뒤에 서버가 무엇을 했는지 확인했어요</h2>
+<p>먼저 트랜잭션 안에서 outbox 행을 INSERT한 다음 예외를 냈어요. 세 구성 모두 기대한 대로 HTTP 503이 돌아왔고, DB에는 outbox 행도 효과 행도 0개였어요. 문맥도 정리됐고요. HTTP 상태만 검사했다면 롤백되지 않은 행이 DB에 남아 있어도 놓쳤을 거예요.</p>
+<p>다음은 클라이언트가 먼저 끊는 경우예요. DB에서 1초 기다리는 요청을 보내고 클라이언트는 50ms 뒤에 타임아웃으로 끊었어요. DB는 서버에서 진행 중인 작업이 없어진 다음에 조회했고, outbox 행이 있으면 Kafka 소비가 끝날 때까지 기다렸어요. 결과는 구성에 따라 달랐는데, MVC 일반·가상 구성에는 outbox 행과 효과 행이 각각 1개 있었어요. 클라이언트는 실패로 봤는데 서버는 처리를 끝까지 한 거예요. 반면 Netty 구성에서는 둘 다 0개였어요. 그 뒤에 새로 보낸 요청에는 세 구성 모두 앞 요청의 문맥이 섞여 있지 않았어요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ Netty의 0개 결과를 취소 보장으로 읽지 않아요</div>
-  이 입력과 관측 시점에서 DB 행이 0개였다는 결과예요. 다른 드라이버·작업 실행기·취소 시점에서도 서버 처리가 항상 중단된다는 증거는 아니에요. MVC의 1개 결과도 재시도하면 무조건 중복된다는 뜻이 아니라, 클라이언트의 실패와 서버의 결과를 따로 확인해야 한다는 근거예요.
+  <div class="obsv-ct">⚠️ Netty에서 0개였다고 취소가 보장되지는 않아요</div>
+  이 입력을 넣고 이 시점에 조회했더니 0개였을 뿐이에요. 드라이버나 작업 실행기, 취소 시점이 달라져도 서버 처리가 항상 중단되는지는 알 수 없어요. MVC에서 1개가 나왔다고 해서 재시도하면 무조건 중복된다고 할 수도 없고요. 다만 MVC에서처럼 클라이언트가 끊은 뒤에도 서버가 처리를 마칠 수 있으니, 클라이언트의 실패와 서버의 결과는 따로 확인해야 해요.
 </div>
-
-<p>작업 제한은 PostgreSQL에서 1초 대기하는 요청 12개로 확인했어요. 실행 중 작업은 4개이고, DB 풀에서는 연결 2개가 사용 중이며 작업 2개가 연결을 기다렸어요. MVC 두 구성은 각각 4개를 허용하고 8개에 HTTP 429를 돌려주었어요. Netty는 실행 중 작업 4개 외에 작업 4개를 더 대기시킬 수 있어 8개를 허용하고 4개를 거절했어요.</p>
-<p>건강 확인은 세 구성 모두 HTTP 200이었어요. 기록한 지연은 약 2.704ms·2.588ms·1.603ms의 단회 표본이에요. 반복 성능 측정값으로 사용하지 않았어요. Netty에서 더 많은 요청을 허용한 결과도 추가 대기 큐의 영향이 있으므로 서버 성능 순위로 읽지 않아요. <span class="obsv-mark">작업 수·연결 수·대기 큐·거절을 함께 봐야 어떤 제한을 검증했는지 알 수 있어요.</span></p>
-
-<h2>6. Kafka 소비자도 실제 가상 스레드였어요</h2>
-<p>MVC 가상 스레드 구성에서는 HTTP 요청만 가상일 것이라고 추측하지 않았어요. 각 단계에서 실제로 <code>isVirtual()</code>을 읽었어요. 결과는 예약 outbox 발행과 Kafka listener의 소비 작업도 가상 스레드였어요.</p>
-
+<h3>동시에 받는 작업 수도 확인했어요</h3>
+<p>PostgreSQL에서 1초 기다리는 요청 12개를 한꺼번에 보냈어요. 세 구성 모두 작업 4개가 실행 중이었는데, 2개가 DB 연결을 쓰는 동안 나머지 2개는 연결을 기다리고 있었어요.</p>
+<p>받은 요청 수는 달랐어요. MVC 두 구성은 각각 4개를 받고 8개에는 HTTP 429를 돌려줬는데, Netty 구성은 8개를 받고 4개를 거절했어요. Netty 구성에는 실행 중인 작업 4개 말고도 4개를 더 담는 대기 큐가 있거든요. 그러니 이 차이만 보고 어느 서버의 성능이 더 좋다고 하면 안 돼요.</p>
+<p>이때 헬스 체크 요청에는 세 구성 모두 HTTP 200으로 응답했어요. MVC 일반, MVC 가상, Netty 순서로 약 2.704ms, 2.588ms, 1.603ms가 걸렸는데, 한 번씩만 잰 값이라 성능 비교에는 쓰지 않았어요. <span class="obsv-mark">작업 수와 연결 수, 대기 큐, 거절 수를 함께 봐야 어떤 제한을 검증했는지 알 수 있어요.</span></p>
+<h2>6. MVC 가상 스레드 구성에서는 Kafka 소비자도 가상 스레드였어요</h2>
+<p>가상 스레드를 켜면 HTTP 요청만 가상 스레드에서 처리될까요? 추측하지 않고 단계마다 <code>isVirtual()</code>을 읽어 봤더니, 예약 작업의 outbox 발행도 Kafka listener의 소비도 가상 스레드에서 돌고 있었어요.</p>
 <div style="overflow-x:auto;">
 <table border="1" cellpadding="8" style="width:100%;border-collapse:collapse;font-size:15px;border:1px solid #b8aa90;">
 <thead><tr><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">구성</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">요청 진입 → 업무 작업</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">예약 발행</th><th style="padding:10px 12px;border:1px solid #b8aa90;vertical-align:top;text-align:left;background:#eee7d8;border-bottom:2px solid #9c8b6a;">Kafka 소비</th></tr></thead>
@@ -191,89 +257,158 @@ attempt 4 → duplicate
 </tbody>
 </table>
 </div>
-
-<p>이것은 이번 Boot 4.1.2 기본 자동구성에서 관측한 결과예요. 사용자 정의 listener factory나 configurer로 바꾸면 다시 확인해야 해요. Kafka 클라이언트 내부의 모든 스레드가 가상이라는 뜻도 아니고, 가상 스레드 설정이 Netty 이벤트루프까지 바꾼다는 뜻도 아니에요.</p>
-<p>이 구분은 디버깅 도구를 만들 때도 중요해요. 서비스의 설정 플래그 하나를 보고 모든 작업의 실행 모델을 채우는 대신, 실제 요청 진입·업무 작업·예약 발행·소비 단계의 관측 근거를 남겨야 해요. 특히 “Kafka 소비자가 가상인가?”라는 질문에는 HTTP 서버의 설정이 아니라 해당 소비 단계의 관측값을 반환해야 해요.</p>
-
-<h2>7. 자동 계측을 붙인 뒤에는 다른 실패가 나타났어요</h2>
-<p>앞의 21개 검증은 합성 문맥을 직접 전달한 실험이에요. 그 뒤 같은 계열의 세 Boot 앱에 OTel Java agent 2.33.1을 붙여 실제 HTTP·선택 메서드·JDBC·Kafka span을 확인하는 기능 흐름을 각각 한 번씩 실행했어요. OTel SDK는 1.67.0이었어요. 이 결과를 수동 문맥 검증과 합쳐 설명하면 중요한 실패를 놓쳐요.</p>
-
+<p>Boot 4.1.2의 기본 자동구성에서 관측한 결과라서, listener factory나 configurer를 직접 정의했다면 다시 확인해야 해요. 이 결과만 보고 Kafka 클라이언트 내부의 스레드가 모두 가상 스레드라거나, 가상 스레드 설정을 켜면 Netty 이벤트루프까지 바뀐다고 생각하면 안 돼요.</p>
+<p>그래서 JJAM-TONG에서도 설정 플래그 하나만 보고 모든 작업의 실행 모델을 적어 넣으면 안 되고, 단계마다 실제로 관측한 근거를 남겨야 해요. “Kafka 소비자가 가상 스레드인가?”라는 질문에는 HTTP 서버의 설정이 아니라 그 소비 단계에서 관측한 값으로 답해야 하니까요.</p>
+<h2>7. 자동 계측을 붙였더니 예약 발행에서 트레이스가 끊겼어요</h2>
+<p>앞의 21개 검증에서는 문맥을 코드로 직접 넘겼어요. 그 뒤에 같은 계열의 세 Boot 앱에 OTel Java agent 2.33.1(SDK 1.67.0)을 붙이고, 앱마다 요청을 하나씩 보내 Kafka 소비로 끝날 때까지의 흐름을 따라가 봤어요. 이번에 확인한 건 HTTP와 지정한 메서드, JDBC, Kafka의 스팬이 실제로 남고 서로 이어지는지였어요.</p>
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: SDK 문맥, span과 Span Links</div>
-  Span은 자동 계측에서 실제 작업을 기록한 단위예요. SDK 문맥은 그 span의 현재 추적 상태를 포함해요. 부모 관계와 Span Links는 span 사이의 관계를 나타내지만, 문자열이나 이벤트 ID가 같다는 사실만으로 그 관계가 만들어지는 것은 아니에요.
+  <div class="obsv-tt">📖 용어: SDK 문맥과 Span Links</div>
+  SDK 문맥은 2절 그림에 나온 SDK Context이고, 지금 실행 중인 스팬의 정보가 들어 있어요. 스팬끼리 어떻게 이어지는지는 부모 관계나 Span Links로 기록하는데, 문자열이나 이벤트 ID가 같다고 해서 스팬이 이어지지는 않아요.
 </div>
-
-<p>첫 실행은 Kafka 소비 단계에서 실패했어요. SDK가 넣은 traceparent의 마지막 플래그가 <code>03</code>이었는데, 합성 앱의 좁은 파서는 <code>00</code>과 <code>01</code>만 받아들이고 있었어요. 실제 broker record의 헤더를 확인했고, outbox는 발행 완료였지만 소비 시도 행과 효과 행은 0개였어요. 소비 시도 기록을 남기기 전에 파서가 거절한 거예요.</p>
+<h3>첫 실행은 traceparent의 플래그 때문에 실패했어요</h3>
+<p>첫 실행은 MVC 일반 구성의 Kafka 소비 단계에서 실패했어요. SDK가 Kafka 헤더에 넣은 traceparent는 마지막 플래그가 <code>03</code>이었는데, 제가 만든 검증용 앱의 파서(아래 상자의 「합성 파서」)는 <code>00</code>과 <code>01</code>만 받아들이고 있었어요.</p>
 <div class="obsv-code">수정 전 합성 파서의 허용 범위: 마지막 flags가 00 또는 01
 실제 Kafka 헤더에서 확인한 flags: 03
 결과: outbox published=true, 소비 시도 행=0, 효과 행=0</div>
-<p>메시지 발행이 성공했다는 기록만으로 소비 업무까지 성공했다고 판정하면 안 된다는 실패 사례였어요.</p>
-<p>고정 SDK의 sampled·random 플래그를 확인한 뒤, 대상 파서만 두 자리 소문자 16진수 플래그를 받도록 좁게 고쳤어요. Version 00 전용·길이 검사·모두 0인 ID 거부는 유지했어요. 모든 W3C 버전을 처리하는 파서를 구현했다거나, SDK가 알 수 없는 모든 비트를 모든 새 span에 보존한다는 의미는 아니에요. 이전 빌드는 남기고 새 대상 revision <code>1707e7c9</code>·build <code>method-agent-b1</code>로 다시 실행했어요. 수정과 공식 규격을 대조한 과정은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/METHOD-OBSERVABILITY-RESULTS.md">별도 SDK 적용 기록</a>에 있어요.</p>
-
+<p>발행은 완료됐는데 소비 시도 행조차 없었어요. 시도를 기록하기도 전에 파서가 메시지를 거절한 거예요. 그러니 발행에 성공했다는 기록만 보고 소비까지 성공했다고 판정하면 안 돼요.</p>
+<p><code>03</code>은 잘못된 값이 아니었어요. 이 SDK가 쓰는 sampled 플래그(<code>01</code>)와 random 플래그(<code>02</code>)가 함께 켜지면 이 값이 나와요. 그래서 파서가 두 자리 소문자 16진수 플래그를 받도록 고쳤어요. 버전 <code>00</code>만 받는 조건과 길이 검사, 모두 0인 ID를 거부하는 검사는 그대로 둬서, 고친 뒤에도 모든 W3C 버전을 처리하지는 못해요. SDK가 모르는 비트까지 새 스팬에 모두 그대로 남는다고 볼 수도 없고요.</p>
+<p>이전 빌드는 남겨 두고, 고친 소스(커밋 <code>1707e7c9</code>)로 <code>method-agent-b1</code>이라는 새 빌드를 만들어 다시 실행했어요. 6편에서 비용을 비교할 때도 이 빌드를 써요. 공식 규격과 대조한 과정은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/METHOD-OBSERVABILITY-RESULTS.md">OTel 적용 기록</a>에 있어요.</p>
+<h3>고친 뒤에도 예약 발행은 HTTP 요청과 다른 트레이스였어요</h3>
+<p>다시 실행하니 세 구성 모두 효과 행이 1개씩 생겼고 HTTP 요청 안의 스팬도 이어졌어요. HTTP 진입 스팬은 요청 헤더에 넣어 보낸 traceparent를 부모로 받았고, 같은 트레이스에 <code>ProbeService.create</code> 메서드와 JDBC 스팬 4개가 남았어요. Kafka에서도 소비(consumer) 스팬의 바로 위 부모가 발행(producer) 스팬이었는데, 이렇게 이어진 곳은 흐름마다 1개였고 Span Links는 0개였어요.</p>
+<p>끊긴 곳은 HTTP 요청과 Kafka 발행 사이였어요. 예약 작업이 outbox를 읽어 발행한 구간이 세 구성 모두 원래 HTTP 요청과 다른 트레이스로 남아 있었거든요.</p>
 <div class="obsv-fig">
-<svg viewBox="0 0 700 305" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
+<svg class="fm fm-long" viewBox="0 0 700 305" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="HTTP 요청의 스팬은 trace A에, 예약 작업의 발행과 Kafka 소비 스팬은 trace B에 남았다. 문자열과 이벤트 ID는 outbox를 거쳐 예약 작업까지 넘어가지만 두 트레이스를 잇는 부모 관계와 Span Links는 없다">
 <defs><marker id="jjam5-sdk-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
+<text x="350" y="34" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">OTel agent를 붙인 세 구성 모두 같은 결과</text>
+<g class="fm-1">
 <path d="M28 54 C137 51,249 56,359 53 C362 93,361 135,360 177 C249 180,137 176,30 179 C27 136,28 94,28 54 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
-<path d="M409 54 C492 51,587 56,672 53 C675 93,674 135,673 177 C587 180,492 176,411 179 C408 136,409 94,409 54 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
-<text x="194" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#4a7fb5">HTTP trace A</text>
-<text x="194" y="116" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">HTTP → create → JDBC</text>
-<text x="194" y="151" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">outbox에는 원래 문자열을 저장</text>
-<text x="541" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">예약 발행 trace B</text>
-<text x="541" y="116" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">producer → consumer</text>
-<text x="541" y="151" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">직접 부모 관계를 관측</text>
-<path d="M365 120 C378 118,388 122,404 120" fill="none" stroke="#e5533c" stroke-width="2.3" stroke-dasharray="1 7"/>
-<text x="350" y="219" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">A와 B 사이의 부모·Span Links는 만들지 않았어요</text>
+<text x="194" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#4a7fb5">trace A: HTTP 요청</text>
+<text x="124" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">HTTP</text>
+</g>
+<g class="fm-2">
+<text x="159" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">→</text>
+<text x="197" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">create</text>
+</g>
+<g class="fm-3">
+<text x="235" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">→</text>
+<text x="264" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">JDBC</text>
+<text x="194" y="155" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">outbox에 traceparent 문자열 저장</text>
+</g>
+<g class="fm-4">
+<text x="350" y="216" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">문자열과 이벤트 ID는 outbox를 거쳐 예약 작업까지 넘어가지만</text>
 <path d="M166 246 C274 244,417 248,530 246" fill="none" stroke="#3d3a34" stroke-width="1.8" marker-end="url(#jjam5-sdk-arrow)"/>
-<text x="350" y="281" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">업무 eventId 관계가 있어도 SDK 연결 여부는 별개예요</text>
+</g>
+<g class="fm-5">
+<path d="M409 54 C492 51,587 56,672 53 C675 93,674 135,673 177 C587 180,492 176,411 179 C408 136,409 94,409 54 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
+<text x="541" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">trace B: 예약 발행·Kafka 소비</text>
+<text x="481" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">예약 작업</text>
+<text x="541" y="155" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">첫 스팬에 부모 없음</text>
+</g>
+<g class="fm-6">
+<text x="530" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">→</text>
+<text x="558" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">발행</text>
+</g>
+<g class="fm-7">
+<text x="587" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">→</text>
+<text x="613" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">소비</text>
+</g>
+<g class="fm-8">
+<path d="M365 120 C378 118,388 122,404 120" fill="none" stroke="#e5533c" stroke-width="2.3" stroke-dasharray="1 7"/>
+<text x="384" y="104" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">끊김</text>
+<g class="fm-beat"><path d="M377 113 C380 117,387 123,391 127" fill="none" stroke="#b3502f" stroke-width="2.6"/><path d="M391 113 C387 117,381 122,377 127" fill="none" stroke="#b3502f" stroke-width="2.6"/></g>
+<text x="350" y="283" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">A와 B를 잇는 부모 관계도 Span Links도 없었어요</text>
+</g>
+<g class="fm-mo jjam05b-tag">
+<path d="M168 234 C206 232,246 236,287 233 C289 241,288 251,287 258 C246 260,206 256,169 259 C167 251,168 242,168 234 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8"/>
+<text x="228" y="252" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d6591">문자열·이벤트 ID</text>
+</g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. HTTP의 trace A와 예약 발행의 trace B를 같은 트레이스로 합치지 않았어요</div>
-
-<p>수정 후 세 구성 모두 업무 효과 행 1개를 확인했어요. HTTP 진입의 원격 부모 추출, <code>ProbeService.create</code>, 같은 HTTP trace의 JDBC span 4개, Kafka producer에서 consumer로 이어지는 직접 부모 관계를 확인했어요. 각 흐름의 consumer 부모 연결은 1개이고 Span Links 관측은 0개였어요.</p>
-<p>하지만 예약 outbox 발행은 세 구성 모두 원래 HTTP와 다른 SDK trace였어요. outbox에 보관한 문자열을 읽는 것만으로 SDK 문맥을 복원하지 못했고, agent는 자신의 producer 문맥을 Kafka 헤더에 넣었어요. Consumer는 그 producer 문맥을 받았어요. HTTP와 예약 발행 사이의 부모나 link를 만든 결과는 아니에요.</p>
-
+<div class="obsv-figcap">그림 2. HTTP 요청은 trace A에, 예약 발행과 Kafka 소비는 trace B에 남았고 둘을 잇는 관계는 없었어요</div>
+<p>outbox에는 원래 요청의 traceparent가 문자열로 남아 있었어요. 하지만 문자열을 읽는 것만으로는 SDK 문맥이 복원되지 않았고, 이번 앱에는 그 문자열로 SDK 문맥을 되살리는 코드가 따로 없었어요. 수집된 기록을 보면 예약 작업의 첫 스팬에는 부모가 없고, 발행 스팬은 그 아래에 있어요. agent는 이 발행 스팬의 문맥을 Kafka 헤더에 넣었고 소비자도 그 값을 받았어요. <span class="obsv-mark">수동 문맥 검증이 통과한 것만 보고 끝냈다면 여기서 끊긴 것을 놓쳤을 거예요.</span></p>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ Redis 왕복 성공도 자동 span 지원 완료와 달라요</div>
-  세 앱에서 Redis 저장·조회는 성공했지만 Redis·Lettuce 클라이언트 span은 0개였어요. 이 실행으로 원인을 입증하지 못했으므로 Redis 자동 계측이 완성됐다고 쓰지 않았어요. SDK 로그가 존재한다는 사실도 모든 작업을 빠짐없이 수집했다는 증거는 아니에요.
+  <div class="obsv-ct">⚠️ Redis 작업은 성공했지만 스팬은 없었어요</div>
+  세 앱에서 Redis 저장과 조회는 성공했는데 Redis 클라이언트(Lettuce)의 스팬은 0개였어요. 왜 그런지는 이번 실행으로 밝히지 못했어요. SDK 로그가 있다고 해서 모든 작업을 빠짐없이 수집했다고 볼 수는 없어요.
 </div>
-
-<p>첫 실패와 수정 후 세 흐름의 부모·빌드 해시는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/execution-agent-results.json">SDK 기능 실험 JSON</a>에서 확인할 수 있어요. 별도 판정기 회귀 검사 13개는 틀린 헤더·부모, 관련 없는 JDBC, 누락 메서드·다른 artifact를 거절했어요. 이 SDK 검사의 입력 한도는 앱별 로그 64MiB·선택 흐름 200 spans였고, 전체 span 수 367·244·117개에는 예약 작업과 다른 기록이 들어 있어요. 이를 요청당 비용이나 유실률로 비교하지 않았어요.</p>
-
-<h2>8. JDK별 pinning은 앱과 분리해서 확인했어요</h2>
-<p>가상 스레드를 썼다는 사실만으로 실행 중 제약을 모두 설명할 수는 없어요. 그래서 이번에는 Spring 앱과 분리한 작은 Java 입력을 추가했어요. Java 21로 컴파일한 같은 클래스 파일을 두 JDK에서 실행했어요. 각 작업이 서로 다른 객체의 잠금을 잡은 채 <code>Thread.sleep(120)</code>으로 120ms 동안 기다리는 입력과 잠금 없이 같은 sleep을 하는 입력을 비교했어요. 작업끼리 같은 잠금을 얻으려고 경쟁하는 실험은 아니에요.</p>
-
+<p>첫 실패의 기록과 고친 뒤 세 흐름의 부모 관계, 빌드 해시는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/docs/experiments/execution-agent-results.json">OTel 실험 결과 JSON</a>에 있어요. 판정 코드에도 회귀 검사를 13개 뒀어요. 헤더나 부모가 틀리거나, 관련 없는 JDBC 스팬이 들어오거나, 메서드가 빠지거나, JAR이 다르면 거절하는지 확인해요.</p>
+<p>JSON에 적힌 구성별 전체 스팬 수는 367·244·117개인데, 예약 작업의 스팬과 그 밖의 기록까지 섞여 있어서 요청당 비용이나 유실률로 비교할 수는 없어요. 판정 코드의 입력은 앱별 로그 64MiB, 확인할 흐름의 스팬 200개로 제한했어요.</p>
+<h2>8. JDK별 pinning은 앱과 떼어 놓고 확인했어요</h2>
+<p>가상 스레드를 쓴다고만 해서는 실행 중에 어떤 제약에 걸리는지 다 알 수 없어요. 그런 제약 가운데 pinning을 확인하려고, Spring 앱과는 별개로 작은 Java 프로그램을 만들어 돌려 봤어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: pinning과 JFR</div>
-  이번 검사는 가상 스레드가 대기하는 동안 실제 실행을 맡는 플랫폼 스레드인 carrier에 고정되는 pinning 이벤트를 살폈어요. JFR(Java Flight Recorder)은 이 이벤트와 가상 스레드의 시작·종료를 기록하는 데 사용한 JVM 기록 도구예요.
+  가상 스레드를 실제로 실행하는 플랫폼 스레드를 carrier라고 하는데, 가상 스레드가 기다리는 동안에도 carrier에서 분리되지 못하고 고정되는 현상이 pinning이에요. JFR(Java Flight Recorder)은 JVM의 기록 도구이고, 여기서는 pinning 이벤트와 가상 스레드의 시작·종료를 기록하는 데 썼어요.
 </div>
-
+<p>가상 스레드 4개를 <code>Thread.sleep(120)</code>으로 120ms씩 기다리게 하고 두 입력을 비교했어요. 한쪽은 <code>synchronized</code>로 잠금을 잡은 채 기다리고, 다른 쪽은 잠금 없이 기다려요. 작업마다 다른 객체를 잠그니까 같은 잠금을 두고 경쟁할 일은 없어요.</p>
+<p>Java 21로 컴파일한 같은 클래스 파일을 Corretto 21.0.11과 Microsoft OpenJDK 25.0.3에서 실행했어요. 가상 스레드 스케줄러의 병렬도와 최대 크기는 1로, JFR의 pinning 임계값은 0으로 고정했어요.</p>
 <div class="obsv-fig">
-<svg viewBox="0 0 700 260" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round">
-<path d="M32 52 C127 49,231 54,326 51 C329 91,328 128,327 166 C231 169,127 165,34 168 C31 128,32 91,32 52 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
-<path d="M374 52 C469 49,574 54,668 51 C671 91,670 128,669 166 C574 169,469 165,376 168 C373 128,374 91,374 52 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
-<text x="179" y="82" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#c07f18">Corretto 21.0.11</text>
-<text x="179" y="115" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">잠금 안 sleep: pinning 4건</text>
-<text x="179" y="148" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">잠금 없는 sleep: 0건</text>
-<text x="522" y="82" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">Microsoft JDK 25.0.3</text>
-<text x="522" y="115" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">잠금 안 sleep: pinning 0건</text>
-<text x="522" y="148" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">잠금 없는 sleep: 0건</text>
-<text x="350" y="208" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">각 입력에서 가상 스레드 시작·종료 4건씩 확인</text>
-<text x="350" y="241" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">같은 클래스 입력의 결과이며 Boot·Kafka 앱 진단은 아니에요</text>
+<svg class="fm" viewBox="0 0 700 352" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="기다리는 동안 가상 스레드가 carrier에서 분리됐는지 비교. 잠금을 잡고 기다린 JDK 21에서만 pinning이 4개였고 나머지 세 경우는 0개였다">
+<text x="350" y="34" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">가상 스레드 4개를 120ms씩 기다리게 했을 때</text>
+<g class="fm-1">
+<path d="M32 52 C127 49,231 54,326 51 C329 112,328 170,327 226 C231 229,127 225,34 228 C31 170,32 112,32 52 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
+<text x="179" y="81" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#c07f18">JDK 21</text>
+<text x="179" y="104" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">Corretto 21.0.11</text>
+<path d="M374 52 C469 49,573 54,668 51 C671 112,670 170,669 226 C573 229,469 225,376 228 C373 170,374 112,374 52 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
+<text x="522" y="81" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#2e6b41">JDK 25</text>
+<text x="522" y="104" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">Microsoft OpenJDK 25.0.3</text>
+</g>
+<g class="fm-2">
+<text x="52" y="148" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">잠금 없이 기다림</text>
+<path d="M160 154 C178 153,198 155,216 154" fill="none" stroke="#3d3a34" stroke-width="5"/>
+<circle class="jjam05c-up1" cx="188" cy="126" r="8" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
+<text x="394" y="148" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">잠금 없이 기다림</text>
+<path d="M502 154 C520 153,540 155,558 154" fill="none" stroke="#3d3a34" stroke-width="5"/>
+<circle class="jjam05c-up1" cx="530" cy="126" r="8" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
+</g>
+<g class="fm-3">
+<text x="312" y="148" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">pinning 0개</text>
+<text x="654" y="148" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">pinning 0개</text>
+</g>
+<g class="fm-4">
+<text x="52" y="206" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">잠금 잡고 기다림</text>
+<path d="M160 212 C178 211,198 213,216 212" fill="none" stroke="#3d3a34" stroke-width="5"/>
+<circle cx="188" cy="201" r="8" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
+<text x="394" y="206" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">잠금 잡고 기다림</text>
+<path d="M502 212 C520 211,540 213,558 212" fill="none" stroke="#3d3a34" stroke-width="5"/>
+<circle class="jjam05c-up2" cx="530" cy="184" r="8" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
+</g>
+<g class="fm-5">
+<text x="654" y="206" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">pinning 0개</text>
+</g>
+<g class="fm-6">
+<path d="M188 192 C189 188,187 184,188 180" fill="none" stroke="#b3502f" stroke-width="2.4"/><path d="M181 179 C185 178,191 180,195 179" fill="none" stroke="#b3502f" stroke-width="4.5"/>
+<circle class="jjam05c-pin" cx="188" cy="201" r="8.4" fill="#b3502f" stroke="#b3502f" stroke-width="2.2"/>
+<g class="fm-beat"><text x="312" y="206" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">pinning 4개</text></g>
+</g>
+<circle cx="142" cy="254" r="8" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
+<text x="157" y="260" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">가상 스레드</text>
+<path d="M238 254 C250 253,264 255,276 254" fill="none" stroke="#3d3a34" stroke-width="5"/>
+<text x="286" y="260" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">carrier</text>
+<text x="348" y="260" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">기다리는 동안 분리되지 못하면 pinning</text>
+<g class="fm-7">
+<text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">네 경우 모두 가상 스레드가 4개씩 시작하고 끝났어요</text>
+</g>
+<g class="fm-8">
+<text x="350" y="332" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">같은 클래스 파일을 돌린 결과이고, Spring·Kafka 앱은 진단하지 않았어요</text>
+</g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 잠금 보유 여부를 바꾼 sleep 입력의 결과를 실제 앱 전체의 pinning 보장으로 확대하지 않아요</div>
-
-<p>Corretto 21.0.11과 Microsoft OpenJDK 25.0.3을 사용했고, 가상 스레드 스케줄러 병렬도·최대 크기는 1, JFR pinning 문턱값은 0으로 고정했어요. 각 입력은 가상 스레드 4개가 120ms씩 기다리게 했어요. 두 JDK의 두 입력 모두 시작·종료 이벤트가 각각 4개였으므로 작업이 실행되지 않아 이벤트가 없는 경우와 구분했어요.</p>
-<p>Monitor가 없는 대기는 두 JDK 모두 pinning 0개였어요. Monitor 안의 대기는 JDK 21에서 4개, JDK 25에서 0개였고 독립 재실행도 같았어요. 다만 배포판까지 다르므로 버전 하나만 바꾼 성능 실험은 아니에요. 모든 pinning 원인이 사라졌다는 증거도 아니며, Spring·Kafka 앱 자체를 JFR로 진단한 결과도 아니에요. 동일 클래스 해시와 기록 방법은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/execution_lab/README.md">별도 pinning 검사의 재현 기록</a>에 남겼어요.</p>
-
-<h3>앞으로 검증할 과제</h3>
-<p>Outbox를 거치는 SDK 연결은 원래 HTTP의 문맥과 발행 시도·consumer 시도의 관계를 명시한 기대값부터 정해야 해요. 원본 이벤트 ID가 같다는 이유로 trace를 억지로 합치지 않고, 요청이 끝난 뒤 발행되는 작업의 부모·link 정책과 실제 수집 결과를 함께 검사하려고 해요. Redis span 부재도 별도 입력과 버전·설정 대조로 원인을 확인해야 해요.</p>
-<p>Kafka에서는 다중 소비자·묶음 처리·재균형·프로세스 종료 뒤 복구, 재시도 소진과 실패 보관을 추가해야 해요. 각 상황에서 업무 효과와 시도 이력이 맞는지뿐 아니라 관측 자료가 빠졌을 때 이를 부분 수집으로 반환하는지도 판정해야 해요. 실제 앱의 JFR, Netty 작업 실행기를 가상 스레드로 바꾼 조합, 자동 메서드 기록과 Boot 정적 색인의 정확한 overload 연결도 남아 있어요.</p>
-<p>이 항목들은 전체 플랫폼의 구현 대상 안에 있어요. 이번 실행 모델 비교는 제한된 기능 근거이고, 전체 요구사항 수락 검사의 완료를 뜻하지 않아요. <span class="obsv-mark">누락·취소·재처리를 포함해 무엇을 실제로 보았는지 남겨야 에이전트도 잘못된 확신 없이 분석할 수 있어요.</span></p>
-
+<div class="obsv-figcap">그림 3. 두 JDK의 결과는 잠금을 잡고 기다린 입력에서만 달랐어요. 실제 앱 전체는 진단하지 않았어요</div>
+<p>잠금 없이 기다렸을 때는 두 JDK 모두 pinning이 0개였어요. 잠금을 잡고 기다렸을 때는 JDK 21에서 4개, JDK 25에서 0개였고 따로 다시 실행해도 같았어요. 0개가 나온 경우에도 작업은 실행됐어요. 가상 스레드의 시작·종료 이벤트가 모든 경우에 4개씩 있었거든요. 이 결과는 JDK 24에서 <code>synchronized</code>의 pinning을 개선한 <a href="https://openjdk.org/jeps/491">JEP 491</a>과도 맞아요.</p>
+<p>다만 두 JDK는 배포판도 달라서 버전 하나만 바꾸고 성능을 비교했다고 볼 수는 없어요. pinning이 생기는 원인이 모두 사라졌다고 할 수도 없고, Spring·Kafka 앱 자체는 JFR로 진단하지 않았어요. 실행 명령과 코드는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/da7921926eb106512a52668442d3d8d3cb3fbc96/experiments/execution_lab/README.md">pinning 검사의 재현 기록</a>에 있어요.</p>
+<h3>내 서비스에서 확인해 볼 것</h3>
+<ul>
+  <li><b>outbox를 거치는 요청</b>: HTTP 스팬과 Kafka 발행 스팬의 trace ID가 같은지 비교해요. 다르면 두 스팬이 Span Links로 이어져 있는지도 봐요. DB에 같은 ID가 저장돼 있다는 것만으로는 두 스팬이 이어졌는지 알 수 없어요.</li>
+  <li><b>직접 만든 traceparent 파서</b>: 플래그가 <code>03</code>인 값도 받는지 확인해요.</li>
+  <li><b>타임아웃이 난 요청</b>: 클라이언트 오류만 보지 말고 서버가 DB에 무엇을 남겼는지 조회해요.</li>
+  <li><b>가상 스레드를 켠 서비스</b>: Kafka listener 안에서 <code>Thread.currentThread().isVirtual()</code>을 읽어 보고, pinning은 JFR의 <code>jdk.VirtualThreadPinned</code> 이벤트로 확인해요.</li>
+</ul>
+<h3>앞으로 더 검증할 것</h3>
+<p>outbox를 거치는 트레이스를 이으려면 원래 HTTP 문맥과 발행 시도, 소비 시도가 서로 어떤 관계여야 하는지 기대값부터 정해야 해요. 이벤트 ID가 같다고 트레이스를 억지로 합치지는 않을 거예요. 요청이 끝난 뒤에 이벤트를 발행하는 작업에서 부모 관계와 Span Links를 어떻게 쓸지 정하고, 실제로 수집된 결과도 그렇게 나오는지 검사하려고 해요. Redis 스팬이 왜 없었는지도 버전과 설정을 바꿔 가며 확인해야 해요.</p>
+<p>Kafka에서는 소비자를 여러 개 띄우거나 메시지를 묶어서 처리할 때, 그리고 리밸런싱이 일어날 때도 결과가 맞는지 더 검증해야 해요. 프로세스가 종료된 뒤에 복구되는지, 재시도를 다 쓰고도 실패한 메시지가 따로 보관되는지도 아직 확인하지 못했어요. 업무 효과와 시도 이력이 맞는지, 관측 기록이 빠졌을 때 일부만 수집됐다고 알려 주는지도 판정해야 하고요. 실제 앱을 JFR로 진단하고, Netty의 작업 실행기를 가상 스레드로 바꾼 구성도 돌려 봐야 해요. 자동으로 기록한 메서드를 Boot 앱의 정적 분석 결과와 연결하는 일도 남았는데, 이때는 이름은 같고 매개변수가 다른 메서드(overload)까지 정확히 구분해야 해요.</p>
+<p>이번에는 제한된 입력으로 기능을 확인했을 뿐이라, 플랫폼 전체의 요구사항을 충족했다고는 할 수 없어요. <span class="obsv-mark">누락과 취소, 재처리까지 포함해서 실제로 무엇을 봤는지 남겨 둬야, 이 기록을 읽는 AI 에이전트도 확인하지 않은 것을 확인된 것으로 착각하지 않고 분석할 수 있어요.</span></p>
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>세 실행 모델의 21개 수동 검증은 문맥·빌드·업무 결과와 실패 경계를 확인했고, 별도 SDK 검사는 outbox 연결 단절과 파서 오류까지 드러냈어요.</b><br><br>
-  Kafka 가상 스레드와 JDK별 pinning도 실제로 확인한 구성·입력 안에서 해석해야 해요. 추적의 품질은 연결된 그림뿐 아니라, 연결되지 않은 지점을 정확히 설명하는 데서 확인할 수 있어요.
+  <b>추적 ID가 Kafka 소비자까지 도착했어도 트레이스는 끊겨 있을 수 있어요. 세 실행 모델의 수동 검증 21개는 모두 통과했지만, OTel 자동 계측에서는 outbox를 읽어 발행하는 지점에서 트레이스가 끊겼어요.</b><br><br>
+  MVC 가상 구성에서는 Kafka 소비자도 가상 스레드에서 돌았고 pinning은 JDK에 따라 달랐는데, 둘 다 이번 구성과 입력에서 확인한 결과예요. 추적이 얼마나 잘 되는지 보려면 이어진 곳뿐 아니라, 끊긴 곳을 정확히 설명할 수 있는지도 함께 봐야 해요.
 </div>
 </div>
