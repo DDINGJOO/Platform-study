@@ -1,5 +1,5 @@
 <!-- tags: OpenTelemetry, trace ID, SpanContext, Context 전파, Java virtual thread -->
-<!-- lead: trace ID를 받았는데 collector에는 span이 없을 수 있어요. OpenTelemetry API 전용 어댑터가 확인한 문맥과, 실제 메서드 실행·기록·전송을 분리해 읽는 방법을 정리했어요. -->
+<!-- lead: trace ID는 받았는데 collector에는 스팬이 없을 수 있어요. OpenTelemetry API만 쓰는 어댑터를 만들면서 문맥이 유효한지, 스팬이 기록되고 전송됐는지, 메서드가 실행됐는지를 하나씩 따로 확인하는 방법을 정리했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -38,20 +38,21 @@
 <b>16편. trace ID가 있는데 실행 기록은 없을 수 있다</b> &larr; 지금 이 글
 </div>
 
-<p>합성 조사에서 trace ID 하나를 받았다고 해 볼게요. ID 형식은 맞고, 선택한 분석본의 빌드 식별자와 설정 해시도 맞습니다. 그런데 collector에는 span이 없고, 그 ID가 어느 메서드에서 만들어졌는지도 알 수 없습니다. 이때 “실행 기록을 찾았다”라고 말하면 조사 결과의 주장 범위가 한 단계 넓어져요.</p>
-<p>OpenTelemetry API 어댑터가 이번에 확인한 것은 호출자가 건넨 문맥이에요. <b>문맥이 유효하다는 사실, span이 기록 중이라는 사실, 내보낸 관측이 있다는 사실, 정확한 메서드가 실행됐다는 사실은 서로 다른 질문</b>이에요. 이 글은 그 네 질문을 섞지 않고 읽는 방법을 정리합니다.</p>
+<p>요청 하나를 조사하다가 trace ID를 받았다고 해 볼게요. ID 형식도 맞고, 빌드 식별자도 골라 둔 코드 분석 결과에 적힌 것과 같아요. 실행을 기록하는 코드(계측)의 설정 해시도 기대한 값 그대로고요. 그런데 collector에는 스팬이 없고, 이 ID가 어느 메서드에서 만들어졌는지도 알 수 없어요. 여기서 “실행 기록을 찾았다”라고 하면 확인하지 않은 것까지 말하는 셈이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 스팬·exporter·collector</div>HTTP 처리나 DB 조회 같은 작업 하나를 실행한 기록이 스팬(span)이고, trace ID가 같은 스팬을 모으면 트레이스가 돼요. 기록한 스팬을 밖으로 내보내는 쪽이 exporter, 받아서 모으는 쪽이 collector예요. 코드에 <code>Span</code> 객체가 있다고 해서 스팬이 기록되고 collector까지 갔다고 볼 수는 없어요.</div>
+<p>제가 만들고 있는 관측성 플랫폼 JJAM-TONG에서는 코드를 분석한 결과(분석본)와 실행 기록을 이어서 보려고 해요. 그러려면 받은 trace ID를 알맞은 분석본에 연결해야 해서 OpenTelemetry(OTel) API만 쓰는 작은 어댑터를 만들었어요. 이번에는 어댑터를 부르는 코드(호출자)가 건네준 문맥을 확인했어요. 다음 작업이 같은 트레이스로 이어지도록 넘겨주는 값인데, 안에 trace ID와 span ID가 들어 있어요.</p>
+<p><b>문맥이 유효한지, 스팬을 기록하는 중인지, 내보낸 스팬을 받은 기록이 있는지, 정확히 어느 메서드가 실행됐는지는 따로따로 봐야 해요.</b> 이 글에서는 이 네 가지를 섞지 않고 하나씩 확인하는 방법을 정리했어요.</p>
 
-<h2>1. trace ID로 확인할 수 있는 범위부터 좁혀요</h2>
-<p>trace ID는 분산된 작업의 문맥을 이어 붙일 때 쓰는 식별자예요. 그래서 다음 작업으로 전달할 가치는 있지만, ID만으로 그 작업이 현재 프로세스에서 실행됐거나 저장소까지 전송됐다고 판단할 수는 없어요. 먼저 어느 단계의 근거인지 구분해야 해요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: SpanContext</div><code>SpanContext</code>는 trace ID, span ID, 원격에서 온 문맥인지와 같은 전파 식별자를 담은 값이에요. 이 글에서는 다음 작업이 어떤 trace 문맥을 이어받았는지 말할 때만 사용해요.</div>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: Span·exporter·collector</div>Span은 분산 추적에서 작업 하나를 나타내는 단위예요. exporter는 기록된 span을 내보내는 구성 요소이고, collector는 전송된 관측 데이터를 수신하는 수집 구성 요소예요. Span 객체가 있다는 사실만으로 기록·전송·수신까지 확인되는 것은 아니에요.</div>
-<div class="obsv-table"><table><thead><tr><th>확인한 값</th><th>말할 수 있는 범위</th><th>아직 말할 수 없는 것</th></tr></thead><tbody>
-<tr><td>유효한 <code>SpanContext</code></td><td>호출자가 준 전파 문맥에 유효한 trace ID와 span ID가 있어요.</td><td>현재 메서드 실행, span 기록, collector 수신</td></tr>
-<tr><td><code>Span.isRecording()</code></td><td>그 <code>Span</code>이 현재 기록 중인지 알 수 있어요.</td><td>exporter 전송 성공, 수신·저장 성공</td></tr>
-<tr><td>내보낸 span을 수신한 기록</td><td>수집 경로가 그 관측을 받았다고 말할 수 있어요.</td><td>요청 전체가 빠짐없이 수집됐다는 보장</td></tr>
-<tr><td>계측 identity와 정확한 메서드 식별</td><td>어떤 계측이 어떤 메서드 호출을 나타내는지 별도로 연결할 수 있어요.</td><td>동명이인 overload를 이름만으로 고른다는 주장</td></tr>
+<h2>1. trace ID만 봐서는 실행 기록이 남았는지 알 수 없어요</h2>
+<p>trace ID는 여러 곳에서 나눠 처리하는 작업을 하나로 이을 때 쓰는 식별자예요. 다음 작업으로 넘길 수는 있지만 그 작업이 지금 프로세스에서 실행됐는지, 기록이 저장소까지 갔는지는 ID에 나오지 않아요. 그래서 지금 손에 있는 값으로 어느 단계까지 확인된 건지부터 따져 봐야 해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: SpanContext</div>OTel에서 trace ID와 span ID를 담는 값이에요. 다른 프로세스에서 넘어온 문맥인지도 여기에 표시돼요. 이 글에서는 다음 작업이 어떤 트레이스를 이어받았는지 말할 때만 이 이름을 쓸게요.</div>
+<div class="obsv-table"><table><thead><tr><th>확인한 값</th><th>알 수 있는 것</th><th>아직 알 수 없는 것</th></tr></thead><tbody>
+<tr><td>유효한 <code>SpanContext</code></td><td>호출자가 준 문맥에 유효한 trace ID와 span ID가 있다는 것</td><td>지금 메서드가 실행됐는지, 스팬이 기록됐는지, collector가 받았는지</td></tr>
+<tr><td><code>Span.isRecording()</code></td><td>그 스팬을 지금 기록하는 중인지</td><td>exporter가 전송에 성공했는지, 받아서 저장까지 됐는지</td></tr>
+<tr><td>내보낸 스팬을 받은 기록</td><td>수집하는 쪽에서 그 스팬을 받았다는 것</td><td>요청 전체가 빠짐없이 수집됐는지</td></tr>
+<tr><td>계측의 식별 정보와 정확한 메서드 정보</td><td>어떤 계측이 어떤 메서드 호출을 기록했는지</td><td>이름이 같은 메서드가 여럿인데 이름만 알 때 어느 것인지</td></tr>
 </tbody></table></div>
-<p>표의 첫 줄과 마지막 줄 사이에는 필요한 정보가 많아요. <span class="obsv-mark">유효한 문맥은 전파의 근거이지, 메서드 실행이나 전송이 확인됐다는 표시는 아니에요.</span></p>
+<p>표의 첫 줄만 확인하고서 마지막 줄까지 안다고 말할 수는 없어요. <span class="obsv-mark">문맥이 유효하면 다음 작업으로 넘길 값은 있지만 메서드가 실행되고 그 기록이 전송됐는지는 아직 몰라요.</span></p>
 
 <div class="obsv-fig"><svg viewBox="0 0 700 265" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="문맥과 기록과 수신과 정확한 메서드 실행을 구분하는 네 단계">
 <defs><marker id="p16-stage-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
@@ -65,13 +66,13 @@
 <path d="M648 110 C667 127,668 145,643 171" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#p16-stage-arr)"/>
 <text x="350" y="205" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">앞 단계가 뒤 단계를 자동으로 증명하지 않아요</text>
 </svg></div>
-<div class="obsv-figcap">그림 1. 같은 trace ID가 있어도, 다음 단계의 관측과 메서드 식별은 별도 근거가 필요해요.</div>
+<div class="obsv-figcap">그림 1. trace ID가 있어도 그 뒤 단계는 하나씩 따로 확인해야 해요.</div>
 
-<h2>2. API만 쓰는 어댑터는 현재 문맥을 몰래 읽지 않아요</h2>
-<p>이번 Java 17 어댑터는 OpenTelemetry API, 즉 계측 코드가 호출하는 인터페이스만 사용해요. SDK는 span을 만들고 처리하는 소프트웨어 개발 키트이고, exporter는 기록을 collector 같은 다음 단계로 보내는 구성 요소예요. 이 모듈은 둘을 초기화하지 않고, span을 만들거나 전송하지도 않아요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: API와 SDK</div>API는 애플리케이션과 라이브러리가 호출하는 약속이고, SDK는 span 생성·처리·전송 같은 실행 기능을 제공할 수 있는 구현이에요. 이 어댑터는 API 계약만 사용하므로 SDK 설정이나 exporter의 결과를 확인하지 않아요.</div>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: identity</div>여기서 identity는 분석본·빌드·설정이 무엇인지 대조하는 명시적 식별값이에요. 호출자가 준 값이 서로 맞아도, 원격 프로세스가 실제로 그 빌드에서 실행됐다는 인증 결과는 아니에요.</div>
-<p>입력도 명시적이에요. 호출자가 <code>Span</code>, 선택한 분석 identity, 런타임 빌드 identity, 선택한 telemetry 설정 해시와 런타임 설정 해시를 건넵니다. 호출자가 원하면 <code>Span.current()</code>를 인수로 넘길 수 있지만, 라이브러리가 스스로 <code>Span.current()</code>를 호출해 현재 스레드를 읽지는 않아요.</p>
+<h2>2. API 어댑터는 현재 문맥을 스스로 읽어 오지 않아요</h2>
+<p>OTel은 API와 SDK로 나뉘어 있는데 이번 Java 17 어댑터에서는 API만 써요. SDK나 exporter를 초기화하지 않고, 스팬을 만들거나 전송하지도 않아요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: API와 SDK</div>애플리케이션이나 계측 코드에서 호출하는 인터페이스가 API이고, 스팬을 실제로 만들고 처리해서 내보내는 기능은 SDK(소프트웨어 개발 키트)에 있어요. API만 쓰는 이 어댑터로는 SDK를 어떻게 설정했는지, exporter가 전송에 성공했는지 알 수 없어요.</div>
+<p>어댑터가 볼 값은 호출자가 직접 건네줘요. <code>Span</code>을 넘기면서 골라 둔 분석본과 실행 중인 빌드의 식별 정보도 함께 줘요. 계측 설정의 해시는 기대하는 값과 실행 쪽 값을 따로 넘기고요. 필요하면 <code>Span.current()</code>로 얻은 스팬을 인수로 넘겨도 되지만, 어댑터가 알아서 <code>Span.current()</code>를 불러 현재 스레드의 문맥을 읽지는 않아요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 식별 정보 (identity)</div>어느 분석본, 어느 빌드, 어떤 설정인지 맞춰 볼 수 있게 호출자가 적어 주는 값이에요. 값이 서로 맞더라도 원격 프로세스가 정말 그 빌드로 실행됐는지는 이것만으로 알 수 없어요.</div>
 <div class="obsv-code">호출자가 제공하는 입력
 Span suppliedSpan
 AnalysisIdentity selectedAnalysis
@@ -81,13 +82,12 @@ SHA-256 runtimeTelemetryConfig
 
 어댑터가 복사하는 값
 traceId, spanId, remote, sampled, recording</div>
-<p>이 목록은 메서드 이름, 인수, 반환값, 요청 본문을 읽지 않아요. 코드의 <code>capture</code>가 유효한 문맥에서 복사하는 것도 이 허용 목록뿐이에요. 위 목록은 실행을 재현하는 코드가 아니라, 어댑터가 받는 입력과 결과에 남기는 범위를 읽기 위한 상태 예시예요.</p>
-<div class="obsv-callout"><div class="obsv-ct">💡 설정 identity도 두 종류예요</div>정적 분석을 만들 때 쓴 분석기 설정과, 런타임 계측에 쓴 telemetry 설정은 서로 다른 종류예요. 어댑터는 선택한 telemetry 설정 해시와 런타임 telemetry 설정 해시를 별도 입력으로 받아 비교해요. telemetry 설정 해시가 비어 있을 때 분석기 설정 해시로 대신 채우지 않아요.</div>
+<p>실제 코드가 아니라 어댑터가 받는 값과 결과에 남기는 값을 적은 목록이에요. 이름에 <code>selected</code>가 붙은 건 호출자가 고른 값, <code>runtime</code>이 붙은 건 실행 쪽 값이에요. 문맥이 유효하면 <code>capture</code> 메서드가 <code>Span</code>에서 목록 아래쪽의 다섯 값만 복사하고, 메서드 이름이나 인수, 반환값, 요청 본문은 읽지 않아요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 설정도 두 종류예요</div>코드를 분석할 때 쓴 분석기 설정과 실행할 때 쓴 계측 설정(telemetry 설정)은 별개예요. 어댑터에서는 둘 중 계측 설정의 해시를 비교하는데, 기대하는 값과 실행 쪽 값을 따로 받아요. 한쪽이 비어 있어도 분석기 설정의 해시로 대신 채우지 않아요.</div>
 
-<h2>3. 비기록 문맥도 유효할 수 있지만, collector 수신을 증명하지는 않아요</h2>
-<p>유효한 <code>SpanContext</code>는 기록 중이 아닐 수 있어요. 커밋의 시험은 <code>Span.wrap</code>으로 만든 비기록 span, <code>sampled=false</code>인 문맥, 원격 부모 문맥도 유효한 문맥으로 보존해요. 이것은 다른 작업으로 전파할 식별자가 있다는 뜻이에요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: recording</div><code>recording</code>은 그 <code>Span</code>이 현재 이벤트와 속성을 기록하는 상태인지 나타내요. 유효한 전파 문맥과는 다른 값이므로, 비기록 span도 trace ID와 span ID를 가질 수 있어요.</div>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: sampled와 remote</div><code>sampled</code>는 샘플링 플래그이고, <code>remote</code>는 문맥이 다른 프로세스에서 전파됐는지 나타내는 플래그예요. 둘 중 하나만으로 exporter 전송 성공이나 현재 프로세스의 메서드 실행을 판정하지 않아요.</div>
+<h2>3. 문맥이 유효해도 collector에는 스팬이 없을 수 있어요</h2>
+<p>유효한 문맥을 받았더라도 정작 스팬은 기록하고 있지 않을 수 있어요. 테스트에서는 <code>Span.wrap</code>으로 만들어 기록은 하지 않는 스팬과 <code>sampled=false</code>인 문맥, 다른 프로세스에서 넘어왔다고 표시해 둔 부모 문맥을 어댑터에 넣어 봤어요. 실제 요청에서 받은 게 아니라 테스트용으로 만든 문맥이에요. 셋 다 유효한 문맥으로 처리됐는데, 지금 기록하는 중이 아니어도 다음 작업으로 넘길 식별자는 들어 있어서 그래요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: recording·sampled·remote</div>스팬에 이벤트와 속성을 기록하는 중인지는 <code>recording</code>, 다른 프로세스에서 넘어온 문맥인지는 <code>remote</code>에 나와요. <code>sampled</code>에는 샘플링(일부만 골라 기록하는 것)에서 기록할 쪽으로 뽑혔는지가 나오고요. 이 셋은 문맥이 유효한지와는 별개라서 기록하지 않는 스팬에도 trace ID와 span ID가 있을 수 있어요. 이 가운데 하나만 보고 exporter가 전송에 성공했다거나 지금 프로세스에서 메서드가 실행됐다고 판단하면 안 돼요.</div>
 <div class="obsv-fig"><svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="비기록이고 비샘플링인 유효 문맥은 전파 식별자를 보존하지만 collector 수신을 뜻하지 않는 모습">
 <defs><marker id="p16-context-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
 <path d="M32 48 C105 43,193 51,266 47 C270 78,268 115,266 141 C192 146,107 137,32 142 C29 113,34 77,32 48 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.6"/><text x="150" y="79" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25">유효한 SpanContext</text><text x="150" y="108" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">traceId · spanId · remote</text>
@@ -97,25 +97,26 @@ traceId, spanId, remote, sampled, recording</div>
 <path d="M371 202 C442 197,534 205,604 201 C607 218,606 232,603 246 C533 250,441 243,371 247 C368 231,373 216,371 202 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/><text x="488" y="226" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">collector 수신은 별도 사실</text>
 <text x="150" y="204" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d6591">문맥 전파는 가능해요</text>
 </svg></div>
-<div class="obsv-figcap">그림 2. 비기록·비샘플링 문맥을 버리지 않되, 수신된 실행 기록으로 확대하지 않아요.</div>
-<p>따라서 “trace ID가 있는데 collector에 없다”는 현상은 모순이 아닐 수 있어요. 호출자가 유효한 문맥을 전달했어도 recording이 아니거나, SDK와 exporter가 없거나, 전송과 수신을 확인하는 별도 수집 경로가 없을 수 있어요. 이 글의 API 전용 시험은 그 원인을 하나로 특정하거나, 모든 요청의 전체 수집을 시험하지 않았어요.</p>
+<div class="obsv-figcap">그림 2. 기록하지 않는 스팬의 문맥이나 샘플링되지 않은 문맥도 유효하면 그대로 남겨요. 다만 그것만 보고 collector가 스팬을 받았다고 할 수는 없어요.</div>
+<p>그러니까 trace ID는 있는데 collector에는 스팬이 없다고 해서 꼭 이상한 건 아니에요. 유효한 문맥을 넘겼더라도 스팬을 기록하지 않았거나, SDK와 exporter가 없었거나, 스팬을 보내고 받았는지 확인할 수집 경로가 따로 없었을 수도 있어요. 이번에는 API만 놓고 시험해서 이 중에 무엇이 원인인지는 가려내지 않았고, 모든 요청이 빠짐없이 수집되는지도 다루지 않았어요.</p>
 
-<h2>4. 맞는 빌드여도 정확한 메서드 실행을 증명하지 않아요</h2>
-<p>선택한 분석본과 런타임 빌드, telemetry 설정이 모두 맞으면 어댑터는 <code>CONTEXT_AVAILABLE</code>으로 결과를 만들고 선택한 분석본만 연결해요. 하나가 누락되면 <code>UNRESOLVED</code>, 빌드나 telemetry 설정이 다르면 <code>MISMATCH</code>예요. 누락이나 불일치에서 최신 분석본을 대신 고르지 않아요.</p>
+<h2>4. 빌드가 맞아도 어느 메서드가 실행됐는지는 따로 확인해야 해요</h2>
+<p>문맥이 유효하고 분석본과 실행 중인 빌드, 계측 설정이 모두 맞으면 어댑터는 <code>CONTEXT_AVAILABLE</code>을 돌려주고 호출자가 고른 분석본만 연결해요. 하나라도 빠져 있으면 <code>UNRESOLVED</code>, 빌드나 계측 설정이 다르면 <code>MISMATCH</code>예요. 값이 빠졌거나 다르다고 최신 분석본을 대신 골라 주지는 않아요.</p>
 <div class="obsv-code">입력 상태                         결과             분석본 연결
 유효 문맥 + build/config 일치      CONTEXT_AVAILABLE  선택한 분석본만
 문맥 또는 identity 누락            UNRESOLVED         연결하지 않음
 build/config 불일치                MISMATCH           연결하지 않음
 
 최신 분석본으로 자동 대체          하지 않음</div>
-<p>이 상태표는 커밋에 포함한 테스트가 확인한 계약이에요. 그러나 분석본 연결은 호출자가 준 identity를 비교한 결과예요. 그 identity가 실제 실행 출처를 증명하는 서명은 아니고, span 이름에서 메서드 이름을 추측하지도 않아요.</p>
-<p>특히 정적 분석의 가능한 호출선과 span의 부모·link는 서로 다른 관계예요. 정적 후보는 코드에서 가능한 경로이고, 부모와 link는 수집된 span이 제공한 관측 관계예요. 합성 in-memory stream 계약도 둘을 분리하고, 이름만 같은 overload는 정확한 descriptor를 선택하지 않은 채 <code>UNRESOLVED_CODE_SYMBOL</code>으로 남겨요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: overload</div>한 클래스에 이름은 같지만 매개변수 형식이 다른 메서드가 여러 개 있는 경우예요. 클래스와 메서드 이름만으로는 어느 선언이 실행됐는지 정확히 고를 수 없어요.</div>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 외부 작업 span일 수도 있어요</div>존재하는 span이 HTTP 호출이나 데이터베이스 요청 같은 외부 작업을 나타낼 수 있어요. 메서드 호출 계측 identity가 없다면, 그 span을 애플리케이션의 특정 메서드 실행이라고 바꾸어 말하지 않아요. 부모 span과 link도 정적 호출 후보를 실제 호출로 바꾸지 않아요.</div>
+<p>표에 나오는 build/config는 빌드와 계측 설정, identity는 2절에서 본 식별 정보예요. 어떤 입력에서 어느 상태가 나오는지 테스트로 확인했고, 빌드나 계측 설정이 다르면 분석본이 연결되지 않는 것도 봤어요. 다만 분석본이 연결돼도 호출자가 준 식별 정보가 서로 맞는다는 것만 알 수 있어요. 식별 정보는 서명이 아니라서 실제로 어디서 실행됐는지까지는 확인이 안 돼요. 어댑터가 스팬 이름을 보고 메서드 이름을 짐작하는 일도 없고요.</p>
+<p>코드를 분석해서 찾은 호출 관계와 스팬에 적힌 관계도 구분해야 해요. 분석에서 나온 건 코드상으로 호출될 수 있는 후보이고, 스팬의 부모나 link(다른 스팬을 가리키는 연결)는 수집한 기록에 적혀 있던 관계예요. 트레이스가 들어오는 상황을 메모리에서 흉내 낸 별도 실험에서도 둘을 나눠서 다뤘어요. 이름이 같은 메서드가 여럿일 때는 descriptor(매개변수와 반환 형식을 나타내는 값)를 아무거나 고르지 않고 <code>UNRESOLVED_CODE_SYMBOL</code>로 남겼어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 오버로딩 (overload)</div>한 클래스에 이름은 같고 매개변수 형식이 다른 메서드를 여러 개 두는 거예요. 이런 메서드는 클래스와 메서드 이름만 알아서는 어느 것이 실행됐는지 가려낼 수 없어요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 외부 작업을 기록한 스팬일 수도 있어요</div>스팬이 있더라도 HTTP 호출이나 DB 요청 같은 외부 작업을 기록한 것일 수 있어요. 메서드 호출을 기록한 계측인지 알려 주는 정보가 없으면 애플리케이션의 특정 메서드가 실행됐다고 말할 수 없어요. 부모 스팬이나 link가 있어도 분석에서 찾은 호출 후보가 실제로 호출됐다고 보면 안 돼요.</div>
 
-<h2>5. 비동기 경계에서는 전달과 복원을 명시해요</h2>
-<p>스레드가 바뀌면 현재 문맥이 자동으로 따라간다고 가정하기 쉬워요. 이 어댑터의 테스트는 일반 <code>Executor</code>와 JDK 21 virtual thread에서 같은 경계를 확인했어요. 래핑하지 않은 작업자는 활성 문맥을 상속하지 않고, <code>Context.taskWrapping</code>으로 감싼 작업자는 제출 시점의 문맥을 복원해요. 작업이 끝난 뒤에는 이전 문맥으로 돌아와야 다음 요청에 섞이지 않아요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: Scope와 context wrapping</div><code>Scope</code>는 현재 스레드에 문맥을 잠시 적용하고 닫을 때 이전 값으로 되돌리는 범위예요. context wrapping은 executor에 제출한 작업에서 그 문맥을 명시적으로 복원하는 방식이에요.</div>
+<h2>5. 스레드가 바뀌면 문맥을 직접 넘기고, 작업이 끝나면 되돌려야 해요</h2>
+<p>스레드가 바뀌어도 현재 문맥이 알아서 따라올 거라고 생각하기 쉬워요. 그런데 일반 <code>Executor</code>와 JDK 21의 가상 스레드(virtual thread)에서 시험해 보니 그냥 맡긴 작업에는 원래 스레드의 문맥이 넘어가지 않았어요. <code>Context.taskWrapping</code>으로 감싼 executor에서는 작업을 맡길 때의 문맥이 작업 안에서 복원됐고요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: Scope와 context wrapping</div>현재 스레드에 문맥을 잠시 적용해 두는 범위가 <code>Scope</code>이고, <code>Scope</code>를 닫으면 이전 값으로 돌아가요. executor에 맡긴 작업은 다른 스레드에서 실행될 수 있어서 작업을 감싸 두고 그 안에서 문맥을 복원하게 하는데, 이걸 context wrapping이라고 해요.</div>
+<p>작업이 끝난 뒤에는 이전 문맥으로 돌아와야 그 작업의 문맥이 다음 요청에 섞이지 않아요. 일반 <code>Executor</code>에서는 감싼 작업이 끝난 스레드에 다른 작업도 맡겨 봤는데 앞 작업의 문맥이 남아 있지 않았어요. 가상 스레드에서는 문맥이 넘어가는지까지만 봤어요.</p>
 <div class="obsv-fig"><svg viewBox="0 0 700 285" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="raw executor는 활성 문맥을 상속하지 않고 wrapped executor는 제출 문맥을 복원한 뒤 이전 문맥으로 돌아가는 흐름">
 <defs><marker id="p16-exec-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
 <text x="70" y="38" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">제출 스레드: Scope에 문맥 있음</text>
@@ -127,9 +128,9 @@ build/config 불일치                MISMATCH           연결하지 않음
 <path d="M365 171 C441 167,530 176,605 172 C608 198,607 216,605 237 C529 242,442 233,365 238 C362 215,367 193,365 171 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/><text x="485" y="201" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">작업 안에서 복원</text><text x="485" y="226" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">종료 뒤 이전 문맥</text>
 <text x="350" y="273" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">일반 executor와 JDK 21 virtual thread에서 같은 규칙을 확인했어요</text>
 </svg></div>
-<div class="obsv-figcap">그림 3. 전달 여부와 작업 뒤 복원을 함께 확인해야 요청 사이의 문맥이 섞이지 않아요.</div>
-<p>이 검증은 raw executor와 wrapped executor, virtual thread의 이 한 경계에 한정돼요. 모든 임의 비동기 라이브러리의 문맥 전달을 해결했다는 뜻은 아니에요. Reactor 구독 문맥, Kafka 전파와 배치 link, 자동 메서드 계측은 앞으로 각각 실제 입력과 수집 경로로 검증해야 해요.</p>
+<div class="obsv-figcap">그림 3. 감싸지 않은 executor에는 문맥이 넘어가지 않았고 감싼 executor에는 넘어갔어요. 작업이 끝난 뒤 이전 문맥으로 돌아오는지는 일반 executor에서 확인했고, 가상 스레드에서는 보지 않았어요.</div>
+<p>이번에는 감싸지 않은 executor와 감싼 executor, 가상 스레드에서 문맥이 어떻게 되는지만 봤어요. 다른 비동기 라이브러리에서도 문맥이 잘 넘어가는지는 이걸로 알 수 없어요. Reactor에서 구독 문맥이 넘어가는지, Kafka로 문맥을 넘기고 배치를 link로 이을 수 있는지, 메서드를 자동으로 계측할 수 있는지는 앞으로 실제 입력을 넣고 수집 경로까지 거치면서 하나씩 검증해야 해요.</p>
 
-<p>근거: <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/README.md">OpenTelemetry API context adapter README</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/main/java/io/jjamtong/otelcontext/OtelContextAdapter.java">명시 입력과 상태 판정 코드</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java/io/jjamtong/otelcontext/ContextAdapterTest.java">31개 API/context 확인</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java21/io/jjamtong/otelcontext/VirtualThreadContextTest.java">JDK 21 virtual thread 확인</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/docs/decisions/0014-otel-api-runtime-boundary.md">ADR 0014</a>, <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/390c54f/experiments/trace_stream_contract/README.md">합성 trace stream 계약의 정적·관측 관계 경계</a>.</p>
-<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>trace ID가 있다는 사실은 전파 문맥이 유효하다는 단서일 수 있지만, 메서드 실행과 exporter 전송, collector 수신을 함께 증명하지는 않아요.</b><br><br>호출자가 명시적으로 준 문맥과 identity를 대조하고, 누락·불일치에서는 연결하지 않으며, 실제 메서드 실행은 별도의 계측 identity와 관측 근거로만 말해야 해요.</div>
+<p>어댑터의 규칙은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/README.md">README</a>와 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/docs/decisions/0014-otel-api-runtime-boundary.md">ADR 0014</a>(설계 결정을 적은 문서)에, 입력을 받아 상태를 판정하는 코드는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/main/java/io/jjamtong/otelcontext/OtelContextAdapter.java">OtelContextAdapter</a>에 있어요. 테스트는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java/io/jjamtong/otelcontext/ContextAdapterTest.java">API와 문맥을 확인하는 검사 31개</a>와 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b0ada31/libraries/otel-context-java/src/test/java21/io/jjamtong/otelcontext/VirtualThreadContextTest.java">JDK 21 가상 스레드 검사</a>로 나뉘어 있어요. 4절에서 말한 별도 실험은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/390c54f/experiments/trace_stream_contract/README.md">트레이스 입력 실험 README</a>에 정리해 뒀어요.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>trace ID는 다음 작업으로 넘길 문맥이 유효하다는 단서가 될 수는 있지만, 그것만으로는 메서드가 실행됐는지, exporter가 전송했는지, collector가 받았는지 알 수 없어요.</b><br><br>그래서 이번 어댑터에서는 호출자가 준 문맥이 유효한지 보고 식별 정보끼리 대조해서, 빠진 값이 있거나 서로 맞지 않으면 분석본을 연결하지 않아요. trace ID만 있고 실행 기록이 안 보이면 스팬을 기록하는 중이었는지, collector가 받은 기록이 있는지, 어느 메서드인지 알려 주는 계측 정보가 있는지 하나씩 확인해 보면 돼요. 계측 정보와 수집한 기록이 있어야 메서드가 실제로 실행됐다고 말할 수 있어요.</div>
 </div>
