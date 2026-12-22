@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
   스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
 ============================================================ -->
-<!-- lead: 이름과 이미지만 적은 파드를 --dry-run=server로 보냈더니 serviceAccountName, 토큰 볼륨, 300초 toleration이 붙어 돌아왔어요. 어드미션 플러그인이 요청을 고치고 거절하는 순서와 403·404가 나는 경우를 확인했어요. -->
+<!-- lead: 이름과 이미지만 적은 파드를 --dry-run=server로 보냈더니 토큰 볼륨과 300초 toleration이 붙어서 돌아왔어요. 어드미션 플러그인이 요청을 어떤 순서로 고치고 거절하는지, 언제 403이고 언제 404인지 확인했어요. -->
 <!-- tags: 어드미션 컨트롤러, mutating validating, ResourceQuota LimitRange, PodSecurity admission, dry-run=server, DefaultTolerationSeconds -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -36,24 +36,25 @@
   35편. 쿠버네티스 구성 요소들은 누가 누구에게 어떤 프로토콜로 연결할까
 </div>
 
-<p>containers 항목에 이름과 이미지만 적은 파드를 실험용 네임스페이스 w32에 <code style="font-family:Menlo,monospace;font-size:14px;">--dry-run=server</code>로 보냈어요. 돌아온 spec에는 제가 쓰지 않은 칸이 여럿 생겨 있었어요. 그 가운데 어드미션 플러그인이 붙이는 칸만 골라 보면 <code style="font-family:Menlo,monospace;font-size:14px;">serviceAccountName: default</code>, kube-api-access라는 볼륨과 그 마운트, 300초짜리 toleration 두 개, 그리고 <code style="font-family:Menlo,monospace;font-size:14px;">priority: 0</code>이었어요. 그다음 메모리 한도를 건 ResourceQuota를 만들고 같은 파드를 실제로 만들자 403 Forbidden으로 거절됐어요. 그런데 LimitRange 하나를 더 만들고 <b>똑같은 YAML</b>을 다시 보내자 이번에는 저장됐어요.</p>
-<p>앞 편과 이번 편의 출발점은 아키텍처 그림 한 장이었어요. 그림 왼쪽에는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl apply -f pod.yaml</code> 요청이 0) TLS, 1) Authentication check, 2) Authorization check, 3) Admission controller를 지나 API 서버로 들어간다고 적혀 있었고 저는 이 그림을 두고 "해석 좀"이라고 물었어요. 32편에서는 앞의 세 칸을 따라가며 401과 403이 어디서 나오는지 봤고 403이 인가와 어드미션 두 곳에서 나온다는 것까지 확인했어요. 이번 편에서는 남은 마지막 칸인 어드미션을 풀어요. 어드미션이 요청의 무엇을 고치고 무엇을 거절하는지, 고치는 일과 거절하는 일의 순서가 왜 결과를 바꾸는지 확인해요.</p>
-<p>클러스터는 1~7편에서 만든 실습 환경(Lima VM 4대, kubeadm으로 설치한 쿠버네티스 v1.37.2)이에요. 실험은 32편과 같은 날 전용 네임스페이스 w32에서 했고 끝난 뒤 네임스페이스째 지웠어요.</p>
+<p>파드 YAML에 컨테이너 이름과 이미지만 적어서 <code style="font-family:Menlo,monospace;font-size:14px;">--dry-run=server</code>로 보내 봤어요. 요청을 끝까지 처리하되 저장만 하지 않는 옵션인데, 돌아온 spec에는 제가 적지 않은 칸이 여럿 생겨 있었어요. 그중에는 <code style="font-family:Menlo,monospace;font-size:14px;">serviceAccountName: default</code>, kube-api-access라는 볼륨과 그 마운트, 300초짜리 toleration 두 개, <code style="font-family:Menlo,monospace;font-size:14px;">priority: 0</code>이 있었어요. 그다음에는 네임스페이스에 메모리 한도를 거는 ResourceQuota를 만들고 같은 파드를 실제로 만들어 봤는데 403 Forbidden으로 거절됐어요. 그런데 여기에 LimitRange를 하나 만들어 두고 <b>똑같은 YAML</b>을 다시 보냈더니 이번에는 저장됐어요.</p>
+<p>제가 적지도 않은 serviceAccountName이나 toleration은 누가 채웠고, 막히던 파드는 왜 통과했을까요? 둘 다 API 서버의 어드미션 단계에서 일어난 일이에요. 어드미션은 인가를 통과한 요청을 저장하기 전에 객체 내용까지 보고 고치거나 거절하는 단계예요. 이 글에서는 어드미션에서 요청의 무엇을 고치고 무엇을 거절하는지, 그 순서에 따라 결과가 왜 달라지는지 확인해 볼게요.</p>
+<p>32편과 이번 편은 아키텍처 그림 한 장을 해석해 보려던 데서 시작했어요. <code style="font-family:Menlo,monospace;font-size:14px;">kubectl apply -f pod.yaml</code> 요청이 0) TLS, 1) Authentication check, 2) Authorization check, 3) Admission controller를 지나 API 서버로 들어가는 그림이었어요. 32편에서는 앞의 세 단계를 따라가면서 401과 403이 어디서 나오는지 봤는데, 403은 인가와 어드미션 두 곳에서 나왔어요. 이번에는 마지막 단계인 어드미션 차례예요.</p>
+<p>클러스터는 1~7편에서 만든 실습 환경(Lima VM 4대, kubeadm으로 설치한 쿠버네티스 v1.37.2)이에요. 실험은 전용 네임스페이스 w32에서 하고 끝난 뒤에 네임스페이스째 지웠어요. 스크립트와 출력은 이 시리즈 저장소의 labs/devops/k8s-study/out/에 있고 파일 이름이 33으로 시작해요.</p>
 <p><b>이 글에서 다룰 것</b><br>
-&middot; 인가를 통과한 요청을 어드미션이 한 번 더 보는 이유는 무엇일까?<br>
-&middot; 우리 클러스터에서는 어떤 어드미션 플러그인이 돌까? 문서의 목록과 바이너리의 목록은 같을까?<br>
+&middot; 인가를 통과한 요청을 어드미션에서 왜 한 번 더 볼까?<br>
+&middot; 우리 클러스터에는 어떤 어드미션 플러그인이 켜져 있을까? 문서의 목록과 바이너리의 목록은 같을까?<br>
 &middot; 이름과 이미지만 적은 파드에 serviceAccountName과 300초 toleration은 누가 붙일까?<br>
-&middot; 어드미션이 거절하면 늘 403일까?<br>
-&middot; ResourceQuota에 막히던 파드가 LimitRange 하나로 통과한 이유는 무엇일까?</p>
+&middot; 어드미션에서 거절되면 늘 403일까?<br>
+&middot; ResourceQuota에 막히던 파드가 LimitRange 하나로 왜 통과했을까?</p>
 
-<h2>1. 인가가 보지 못하는 객체 내용은 어드미션이 본다</h2>
+<h2>1. 인가에서 못 보는 객체 내용은 어드미션에서 본다</h2>
 
-<p>인가가 볼 수 있는 것은 누가, 어떤 리소스에, 어떤 동작을 하려는가까지예요. 파드에 메모리 한도를 적었는지, 보안 설정을 했는지는 볼 수 없어요. 32편의 kubelet 실험이 좋은 예였어요. worker1의 kubelet 자격으로 물은 <code style="font-family:Menlo,monospace;font-size:14px;">can-i delete pods</code>는 yes였는데 worker2에 배정된 파드를 실제로 지우려 하자 <code style="font-family:Menlo,monospace;font-size:14px;">node "k8s-worker1" can only delete pods with spec.nodeName set to itself</code>로 막혔어요. 지우려는 파드의 spec.nodeName은 객체를 열어 봐야 알 수 있고 그 확인을 한 것이 NodeRestriction이라는 어드미션 플러그인이었어요.</p>
-<p><a href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">Authorization 문서</a>에도 특정 객체의 특정 칸에 따라 달라지는 정책은 어드미션 컨트롤러가 맡고 어드미션은 인가가 허락한 요청에만 일어난다고 적혀 있어요. <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/">Admission Control 문서</a>에 따르면 어드미션 컨트롤러는 API 서버 바이너리 안에 들어 있는 코드이고 객체를 만들고 고치고 지우는 요청에 적용돼요. API 서버 프록시를 거쳐 파드에 접속하는 것과 같은 별도 동작도 막을 수 있어요. 읽기 요청(get, watch, list)은 어드미션 단계를 아예 거치지 않으므로 어드미션으로 막을 수도 없어요.</p>
+<p><span class="obsv-mark">인가 단계에서는 누가 어떤 리소스에 어떤 동작을 하려는지까지만 보고, 파드에 메모리 한도를 적었는지, 보안 설정을 했는지 같은 객체 내용은 어드미션에 가서야 봐요.</span> 32편의 kubelet 실험에서 이 차이가 잘 보였어요. worker1에서 도는 kubelet의 자격으로 파드를 지울 수 있는지 물었을 때(<code style="font-family:Menlo,monospace;font-size:14px;">can-i delete pods</code>)는 yes가 나왔는데, 막상 worker2에 배정된 파드를 지우려 하니 <code style="font-family:Menlo,monospace;font-size:14px;">node "k8s-worker1" can only delete pods with spec.nodeName set to itself</code>라면서 막혔어요. 파드가 어느 노드에 배정됐는지(spec.nodeName)는 객체를 열어 봐야 알 수 있는데, 그걸 확인하고 막은 게 NodeRestriction이라는 어드미션 플러그인이었어요.</p>
+<p><a href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">Authorization 문서</a>에도 객체의 어느 칸에 무슨 값이 들었는지 봐야 하는 정책은 어드미션 컨트롤러가 맡고, 인가에서 허락한 요청만 어드미션으로 넘어온다고 나와 있어요. 어드미션 컨트롤러는 API 서버 바이너리 안에 들어 있는 코드인데, <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/">Admission Control 문서</a>를 보면 객체를 만들고 고치고 지우는 요청에 적용돼요. 그 밖에 API 서버 프록시로 파드에 접속하는 요청 같은 것도 막을 수 있고요. 하지만 읽기 요청(get, watch, list)은 어드미션 단계를 아예 거치지 않아서 여기서 막을 수도 없어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 어드미션 플러그인 (mutating, validating)</div>
-  어드미션 컨트롤러 하나하나를 API 서버에서는 플러그인이라고 불러요. mutating 플러그인은 요청에 담긴 객체를 고칠 수 있고 validating 플러그인은 고치지 못하고 통과 여부만 정해요. 두 역할을 모두 하는 플러그인도 있어요. 문서에 따르면 처리는 두 단계로 나뉘어서 mutating 플러그인이 모두 먼저 돌고 그다음에 validating 플러그인이 돌아요. 어느 단계에서든 하나가 거절하면 요청 전체가 그 자리에서 거절돼요.
+  API 서버에서는 어드미션 컨트롤러 하나하나를 플러그인이라고 불러요. 요청에 담긴 객체를 고칠 수 있으면 mutating 플러그인, 고치지는 못하고 통과 여부만 정하면 validating 플러그인이에요. 두 역할을 모두 하는 플러그인도 있어요. 문서를 보면 처리는 두 단계로 나뉘어서 mutating 플러그인이 모두 돌고 나서 validating 플러그인이 돌아요. 어느 단계에서든 하나가 거절하면 요청 전체가 그 자리에서 거절돼요.
 </div>
 
 <div class="obsv-fig">
@@ -102,20 +103,20 @@
 <text x="350" y="458" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f" text-anchor="middle">하나라도 거절하면 요청 전체가 그 자리에서 끝난다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 이번 실험에서 작동한 플러그인을 v1.37.2 소스에서 실제로 거절하는 단계에 놓은 모습. 고치는 단계의 플러그인도 거절할 수 있다</div>
+<div class="obsv-figcap">그림 1. 고치는 mutating 단계가 먼저 돌고 통과 여부만 정하는 validating 단계가 나중에 돌아요. mutating 단계의 플러그인도 요청을 거절할 수 있어요.</div>
 
-<p>그림 1은 이번 실험에서 결과를 직접 본 플러그인을 v1.37.2 소스에서 실제로 불리는 단계에 놓은 거예요. API 서버는 mutating 단계에서 각 플러그인의 Admit 함수를, validating 단계에서 Validate 함수를 호출하는데(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/chain.go">chain.go</a>) Admit 함수도 요청을 거절할 수 있어요. 없는 ServiceAccount(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/plugin/pkg/admission/serviceaccount/admission.go">serviceaccount/admission.go</a>), 없는 네임스페이스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/plugin/namespace/lifecycle/admission.go">lifecycle/admission.go</a>), 남의 노드 파드(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/plugin/pkg/admission/noderestriction/admission.go">noderestriction/admission.go</a>)에 대한 거절은 모두 Admit 함수에서 나요. LimitRanger의 최댓값 검사, ResourceQuota, PodSecurity는 Validate 함수에서 거절해요. Admission Control 문서에는 NamespaceLifecycle과 NodeRestriction의 Type이 Validating으로 적혀 있어서 이 부분은 문서의 Type 표기와 소스 동작이 달라요. <span class="obsv-mark">인가는 요청의 겉모습으로 판단하고 어드미션은 저장될 객체의 내용으로 판단해요.</span></p>
+<p>그림 1에는 이번 편과 32편 실험에서 결과를 직접 본 플러그인을 넣었고, 자리는 v1.37.2 소스에서 실제로 호출되는 단계에 맞췄어요. API 서버는 mutating 단계에서 각 플러그인의 Admit 함수를, validating 단계에서 Validate 함수를 호출해요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/chain.go">chain.go</a>). 그런데 Validate 함수뿐 아니라 Admit 함수도 요청을 거절할 수 있어요. 없는 ServiceAccount를 적은 파드(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/plugin/pkg/admission/serviceaccount/admission.go">serviceaccount/admission.go</a>), 없는 네임스페이스에 만들려는 파드(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/plugin/namespace/lifecycle/admission.go">lifecycle/admission.go</a>), 남의 노드에 있는 파드를 지우려는 kubelet의 요청(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/plugin/pkg/admission/noderestriction/admission.go">noderestriction/admission.go</a>)은 모두 Admit 함수에서 거절돼요. LimitRanger의 최댓값 검사나 ResourceQuota, PodSecurity에 걸린 요청은 Validate 함수에서 거절되고요. Admission Control 문서에는 NamespaceLifecycle과 NodeRestriction의 Type이 Validating으로 적혀 있어서, 이 부분은 문서의 표기와 소스의 동작이 달라요.</p>
 
-<h2>2. 우리 클러스터에서 도는 어드미션은 바이너리 기본 25개와 NodeRestriction이다</h2>
+<h2>2. 우리 클러스터에는 바이너리 기본 플러그인 25개와 NodeRestriction이 켜져 있다</h2>
 
-<p>어드미션 플러그인이 바이너리에 든 것만 있는 건 아니에요. Admission Control 문서의 extension points 절에서는 특별한 플러그인 네 개를 따로 소개해요. MutatingAdmissionWebhook과 ValidatingAdmissionWebhook은 API에 등록한 웹훅(외부 HTTP 서버)에 판단을 맡기고 MutatingAdmissionPolicy와 ValidatingAdmissionPolicy는 외부 호출 없이 고칠 내용이나 검사할 조건을 API 객체에 적게 해요. 그래서 먼저 우리 클러스터에 그런 객체가 있는지 봤어요.</p>
+<p>요청을 고치거나 거절하는 규칙은 클러스터마다 직접 더할 수도 있어요. Admission Control 문서의 extension points 절에 이럴 때 쓰는 플러그인 네 개가 나와요. MutatingAdmissionWebhook과 ValidatingAdmissionWebhook은 API에 등록해 둔 웹훅(외부 HTTP 서버)에 판단을 맡겨요. MutatingAdmissionPolicy와 ValidatingAdmissionPolicy를 쓰면 고칠 내용이나 검사할 조건을 API 객체에 적어 두고 외부 호출 없이 처리할 수 있고요. 그래서 우리 클러스터에 그런 객체가 있는지부터 봤어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/33/01-plugins.png" alt="mutatingwebhookconfigurations, validatingwebhookconfigurations, mutatingadmissionpolicies, validatingadmissionpolicies가 모두 0개다. kube-apiserver v1.37.2 바이너리의 --help는 기본 어드미션 플러그인 25개를 NamespaceLifecycle, LimitRanger, ServiceAccount부터 ResourceQuota까지 나열하고 문서 목록은 20개다. 바이너리에만 있는 것은 ClusterTrustBundleAttest, NodeDeclaredFeatureValidator, PodGroupProtection, PodResizeValidator, PodTopologyLabels이고 플래그 설명 끝에는 The order of plugins in this flag does not matter가 있으며 kubeadm은 --enable-admission-plugins=NodeRestriction을 더 켰다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. 웹훅과 정책 객체는 하나도 없었고 기본 플러그인은 바이너리 기준 25개였다</div>
+<div class="obsv-figcap">그림 2. 웹훅과 정책 객체는 하나도 없었고, 기본 플러그인은 바이너리 기준으로 25개였어요.</div>
 
-<p>웹훅 설정과 정책 객체는 네 종류 모두 0개였어요. 우리 클러스터에서 요청을 고치거나 거절하는 것은 API 서버 바이너리에 든 플러그인 코드뿐이라는 뜻이에요. 어떤 플러그인이 기본으로 켜지는지는 두 곳에서 확인했어요. 우리 v1.37.2 바이너리의 <code style="font-family:Menlo,monospace;font-size:14px;">kube-apiserver --help</code>에는 기본 목록에 25개가 적혀 있었고 Admission Control 문서의 <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#which-plugins-are-enabled-by-default">1.37 기본 목록</a>은 20개였어요.</p>
+<p>웹훅 설정과 정책 객체는 네 종류 모두 0개였어요. 그러니까 우리 클러스터의 어드미션에서 요청을 고치거나 거절하는 건 API 서버 바이너리에 든 플러그인 코드뿐이에요. 어떤 플러그인이 기본으로 켜지는지는 두 곳에서 확인했는데 개수가 서로 달랐어요. 우리가 쓰는 v1.37.2 바이너리의 <code style="font-family:Menlo,monospace;font-size:14px;">kube-apiserver --help</code>에는 25개가 적혀 있었고, Admission Control 문서의 <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#which-plugins-are-enabled-by-default">1.37 기본 목록</a>에는 20개가 있었어요.</p>
 
 <div class="obsv-code"># kube-apiserver --help 의 기본 목록 (v1.37.2 바이너리, 25개, 적힌 순서)
 NamespaceLifecycle LimitRanger ServiceAccount TaintNodesByCondition PodSecurity Priority DefaultTolerationSeconds
@@ -132,75 +133,76 @@ StorageObjectInUseProtection, TaintNodesByCondition, ValidatingAdmissionPolicy, 
 
   바이너리에만 있는 것: ClusterTrustBundleAttest NodeDeclaredFeatureValidator PodGroupProtection PodResizeValidator PodTopologyLabels
   문서에만 있는 것: (없음)</div>
-<p>&rarr; 문서 목록 20개는 모두 바이너리 목록에 있었고 바이너리에만 있는 것이 다섯 개였다는 뜻이에요.</p>
-<p>다섯 개 가운데 PodTopologyLabels와 NodeDeclaredFeatureValidator는 같은 문서의 플러그인 설명 절에 기능 게이트가 켜지면 쓰인다고 적혀 있어요. 나머지 셋(PodGroupProtection, ClusterTrustBundleAttest, PodResizeValidator)은 이 문서에서 찾지 못했어요. 문서도 켜진 플러그인은 <code style="font-family:Menlo,monospace;font-size:14px;">kube-apiserver -h</code>로 직접 확인하라고 안내하니 우리 클러스터에서는 바이너리 쪽 25개를 기준으로 삼았어요. 여기에 kubeadm이 API 서버 매니페스트에 <code style="font-family:Menlo,monospace;font-size:14px;">--enable-admission-plugins=NodeRestriction</code>을 넣어 하나를 더 켜요. 이 플래그는 --help 설명대로 기본 목록에 "더해" 켜는 플러그인을 적는 곳이에요.</p>
-<p>--help의 플래그 설명 끝에는 "The order of plugins in this flag does not matter"라고 적혀 있어요. 플래그에 적는 순서로 실행 순서를 바꿀 수는 없다는 뜻이고 실행은 문서에 적힌 대로 mutating 단계부터 해요. <span class="obsv-mark">우리 클러스터의 어드미션은 웹훅 없이 바이너리 기본 25개와 NodeRestriction 하나로 돌고 있었어요.</span></p>
+<p>&rarr; 문서에 있는 20개는 모두 바이너리 목록에도 있었고, 바이너리에만 있는 플러그인이 다섯 개였어요.</p>
+<p>다섯 개 가운데 PodTopologyLabels, NodeDeclaredFeatureValidator, PodResizeValidator는 문서의 기본 목록에는 없지만 아래쪽 플러그인 설명 절에는 나와요. 앞의 두 플러그인은 기능 게이트(기능을 켜고 끄는 설정)가 켜져 있으면 쓰인다고 해요. 나머지 PodGroupProtection과 ClusterTrustBundleAttest는 이 문서에서 찾지 못했어요. 문서에서도 켜진 플러그인은 <code style="font-family:Menlo,monospace;font-size:14px;">kube-apiserver -h</code>로 직접 확인하라고 해서 이 글에서는 바이너리의 25개를 기준으로 삼았어요.</p>
+<p>여기에 하나가 더 켜져 있어요. kubeadm이 API 서버 매니페스트에 <code style="font-family:Menlo,monospace;font-size:14px;">--enable-admission-plugins=NodeRestriction</code>을 넣어 두거든요. 이 플래그에 적은 플러그인은 기본 목록에 더해서 켜진다고 --help에 나와 있어요. <span class="obsv-mark">그래서 우리 클러스터에는 바이너리 기본 플러그인 25개에 NodeRestriction까지 켜져 있었어요.</span></p>
+<p>플래그에 적는 순서를 바꿔도 실행 순서는 달라지지 않아요. --help의 플래그 설명 끝에 "The order of plugins in this flag does not matter"라고 적혀 있고, 플러그인은 문서에 나온 대로 mutating 단계부터 돌아요.</p>
 
 <h2>3. mutating 플러그인은 보내지 않은 칸을 채운다</h2>
 
-<p>mutating 플러그인이 무엇을 고치는지 보려면 저장되기 직전의 객체를 받아 봐야 해요. 실제로 만들면 그 뒤에 스케줄러와 kubelet이 칸을 더 채우니 어드미션이 한 일만 따로 보기 어려워요.</p>
+<p>mutating 플러그인이 무엇을 고치는지 보려면 저장되기 직전의 객체를 받아 봐야 해요. 파드를 실제로 만들면 그 뒤에 스케줄러와 kubelet이 칸을 더 채워서 어드미션이 한 일만 따로 보기 어렵거든요. 그래서 맨 앞에서처럼 --dry-run=server로 보냈어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: --dry-run=server</div>
-  요청을 API 서버까지 보내서 인증, 인가, 어드미션, 검증을 모두 거치게 하되 저장만 하지 않게 하는 kubectl 옵션이에요. 어드미션이 고친 결과를 돌려받을 수 있어서 저장될 모습을 미리 보는 데 써요. 클라이언트 쪽에서만 처리하는 --dry-run=client와는 달라요.
+  요청을 API 서버까지 보내서 인증, 인가, 어드미션, 검증을 모두 거치게 하고 저장만 하지 않는 kubectl 옵션이에요. 어드미션이 고친 결과를 돌려받을 수 있어서 저장될 모습을 미리 볼 때 써요. 이름이 비슷한 --dry-run=client는 클라이언트 쪽에서만 처리해서 어드미션을 거치지 않아요.
 </div>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/33/02-mutating-dry-run.png" alt="containers에 이름 c와 이미지 nginx:1.25.1-alpine만 적은 bare.yaml을 kubectl apply --dry-run=server -o json으로 보내면 serviceAccountName default, 볼륨 kube-api-access-t874s와 /var/run/secrets/kubernetes.io/serviceaccount 마운트, node.kubernetes.io/not-ready와 unreachable에 NoExecute 300초 toleration 두 개, priority 0이 붙고 resources는 비어 있다. 아래에는 serviceAccountName nobody인 파드가 error looking up service account w32/nobody로 Forbidden, 없는 네임스페이스 w32-none의 파드가 NotFound로 거절된 결과가 이어진다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 3. 이름과 이미지만 보낸 파드에 ServiceAccount, 300초 toleration, priority가 채워졌다</div>
+<div class="obsv-figcap">그림 3. 이름과 이미지만 적은 파드에 ServiceAccount와 300초 toleration, priority가 채워졌어요.</div>
 
-<p>그림 위쪽이 mutating 결과예요. 어드미션이 붙이는 칸만 골라 보니 보내지 않은 칸이 다섯 개 생겼고 맨 아래 resources가 비어 있는 것은 이 네임스페이스에 아직 LimitRange가 없었기 때문이에요(5절). 플러그인별로 나누면 이래요.</p>
-<p><b>ServiceAccount.</b> serviceAccountName을 default로 정하고 API 토큰을 담은 kube-api-access 볼륨을 붙인 뒤 컨테이너의 <code style="font-family:Menlo,monospace;font-size:14px;">/var/run/secrets/kubernetes.io/serviceaccount</code>에 마운트했어요. <a href="https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#serviceaccount-admission-controller">ServiceAccount 관리 문서</a>에 적힌 동작 그대로이고 순서는 이래요. 파드에 serviceAccountName이 없으면 default로 정해요. 그다음 파드가 가리키는 ServiceAccount가 있는지 확인해요. ServiceAccount와 파드 어느 쪽도 automountServiceAccountToken을 false로 두지 않았다면 토큰 볼륨과 마운트를 더해요. 32편에서 본 CoreDNS 같은 파드가 10.96.0.1:443으로 API 서버에 붙을 때 쓰는 토큰이 이렇게 들어가요. 그 토큰의 수명이 어떻게 정해지는지는 10편에서 봤어요.</p>
+<p>그림 위쪽이 mutating 단계를 거친 결과예요. 어드미션이 붙이는 칸만 골라 보니 제가 보내지 않은 칸이 다섯 개 생겨 있었어요. 맨 아래 resources는 비어 있는데, 이 네임스페이스에 아직 LimitRange가 없어서 그래요(5절). 어느 플러그인이 무엇을 채웠는지 하나씩 볼게요.</p>
+<p><b>ServiceAccount.</b> 파드가 API 서버에 신원을 밝힐 때 쓰는 계정이 ServiceAccount예요. 이름이 같은 ServiceAccount 플러그인은 serviceAccountName을 default로 정하고, API 토큰을 담은 kube-api-access 볼륨을 붙여서 컨테이너의 <code style="font-family:Menlo,monospace;font-size:14px;">/var/run/secrets/kubernetes.io/serviceaccount</code>에 마운트했어요. <a href="https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/#serviceaccount-admission-controller">ServiceAccount 관리 문서</a>에 나온 동작 그대로예요. 파드에 serviceAccountName이 없으면 먼저 default로 정하고, 직접 적은 이름이든 default든 그 ServiceAccount가 정말 있는지 확인해요. 그다음 ServiceAccount와 파드 어느 쪽에도 automountServiceAccountToken을 false로 적지 않았으면 토큰 볼륨과 마운트를 더해요. 32편에서 본 CoreDNS 같은 파드가 10.96.0.1:443으로 API 서버에 붙을 때 쓰는 토큰도 이렇게 들어가요. 토큰의 수명이 어떻게 정해지는지는 10편에서 봤어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: taint와 toleration</div>
-  taint는 노드에 붙이는 표시로 "이 표시를 견디지 못하는 파드는 받지 않는다(NoSchedule)" 또는 "이미 있는 파드도 내보낸다(NoExecute)"를 뜻해요. toleration은 파드 쪽에 적는 "이 taint는 견딘다"는 선언이고 NoExecute taint에는 tolerationSeconds로 몇 초 동안 견딜지 적을 수 있어요.
+  노드에 taint라는 표시를 NoSchedule로 붙이면 이 표시를 견디지 못하는 파드는 그 노드에 새로 들어가지 못하고, NoExecute로 붙이면 이미 돌고 있던 파드까지 쫓겨나요. 파드에 "이 taint는 견딘다"고 적어 두는 게 toleration이고, NoExecute taint라면 몇 초 동안 견딜지도 tolerationSeconds로 적을 수 있어요.
 </div>
 
-<p><b>DefaultTolerationSeconds.</b> node.kubernetes.io/not-ready와 node.kubernetes.io/unreachable taint를 NoExecute로 300초 견디는 toleration 두 개를 붙였어요. 문서에 따르면 이 값은 API 서버 플래그 <code style="font-family:Menlo,monospace;font-size:14px;">default-not-ready-toleration-seconds</code>와 <code style="font-family:Menlo,monospace;font-size:14px;">default-unreachable-toleration-seconds</code>에서 가져오고 기본값은 5분이며 파드에 이미 그런 toleration이 있으면 붙이지 않아요. 25편에서 worker3의 kubelet을 멈췄을 때 노드에 unreachable taint가 붙고도 파드가 바로 쫓겨나지 않은 것도 이 칸 때문이에요. 노드 장애를 알아채는 시간과 이 300초를 합친 이야기는 25편에 있어요.</p>
-<p><b>Priority.</b> priorityClassName을 보고 priority 숫자를 채우는 플러그인이에요. priorityClassName을 적지 않은 이 파드에는 0이 채워졌어요. 문서에는 적은 클래스를 찾지 못하면 파드를 거절한다는 내용도 있어요.</p>
-<p>dry-run 결과에는 이 밖에도 imagePullPolicy: IfNotPresent 같은 값이 들어 있었어요(19편 원자료). 이런 값은 어드미션이 아니라 API가 객체를 만들 때 기본값을 채우는 과정에서 들어가요. <span class="obsv-mark">스케줄러와 kubelet이 손대기 전에 이미 API 서버 안에서 파드의 모양이 바뀌어 있었어요.</span></p>
+<p><b>DefaultTolerationSeconds.</b> node.kubernetes.io/not-ready나 node.kubernetes.io/unreachable taint가 NoExecute로 붙어도 파드가 300초 동안은 견디게 해 주는 toleration 두 개를 붙였어요. 문서를 보면 몇 초를 견딜지는 API 서버 플래그 <code style="font-family:Menlo,monospace;font-size:14px;">default-not-ready-toleration-seconds</code>와 <code style="font-family:Menlo,monospace;font-size:14px;">default-unreachable-toleration-seconds</code>에서 가져오는데 기본값이 5분이에요. 파드에 그런 toleration이 이미 있으면 붙이지 않고요. 25편에서 worker3의 kubelet을 멈췄을 때 노드에 unreachable taint가 붙고도 파드가 바로 쫓겨나지 않은 게 이 칸 때문이에요. 이 300초에 노드 장애를 알아채는 시간까지 더하면 모두 얼마나 걸리는지는 25편에서 쟀어요.</p>
+<p><b>Priority.</b> priorityClassName을 보고 priority 숫자를 채우는 플러그인이에요. 이 파드에는 priorityClassName을 적지 않아서 0이 들어갔어요. 적어 둔 클래스를 찾지 못하면 파드를 거절한다고 문서에 나와 있어요.</p>
+<p>이번에는 어드미션이 붙이는 칸만 골라 봤는데, 그 밖에 채워지는 칸도 있어요. 19편에서 똑같이 이름과 이미지만 적은 파드를 dry-run으로 보내 봤더니 돌아온 spec에 imagePullPolicy: IfNotPresent 같은 값도 들어 있었어요. 이런 값은 어드미션이 붙인 게 아니라 API가 객체를 만들 때 기본값으로 채운 거예요. <span class="obsv-mark">이렇게 파드의 spec은 스케줄러와 kubelet이 손대기도 전에 API 서버 안에서 이미 바뀌어 있었어요.</span></p>
 
-<h2>4. 어드미션 플러그인의 거절은 대개 403이지만 404도 있다</h2>
+<h2>4. 어드미션에서 거절되면 대개 403이지만 404가 나올 때도 있다</h2>
 
-<p>그림 3 아래쪽은 거절된 요청 두 개예요. 없는 ServiceAccount nobody를 적은 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">pods "sa-missing" is forbidden: error looking up service account w32/nobody: serviceaccount "nobody" not found</code>로 거절됐어요. ServiceAccount 관리 문서에 따르면 이 플러그인은 파드가 가리키는 ServiceAccount가 없으면 파드를 거절하고 default ServiceAccount에도 같은 확인을 해요.</p>
-<p>없는 네임스페이스 w32-none에 만들려던 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">Error from server (NotFound): ... namespaces "w32-none" not found</code>로 거절됐어요. 이 일은 NamespaceLifecycle 플러그인이 맡아요. 문서에 따르면 이 플러그인은 지우는 중인 네임스페이스에 새 객체를 만들지 못하게 하고 없는 네임스페이스로 온 요청을 거절해요. v1.37.2 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/plugin/namespace/lifecycle/admission.go">lifecycle/admission.go</a>)를 보면 네임스페이스를 저장소에서 찾지 못했을 때 그 NotFound 오류를 그대로 돌려주고 지우는 중인 네임스페이스에는 Forbidden을 돌려줘요. 어드미션이 거절해도 404가 나올 수 있다는 뜻이에요.</p>
-<p>세 번째는 네임스페이스 라벨 하나로 거절 기준을 바꾸는 PodSecurity예요.</p>
+<p>이번에는 거절되는 쪽을 볼게요. 그림 3 아래쪽에 거절된 요청 두 개가 있어요. 없는 ServiceAccount nobody를 적은 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">pods "sa-missing" is forbidden: error looking up service account w32/nobody: serviceaccount "nobody" not found</code>로 거절됐어요. ServiceAccount 플러그인은 파드에 적은 ServiceAccount가 실제로 있는지 확인해서 없으면 파드를 거절해요. default ServiceAccount도 똑같이 확인한다고 ServiceAccount 관리 문서에 나와 있어요.</p>
+<p>없는 네임스페이스 w32-none에 만들려던 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">Error from server (NotFound): ... namespaces "w32-none" not found</code>로 거절됐어요. 이 요청을 막은 건 NamespaceLifecycle 플러그인이에요. 없는 네임스페이스로 온 요청을 거절하고, 지우는 중인 네임스페이스에도 새 객체를 만들지 못하게 해요. 그런데 v1.37.2 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/admission/plugin/namespace/lifecycle/admission.go">lifecycle/admission.go</a>)를 보면 두 경우에 돌려주는 오류가 달라요. 네임스페이스를 저장소에서 찾지 못하면 그때 나온 NotFound 오류를 그대로 돌려주고, 지우는 중인 네임스페이스라면 Forbidden을 돌려줘요. 그래서 어드미션에서 거절됐는데도 404가 나올 수 있어요.</p>
+<p>세 번째로 본 PodSecurity는 네임스페이스에 붙인 라벨 하나로 거절 기준이 바뀌어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/33/04-podsecurity.png" alt="kubectl label ns w32 pod-security.kubernetes.io/enforce=restricted를 실행하자 existing pods in namespace w32 violate the new PodSecurity enforce level restricted:latest 경고와 bare 파드의 allowPrivilegeEscalation, unrestricted capabilities, runAsNonRoot, seccompProfile 경고가 나오고 라벨은 붙었다. 이어서 bare2 파드를 dry-run으로 보내면 violates PodSecurity restricted:latest로 Forbidden이고 POST /api/v1/namespaces/w32/pods의 응답은 403 Forbidden이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 4. restricted 라벨을 붙이자 있던 파드에는 경고만 나왔고 새 파드는 403으로 거절됐다</div>
+<div class="obsv-figcap">그림 4. restricted 라벨을 붙이자 이미 있던 파드에는 경고만 나왔고, 새로 보낸 파드는 403으로 거절됐어요.</div>
 
-<p><a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/">Pod Security Admission 문서</a>에 따르면 PodSecurity 플러그인은 네임스페이스 라벨 <code style="font-family:Menlo,monospace;font-size:14px;">pod-security.kubernetes.io/&lt;모드&gt;: &lt;수준&gt;</code>에 적힌 Pod Security Standards 수준(privileged, baseline, restricted)으로 파드를 검사하고 enforce 모드에서는 위반한 파드를 거절해요. w32에 enforce=restricted를 붙이자 새 파드 bare2는 allowPrivilegeEscalation, capabilities, runAsNonRoot, seccompProfile 네 칸을 restricted 기준대로 적지 않아서 403을 받았어요. 라벨을 붙이기 전에는 이름만 다른 같은 YAML(bare)이 통과했어요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/">Pod Security Admission 문서</a>를 보면 파드를 어떤 기준으로 검사할지는 네임스페이스에 <code style="font-family:Menlo,monospace;font-size:14px;">pod-security.kubernetes.io/&lt;모드&gt;: &lt;수준&gt;</code> 라벨로 적어요. 수준은 Pod Security Standards에 정해진 privileged, baseline, restricted 중에서 고르고, 모드가 enforce면 기준을 어긴 파드를 거절해요. w32에 enforce=restricted를 붙이고 새 파드 bare2를 보냈더니 403이 나왔어요. allowPrivilegeEscalation, capabilities, runAsNonRoot, seccompProfile 네 칸을 restricted 기준대로 적지 않았거든요. 라벨을 붙이기 전에는 이름만 bare이고 나머지는 똑같은 YAML이 통과했어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: Pod Security 라벨은 새로 만드는 파드부터 막아요</div>
-  &bull; 문서에 따르면 Pod Security 제한은 파드를 만들 때 네임스페이스 단위로 적용돼요. 실험에서도 라벨을 붙이는 요청은 성공했고 이미 있던 bare 파드에는 경고만 나왔어요<br>
-  &bull; 그래서 enforce를 걸고 나서 한참 뒤 Deployment를 고치거나 파드가 다시 만들어지는 순간에야 처음으로 거절이 나올 수 있어요<br>
-  &bull; 문서의 모드 표에는 위반해도 허용하면서 사용자에게 경고만 보내는 warn과 감사 로그에만 남기는 audit 모드가 있어요. enforce 전에 warn으로 먼저 걸어 두면 어떤 파드가 걸릴지 미리 볼 수 있어요
+  &bull; Pod Security 제한은 네임스페이스 단위로, 파드를 만들 때 적용된다고 문서에 나와요. 실험에서도 라벨은 문제없이 붙었고, 이미 있던 bare 파드에는 경고만 나왔어요<br>
+  &bull; 그래서 enforce를 건 직후가 아니라 한참 뒤에 Deployment를 고치거나 파드를 다시 만들 때 처음으로 거절될 수도 있어요<br>
+  &bull; 모드에는 enforce 말고 warn과 audit도 있어요. warn은 기준을 어긴 파드도 통과시키면서 사용자에게 경고만 보내고, audit은 감사 로그에만 남겨요. enforce를 걸기 전에 warn부터 걸어 두면 어떤 파드가 걸릴지 미리 볼 수 있어요
 </div>
 
-<p>거절 메시지를 32편의 인가 거절과 나란히 놓으면 차이가 보여요. 인가에서 막힌 403에는 사용자 이름과 동작이 찍혔어요(<code style="font-family:Menlo,monospace;font-size:14px;">User "..." cannot list resource "pods"</code>). <span class="obsv-mark">이번에 본 어드미션의 거절 메시지에는 사용자 이름 대신 플러그인이 적은 이유가 붙었어요.</span> 메시지만 보고도 어느 관문에서 막혔는지 가를 수 있어요.</p>
+<p>이번에 받은 거절 메시지를 32편에서 본 인가의 거절 메시지와 나란히 놓고 보니 적힌 내용이 달랐어요. 인가에서 막힌 403에는 사용자 이름과 하려던 동작이 찍혔는데(<code style="font-family:Menlo,monospace;font-size:14px;">User "..." cannot list resource "pods"</code>), <span class="obsv-mark">어드미션에서 막힌 이번 메시지에는 사용자 이름 대신 플러그인이 적은 이유가 붙었어요.</span> 그래서 메시지만 봐도 인가와 어드미션 중 어디에서 막혔는지 가려낼 수 있어요.</p>
 
-<h2>5. LimitRange가 채운 값을 ResourceQuota가 센다</h2>
+<h2>5. LimitRange가 채운 값으로 ResourceQuota가 한도를 따진다</h2>
 
-<p>mutating 단계가 먼저 돈다는 순서가 결과를 바꾸는 장면을 직접 보고 싶었어요. 17편에서 Portainer로 메모리 한도를 건 네임스페이스에 배포했을 때 메모리를 적지 않은 Deployment는 파드를 하나도 만들지 못했어요. 그 상황을 w32에서 kubectl로 다시 만들고 LimitRange를 하나 더해 봤어요.</p>
+<p>mutating 단계가 먼저 돌아서 결과가 달라지는 장면을 직접 보고 싶었어요. 17편에서 Portainer로 네임스페이스에 메모리 한도를 걸고 배포했을 때, 메모리를 적지 않은 Deployment는 파드를 하나도 만들지 못했어요. 그 상황을 w32에서 kubectl로 다시 만들고, 이번에는 LimitRange를 하나 더해 봤어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: LimitRange와 ResourceQuota</div>
-  둘 다 네임스페이스에 두는 객체예요. ResourceQuota는 네임스페이스 전체가 쓸 수 있는 자원의 합계 한도를 정하고 ResourceQuota 플러그인(validating)이 그 한도를 넘는 요청을 거절해요. LimitRange는 컨테이너 하나의 기본값과 최솟값·최댓값을 정하고 LimitRanger 플러그인(mutating이면서 validating)이 비어 있는 칸을 기본값으로 채우고 범위를 벗어난 요청을 거절해요.
+  둘 다 네임스페이스에 만들어 두는 객체예요. 네임스페이스 전체가 쓸 수 있는 자원의 합계를 제한할 때는 ResourceQuota를 쓰고, 그 한도를 넘는 요청은 ResourceQuota 플러그인(validating)이 거절해요. 컨테이너 하나의 기본값과 최솟값·최댓값을 정할 때는 LimitRange를 써요. LimitRanger 플러그인(mutating이면서 validating)이 비어 있는 칸을 기본값으로 채우고, 범위를 벗어난 요청은 거절해요.
 </div>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/33/03-quota-limitrange.png" alt="w32에 ResourceQuota mem(requests.memory와 limits.memory 각각 256Mi)을 만들고 메모리를 적지 않은 bare 파드를 만들면 failed quota: mem: must specify limits.memory for: c; requests.memory for: c로 POST가 403 Forbidden이다. LimitRange mem-default(기본 limits 128Mi, requests 64Mi, 최대 192Mi)를 만든 뒤 같은 파드는 created이고 resources가 limits 128Mi, requests 64Mi로 채워졌으며 annotation kubernetes.io/limit-ranger에 LimitRanger plugin set: memory request for container c; memory limit for container c가 남았다. 쿼터 사용량은 requests 64Mi/256Mi, limits 128Mi/256Mi다. 160Mi 파드는 exceeded quota: mem, requested limits.memory=160Mi, used 128Mi, limited 256Mi로 403이고 300Mi 파드는 maximum memory usage per Container is 192Mi, but limit is 300Mi로 거절된다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 5. 같은 bare 파드가 LimitRange를 만들기 전에는 must specify로 403, 만든 뒤에는 기본값이 채워져 저장됐다</div>
+<div class="obsv-figcap">그림 5. 같은 bare 파드가 LimitRange를 만들기 전에는 must specify로 403을 받았고, 만든 뒤에는 기본값이 채워져서 저장됐어요.</div>
 
-<p>ResourceQuota mem은 requests.memory와 limits.memory를 각각 256Mi로 제한해요. 이렇게 메모리 한도를 건 쿼터가 있으면 메모리를 적지 않은 파드는 셀 값이 없어서 <code style="font-family:Menlo,monospace;font-size:14px;">failed quota: mem: must specify limits.memory for: c; requests.memory for: c</code>로 거절돼요. kubectl의 -v=6 로그를 보면 이 POST 요청의 응답은 403 Forbidden이었어요.</p>
-<p>LimitRange mem-default를 만든 뒤 <b>똑같은 파드</b>를 다시 보냈더니 이번에는 저장됐어요. 저장된 파드에는 limits 128Mi, requests 64Mi가 들어 있었고 annotation <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes.io/limit-ranger</code>에 "LimitRanger plugin set: memory request for container c; memory limit for container c"라는 기록이 남았어요. 쿼터 사용량도 64Mi/256Mi, 128Mi/256Mi로 올라갔어요. <span class="obsv-mark">LimitRanger가 mutating 단계에서 빈 칸을 채운 뒤에 ResourceQuota가 validating 단계에서 그 값을 셌기 때문에 같은 파드가 통과했어요.</span></p>
-<p>그다음 160Mi를 적은 파드는 LimitRange 최댓값 192Mi 안쪽이었지만 쿼터에 남은 128Mi를 넘어서 <code style="font-family:Menlo,monospace;font-size:14px;">exceeded quota: mem, requested: limits.memory=160Mi, used: limits.memory=128Mi, limited: limits.memory=256Mi</code>로 403을 받았어요. 300Mi를 적은 파드는 쿼터를 따지기 전에 LimitRanger의 검사에 걸려 <code style="font-family:Menlo,monospace;font-size:14px;">maximum memory usage per Container is 192Mi, but limit is 300Mi</code>로 거절됐어요. LimitRanger는 칸을 채우기도 하고 범위를 검사하기도 하는 플러그인이에요.</p>
+<p>ResourceQuota mem에는 requests.memory와 limits.memory 한도를 각각 256Mi로 걸었어요. 이렇게 메모리 한도를 건 쿼터가 있으면 메모리를 적지 않은 파드는 더할 값이 없어서 <code style="font-family:Menlo,monospace;font-size:14px;">failed quota: mem: must specify limits.memory for: c; requests.memory for: c</code>로 거절돼요. kubectl에 -v=6을 붙여 로그를 보니 이 POST 요청의 응답은 403 Forbidden이었어요.</p>
+<p>그다음 LimitRange mem-default를 만들고 <b>똑같은 파드</b>를 다시 보냈더니 이번에는 저장됐어요. 저장된 파드에는 limits 128Mi, requests 64Mi가 들어 있었고, annotation <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes.io/limit-ranger</code>에는 "LimitRanger plugin set: memory request for container c; memory limit for container c"라는 기록이 남았어요. 쿼터 사용량도 requests는 64Mi/256Mi, limits는 128Mi/256Mi로 올라갔어요. <span class="obsv-mark">LimitRanger가 mutating 단계에서 빈 칸을 채워 뒀고 ResourceQuota는 validating 단계에서 그 값으로 한도를 따졌어요. 그래서 같은 파드인데도 이번에는 통과한 거예요.</span></p>
+<p>LimitRange가 있어도 한도를 넘기면 거절돼요. 160Mi를 적은 파드는 LimitRange 최댓값인 192Mi는 넘지 않았지만 쿼터에 남은 128Mi를 넘어서 <code style="font-family:Menlo,monospace;font-size:14px;">exceeded quota: mem, requested: limits.memory=160Mi, used: limits.memory=128Mi, limited: limits.memory=256Mi</code>로 403을 받았어요. 300Mi를 적은 파드는 쿼터를 따지기도 전에 LimitRanger의 검사에 걸려서 <code style="font-family:Menlo,monospace;font-size:14px;">maximum memory usage per Container is 192Mi, but limit is 300Mi</code>로 거절됐어요. LimitRanger는 이렇게 빈 칸을 채우기도 하고 범위를 검사하기도 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 385" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -248,29 +250,29 @@ StorageObjectInUseProtection, TaintNodesByCondition, ValidatingAdmissionPolicy, 
 <path d="M594 257 C 603 256, 612 258, 621 257" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k33b3)"/>
 <text x="655" y="255" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41" text-anchor="middle">저장</text>
 <text x="655" y="275" font-family="Menlo, monospace" font-size="10" fill="#2e6b41" text-anchor="middle">created</text>
-<text x="350" y="338" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f" text-anchor="middle">고치는 플러그인이 모두 끝난 뒤에 거절하는 플러그인이 값을 센다</text>
+<text x="350" y="338" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f" text-anchor="middle">고치는 플러그인이 모두 끝난 뒤에 거절하는 플러그인이 한도를 따져요</text>
 <text x="350" y="364" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272" text-anchor="middle">w32 실험: ResourceQuota mem은 requests·limits 메모리 각 256Mi</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 6. ResourceQuota가 보는 것은 내가 보낸 YAML이 아니라 mutating 단계를 거친 뒤의 객체다</div>
+<div class="obsv-figcap">그림 6. ResourceQuota는 제가 보낸 YAML이 아니라 mutating 단계를 거친 객체의 값으로 한도를 따져요.</div>
 
-<p>17편 원자료와 나란히 놓으면 그때 왜 그랬는지 알 수 있어요. Portainer가 만든 pt-lab 네임스페이스에는 ResourceQuota만 있고 LimitRange는 없었어요. 그래서 메모리를 적지 않은 no-limit의 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">pods "no-limit-c85f9544-xd5qx" is forbidden: failed quota: portainer-rq-pt-lab: must specify limits.memory for: nginx; requests.memory for: nginx</code>로 거절됐고 128Mi를 적은 with-limit은 파드가 세 개까지만 만들어지고 그다음 파드부터 <code style="font-family:Menlo,monospace;font-size:14px;">is forbidden: exceeded quota: portainer-rq-pt-lab</code>으로 거절됐어요. w32에서 본 순서를 따르면 그 네임스페이스에 기본값을 채워 주는 LimitRange만 있었어도 must specify 거절은 나지 않았을 거예요.</p>
+<p>이제 17편에서 왜 그런 결과가 나왔는지도 알 수 있어요. Portainer가 만든 pt-lab 네임스페이스에는 ResourceQuota만 있고 LimitRange는 없었어요. 그래서 메모리를 적지 않은 no-limit의 파드는 <code style="font-family:Menlo,monospace;font-size:14px;">pods "no-limit-c85f9544-xd5qx" is forbidden: failed quota: portainer-rq-pt-lab: must specify limits.memory for: nginx; requests.memory for: nginx</code>로 거절됐어요. 128Mi를 적은 with-limit은 파드가 세 개까지만 만들어지고 그다음 파드부터 <code style="font-family:Menlo,monospace;font-size:14px;">is forbidden: exceeded quota: portainer-rq-pt-lab</code>으로 거절됐고요. w32에서 본 순서대로라면 그 네임스페이스에 기본값을 채워 주는 LimitRange만 있었어도 must specify로 거절되지는 않았을 거예요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: Deployment의 파드가 어드미션에 막혀도 배포 요청은 성공으로 끝나요</div>
-  &bull; 17편에서 no-limit은 0/2, with-limit은 3/5에서 멈췄는데 Deployment를 만든 요청 자체는 성공했어요. 어드미션에 거절된 것은 제 요청이 아니라 ReplicaSet 컨트롤러가 보낸 파드 생성 요청이었어요<br>
-  &bull; 그래서 Forbidden 메시지는 배포 요청의 응답이 아니라 ReplicaSet의 FailedCreate 이벤트에 남았고 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pods</code>에는 실패한 파드가 한 줄도 없었어요<br>
-  &bull; READY 숫자가 모자라면 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe rs</code>나 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get events</code>에서 "is forbidden"을 찾아요
+  <div class="obsv-ct">⚠️ 주의: Deployment의 파드가 어드미션에서 막혀도 배포 요청은 성공으로 끝나요</div>
+  &bull; 17편에서 no-limit은 0/2, with-limit은 3/5에서 멈췄지만 Deployment를 만드는 요청 자체는 성공했어요. 어드미션에서 거절된 건 제가 보낸 요청이 아니라 ReplicaSet 컨트롤러가 보낸 파드 생성 요청이었어요<br>
+  &bull; 그래서 Forbidden 메시지는 배포 요청의 응답에 나오지 않고 ReplicaSet의 FailedCreate 이벤트에 남았어요. <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pods</code>에도 실패한 파드는 한 줄도 없었어요<br>
+  &bull; READY 숫자가 모자라면 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe rs</code>나 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get events</code>에서 "is forbidden"을 찾아봐요
 </div>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는: 어드미션에서 막혔을 때 보는 순서</div>
-  &bull; 파드를 직접 만드는 요청이라면 같은 매니페스트를 <code style="font-family:Menlo,monospace;font-size:14px;">--dry-run=server</code>로 다시 보내 거절 메시지와 채워질 칸을 저장 없이 확인해요<br>
-  &bull; 메시지에 quota가 보이면 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl -n &lt;네임스페이스&gt; get resourcequota,limitrange</code>로 한도와 기본값이 있는지, PodSecurity가 보이면 네임스페이스의 pod-security 라벨을 봐요<br>
-  &bull; ResourceQuota만 걸고 LimitRange를 두지 않으면 자원을 적지 않은 매니페스트는 모두 must specify로 막혀요. 쿼터를 걸 때 기본값을 채울 LimitRange를 같이 두면 예상하지 못한 거절이 줄어요
+  &bull; 파드를 직접 만들다가 막혔다면 같은 매니페스트를 <code style="font-family:Menlo,monospace;font-size:14px;">--dry-run=server</code>로 다시 보내서 거절 메시지와 채워질 칸을 저장 없이 확인해요<br>
+  &bull; 메시지에 quota가 보이면 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl -n &lt;네임스페이스&gt; get resourcequota,limitrange</code>로 한도와 기본값이 있는지 확인하고, PodSecurity가 보이면 네임스페이스의 pod-security 라벨을 봐요<br>
+  &bull; 메모리 한도를 건 ResourceQuota만 있고 LimitRange가 없으면 메모리를 적지 않은 파드는 must specify로 막혀요. 쿼터를 걸 때 기본값을 채워 줄 LimitRange도 같이 두면 예상하지 못한 거절이 줄어요
 </div>
 
-<p>객체 종류별 형식 검증은 mutating 단계와 validating 단계 사이에서 돌아요(그림 1). 형식도 틀리고 쿼터도 넘긴 파드는 쿼터의 403보다 검증의 422를 먼저 받았어요(36편). 두 단계와 검증을 모두 지난 요청이 etcd에 기록되고 그 기록이 etcd 키로 어떻게 남는지는 22편에서 봤어요.</p>
+<p>객체 종류별 형식 검증은 mutating 단계와 validating 단계 사이에서 돌아요(그림 1). 그래서 형식도 틀리고 쿼터도 넘긴 파드를 보냈을 때는 쿼터를 따지기 전에 형식 검증에 먼저 걸려서 403이 아니라 422가 나왔어요(36편). 두 단계와 검증을 모두 지난 요청은 etcd에 기록돼요. 어떤 키로 남는지는 22편에서 봤어요.</p>
 
 <p style="font-size:14.5px;color:#8a8272;">📎 이 글에서 확인한 문서와 소스<br>
 &middot; kubernetes.io: <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/">Admission Control in Kubernetes</a>, <a href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">Authorization</a>, <a href="https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/">Managing Service Accounts</a>, <a href="https://kubernetes.io/docs/concepts/security/pod-security-admission/">Pod Security Admission</a>, 기능 게이트 PodTopologyLabelsAdmission·NodeDeclaredFeatures<br>
@@ -278,8 +280,10 @@ StorageObjectInUseProtection, TaintNodesByCondition, ValidatingAdmissionPolicy, 
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>어드미션은 저장될 객체의 내용을 보고 먼저 고친 다음에 거절할지 정해요.</b><br><br>
-  인가는 누가 어떤 리소스에 어떤 동작을 하려는지만 보고 메모리 칸이나 보안 설정, 파드가 어느 노드에 배정됐는지는 어드미션이 봐요. 우리 클러스터에는 웹훅도 정책 객체도 없었고 바이너리 기본 플러그인 25개(문서 목록은 20개)에 kubeadm이 켠 NodeRestriction이 작동했어요. 이름과 이미지만 보낸 파드에는 ServiceAccount 플러그인이 serviceAccountName과 토큰 볼륨을, DefaultTolerationSeconds가 300초 toleration 두 개를, Priority가 priority 0을 채웠어요. 거절은 대개 403이었지만 없는 네임스페이스에 대한 거절은 NotFound였고 메시지에는 사용자 이름 대신 플러그인이 적은 이유가 붙었어요. 메모리 쿼터에 must specify로 막히던 파드는 LimitRange 하나로 통과했어요. ResourceQuota가 세는 것은 내가 보낸 YAML이 아니라 mutating 단계를 거친 객체예요.
+  <b>어드미션은 저장될 객체의 내용을 보고 요청을 고치거나 거절해요. 고치는 mutating 단계가 먼저 돌고, 통과 여부만 정하는 validating 단계가 그다음에 돌아요.</b><br><br>
+  인가 단계에서는 누가 어떤 리소스에 어떤 동작을 하려는지만 보고, 메모리나 보안 설정을 적었는지, 파드가 어느 노드에 배정됐는지 같은 객체 내용은 어드미션에서 봐요. 우리 클러스터에는 웹훅도 정책 객체도 없었고, 바이너리 기본 플러그인 25개(문서 목록은 20개)와 kubeadm이 더한 NodeRestriction이 켜져 있었어요.<br><br>
+  이름과 이미지만 적은 파드에는 ServiceAccount 플러그인이 serviceAccountName과 토큰 볼륨을, DefaultTolerationSeconds가 300초 toleration 두 개를, Priority가 priority 0을 채웠어요. 거절은 대개 403이었지만 없는 네임스페이스에 만들려던 파드에는 NotFound가 나왔어요. 거절 메시지에는 사용자 이름 대신 플러그인이 적은 이유가 붙었고요.<br><br>
+  메모리 쿼터 때문에 must specify로 막히던 파드는 LimitRange를 하나 만들자 같은 YAML 그대로 통과했어요. ResourceQuota는 제가 보낸 YAML이 아니라 mutating 단계에서 기본값까지 채워진 객체를 보고 한도를 따지거든요.
 </div>
 
 </div>
