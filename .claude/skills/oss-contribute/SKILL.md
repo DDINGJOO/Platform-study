@@ -96,6 +96,6 @@ python3 .claude/skills/oss-contribute/scripts/oss_tracker.py stale   # 리뷰 �
 
 ## 8. 머지 뒤
 
-- 회고 글: `posts/open-source-contribute/<프로젝트>/` (tistory-sketch-post 형식, 카테고리 `Open Source/<프로젝트>`). 근거는 이 폴더의 기록과 재현 결과만 쓴다. "다시 한다면" 같은 가정형은 쓰지 않는다.
+- 회고 글: `posts/open-source-contribute/<프로젝트>/` (`writing-harness` 로 쓴다, 카테고리 `Open Source/<프로젝트>`). 근거는 이 폴더의 기록과 재현 결과만 쓴다. "다시 한다면" 같은 가정형은 쓰지 않는다.
 - 경력기술서 재료: `project-brief` 스킬로 「오픈소스 기여」 행의 하위 페이지를 갱신한다.
 - GitHub 프로필 README(DDINGJOO/DDINGJOO)의 표에서 In Review → Merged 로 옮긴다.
