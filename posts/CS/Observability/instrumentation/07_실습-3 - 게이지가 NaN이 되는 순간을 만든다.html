@@ -1,4 +1,4 @@
-<!-- lead: Gauge.builder에 지역 객체를 넘기면 언제 NaN이 될까요? 같은 값을 내는 게이지 다섯 개를 띄우고 GC 횟수와 함께 지켜봤어요. NaN 하나가 sum()을 통째로 지우는 모습과 strongReference, 필드 보관으로 고친 결과까지 실측으로 정리했어요. -->
+<!-- lead: 큐 크기를 42로 두고 게이지를 등록했는데 6초 뒤에 NaN이 찍혔어요. GC 횟수와 게이지 값을 나란히 읽고, 합계 그래프가 끊겨도 큐 크기 알림이 울리지 않는 이유를 확인했어요. -->
 <!-- tags: Micrometer Gauge, NaN, WeakReference, strongReference, Serial GC -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -34,21 +34,23 @@
   실습-4. MeterFilter로 태그 상한을 걸고 넘친 값을 쫓는다
 </div>
 
-<p>게이지 하나를 등록하고 <code>/actuator/prometheus</code>를 열었어요. <code>queue_size 42.0</code>이 보입니다. 2초 뒤에도 42, 4초 뒤에도 42였어요. 6초 뒤에 다시 여니 <code>NaN</code>이었습니다. 그 사이에 코드는 아무것도 하지 않았어요. 바뀐 건 JVM의 GC 횟수 하나였습니다.</p>
+<p>큐에 일이 몇 개나 쌓였는지 그때그때 읽을 때 게이지를 써요. 이번에는 실제 큐 대신 42를 넣어 둔 객체를 읽게 했어요. 앱의 <code>/actuator/prometheus</code>를 열어 보니 처음에도, 2초 뒤에도, 4초 뒤에도 <code>42.0</code>이 찍혔어요. 값을 한 번도 바꾸지 않았는데 6초 뒤엔 <code>NaN</code>이 나왔어요.</p>
+<p><code>NaN</code>은 숫자로 나타낼 수 없는 값이에요. 큐가 비었다면 크기가 0일 텐데 여기서는 게이지가 읽어 올 객체 자체가 사라졌어요. 자바 가상 머신(JVM)이 더는 쓰지 않는 객체를 정리하는 작업을 가비지 컬렉션(GC)이라고 해요. 처음 값을 읽은 뒤 NaN을 확인할 때까지 GC가 한 번 돌았어요.</p>
 
-<p>2편과 3편에서 게이지는 관측 대상을 약한 참조로 쥐고, 그 대상이 GC로 사라지면 값이 NaN이 된다고 했어요. 이번 글은 그 NaN을 일부러 만듭니다. 같은 값 42를 내는 게이지 여러 개를 띄우되 "관측 대상을 누가 쥐고 있나"만 다르게 하고, GC 횟수를 같이 찍으면서 어느 것이 언제 NaN이 되는지 지켜봤어요. NaN이 그래프와 쿼리에서 어떻게 보이는지도 확인했습니다.</p>
+<p><a href="https://dding-shark.tistory.com/452">2편에서 본 게이지 등록 코드</a>에는 함정이 있어요. 게이지를 등록해 둬도 <a href="https://dding-shark.tistory.com/455">3편에서 살펴본 약한 참조</a>만 남으면 JVM이 측정 대상을 정리할 수 있어요. 그래서 이번에는 같은 값 42를 넣고 객체를 보관하는 방법만 바꿔 봤어요. 게이지 값과 GC 횟수를 나란히 읽고 합계 그래프가 끊긴 뒤에도 알림 조건에 걸리지 않은 이유를 찾아봤어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; 지역 객체를 넘긴 게이지는 정확히 언제 NaN이 되는가?<br>
-  &bull; NaN이 된 게이지를 다시 등록하면 살아나는가?<br>
-  &bull; NaN은 Prometheus, OTLP, Grafana에서 어떻게 보이고, 알람은 울리는가?<br>
-  &bull; 강한 참조를 거는 세 가지 방법은 전체 GC를 버티는가?
+  <div class="obsv-ct">🧭 실습할 때 눈여겨볼 곳</div>
+  처음부터 NaN이 나왔다면 앱이 뜨는 동안 GC가 몇 번 돌았는지 보세요. 앱이 다 뜬 뒤에 게이지를 추가하면 42가 언제까지 보이는지 따라갈 수 있어요.<br><br>
+  NaN이 나온 뒤에는 같은 이름과 태그로 다시 등록해 보고, 합계가 사라진 뒤에 개별 값은 몇 개나 남았는지 세어 볼게요.
 </div>
 
-<h2>1. 실습 환경: 값은 같고 주인만 다른 게이지들</h2>
+<h2>1. 앱이나 게이지가 객체를 계속 참조하면 GC 뒤에도 42가 나와요</h2>
 
-<p>기동할 때 게이지 다섯 개를 등록해요. 모두 <code>AtomicInteger(42)</code>를 읽습니다. 다른 점은 그 <code>AtomicInteger</code>를 누가 강하게 쥐고 있느냐 하나예요.</p>
+<p>앱이 뜰 때 게이지 다섯 개를 등록했어요. 게이지마다 정수를 담는 <code>AtomicInteger</code> 객체를 하나씩 만들고 초깃값을 42로 뒀어요. 스프링이 관리하는 객체를 빈이라고 해요. 스프링은 <code>QueueGauges</code> 빈을 만들 때 생성자를 호출해요. 이 생성자에서 게이지를 등록했어요.</p>
+<p>①과 ②에서는 생성자가 끝나면 앱이 <code>AtomicInteger</code>를 따로 보관하지 않아요. ③에서는 빈에 속한 변수인 필드에 <code>AtomicInteger</code>를 저장했어요. 그래서 생성자가 끝나도 빈이 이 객체를 계속 참조해요.</p>
+<p>④와 ⑤에서는 게이지 쪽에서 객체를 계속 참조하게 했어요. ④에서는 <code>strongReference(true)</code>를 켰고 ⑤에서는 <code>captured::get</code>을 넘겼어요. 여기서 <code>captured::get</code>은 인자 없이 호출하면 현재 값을 돌려주는 <code>Supplier</code>로 쓰여요.</p>
+<p>게이지를 등록하고 관리하는 곳을 레지스트리(<code>MeterRegistry</code>)라고 해요. 같은 이름으로 등록한 게이지를 구별하려고 <code>case</code>라는 태그에 등록 방식을 적었어요. ②는 태그 없이 <code>queue.size.shortcut</code>이라는 별도 이름을 썼어요.</p>
 
 <div class="obsv-code">QueueGauges(MeterRegistry registry) {
     // ① 지역 객체를 넘긴다. 생성자가 끝나면 아무도 강하게 쥐지 않는다
@@ -75,7 +77,7 @@
 // 기동이 끝난 뒤 ①과 같은 코드를 한 번 더 도는 엔드포인트
 @PostMapping("/register")   // case="late-local"</div>
 
-<p>GC를 관찰하는 엔드포인트도 두 개 만들었어요. <code>POST /gc</code>는 <code>System.gc()</code>를 부르고, <code>POST /alloc?mb=N</code>은 쓰레기만 만듭니다. 둘 다 그 시점까지의 GC 횟수를 돌려줘요. <code>mb=0</code>으로 부르면 아무것도 안 하고 횟수만 읽습니다.</p>
+<p>GC 횟수는 <code>POST /alloc?mb=0</code>으로 읽어요. <code>mb</code>에 양수를 주면 그만큼 메모리를 할당한 뒤 횟수를 돌려줘요. GC를 직접 요청할 때는 <code>POST /gc</code>를 호출해요. <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/System.html#gc()">자바의 System.gc() 설명</a>을 보면 요청해도 곧바로 GC가 돈다는 보장은 없어요. 그래서 이때도 응답에 나온 횟수를 확인했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -88,34 +90,34 @@
     </marker>
   </defs>
   <path d="M30 30 C 90 28, 150 31, 196 29 C 198 50, 197 70, 196 86 C 150 88, 90 85, 31 87 C 29 70, 30 50, 30 30 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
-  <text x="113" y="54" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">레지스트리의 게이지</text>
+  <text x="113" y="54" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">등록한 게이지</text>
   <text x="113" y="74" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">WeakReference</text>
   <path d="M200 58 C 250 56, 300 60, 346 58" fill="none" stroke="#8a8272" stroke-width="2" stroke-dasharray="3 6" stroke-linecap="round" marker-end="url(#arrI3)"/>
   <text x="272" y="46" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">약하게 가리킴</text>
   <path d="M354 32 C 400 30, 446 33, 486 31 C 488 50, 487 70, 486 86 C 446 88, 400 85, 355 87 C 353 70, 354 50, 354 32 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
-  <text x="420" y="56" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">AtomicInteger(42)</text>
+  <text x="420" y="56" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">값이 42인 객체</text>
   <text x="420" y="76" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#b3502f">case=local</text>
-  <text x="590" y="64" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">🗑️ GC 대상 &rarr; NaN</text>
+  <text x="590" y="64" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">참조가 지워지면 NaN</text>
   <path d="M40 150 C 50 149, 60 151, 70 150" fill="none" stroke="#8a8272" stroke-width="1"/>
   <path d="M30 140 C 90 138, 150 141, 196 139 C 198 160, 197 180, 196 196 C 150 198, 90 195, 31 197 C 29 180, 30 160, 30 140 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
-  <text x="113" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">레지스트리의 게이지</text>
+  <text x="113" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">등록한 게이지</text>
   <text x="113" y="184" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">WeakReference</text>
   <path d="M200 168 C 250 166, 300 170, 346 168" fill="none" stroke="#8a8272" stroke-width="2" stroke-dasharray="3 6" stroke-linecap="round" marker-end="url(#arrI3)"/>
   <path d="M354 142 C 400 140, 446 143, 486 141 C 488 160, 487 180, 486 196 C 446 198, 400 195, 355 197 C 353 180, 354 160, 354 142 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
-  <text x="420" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">AtomicInteger(42)</text>
+  <text x="420" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">값이 42인 객체</text>
   <text x="420" y="186" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#2e6b41">case=field</text>
   <path d="M554 140 C 600 138, 640 141, 676 139 C 678 158, 677 178, 676 194 C 640 196, 600 193, 555 195 C 553 178, 554 158, 554 140 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
-  <text x="615" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">QueueGauges 빈</text>
+  <text x="615" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">살아 있는 빈</text>
   <text x="615" y="184" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">final 필드 held</text>
   <path d="M550 168 C 530 167, 510 169, 492 168" fill="none" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" marker-end="url(#arrI3g)"/>
-  <text x="350" y="236" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">강한 참조가 하나라도 있으면 GC가 가져가지 못한다</text>
+  <text x="350" y="236" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">빈이 살아 있고 필드가 객체를 강하게 참조하면 게이지는 계속 42를 읽어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 게이지는 같은 약한 참조다. 차이는 다른 누군가가 강하게 쥐고 있느냐뿐이다</div>
+<div class="obsv-figcap">그림 1. 빈의 필드에 객체를 보관하면 생성자가 끝나도 게이지가 값을 읽을 수 있어요</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 약한 참조 (WeakReference)</div>
-  가리키고는 있지만 GC가 객체를 치울지 판단할 때 세지 않는 참조입니다. 다른 강한 참조가 하나도 없으면 GC가 객체를 가져가고, 그 뒤로 <code>get()</code>은 <code>null</code>을 돌려줘요. Micrometer의 <code>DefaultGauge</code>는 이때 <code>Double.NaN</code>을 냅니다.
+  게이지가 객체를 가리켜도 약한 참조만으로는 JVM이 그 객체를 정리하는 걸 막을 수 없어요. 반면에 살아 있는 빈의 필드처럼 객체를 계속 쓸 수 있게 붙잡아 두는 참조를 강한 참조라고 해요. JVM이 약한 참조를 지우면 <code>WeakReference.get()</code>이 <code>null</code>을 돌려주고 Micrometer의 <code>DefaultGauge</code>에서는 <code>Double.NaN</code>이 나와요.
 </div>
 
 <div class="obsv-code">Spring Boot           4.1.1   (Micrometer 1.17.1, Java 21, -Xmx256m, 컨테이너 메모리 512MB)
@@ -124,7 +126,10 @@ Prometheus            3.15.0  (5초마다 스크레이프)
 Grafana               13.2.3
 실행 환경             Docker Desktop, Apple M5 Pro</div>
 
-<p>실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/instr-03-gauge">GitHub 저장소의 labs/observability/instr-03-gauge</a>에 있어요. 레지스트리는 Prometheus와 OTLP 두 개를 넣어서, NaN이 두 길에서 어떻게 나가는지도 같이 봤습니다.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/instr-03-gauge">실습 코드와 실행 방법</a>은 저장소의 <code>instr-03-gauge</code> 폴더에 있어요. <a href="https://dding-shark.tistory.com/590">실습 1</a>처럼 레지스트리를 두 개 썼어요. Prometheus가 앱에서 지표를 읽어 가는 걸 스크레이프라고 해요. 다른 쪽에서는 앱이 지표를 수집기(Collector)로 보내요. 이때 쓰는 전송 규약이 OTLP예요. 수집기가 받은 지표를 로그에 찍어 볼 수 있게 <code>debug</code> 익스포터를 켰어요.</p>
+<p><b>3절처럼 값이 바뀌는 순간을 보려면 아래 명령을 한꺼번에 실행하지 마세요.</b> 먼저 <code>docker compose up</code>까지 실행하세요. 앱이 뜨면 <code>queue_size</code>로 시작하는 줄을 확인하세요.</p>
+<p><code>/register</code>를 한 번 호출한 직후에 <code>for</code>부터 <code>done</code>까지 복사해 실행하세요. <b>이때는 반복문 앞에 있는 <code>/gc</code> 명령을 건너뛰세요.</b> 2초마다 새 게이지 값과 GC 횟수를 읽다가 NaN이 나오면 멈춰요.</p>
+<p><b>30번을 읽어도 42라면</b> 그때 <code>curl -s -XPOST localhost:22280/gc</code>를 실행하고 게이지 값과 GC 횟수를 다시 확인하세요. 첫 조회부터 NaN이라서 다시 해 보고 싶다면 <code>docker compose restart app</code>으로 앱을 재시작하세요. 새 레지스트리가 생기면 <code>/register</code>를 한 번만 호출하고 반복문을 돌려요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/observability/instr-03-gauge
@@ -143,9 +148,9 @@ done
 docker compose logs otel-collector --no-log-prefix | python3 show-otlp.py queue.size
 # Prometheus http://localhost:22290, Grafana http://localhost:22230</div>
 
-<h2>2. 기동 직후, 둘은 이미 NaN이었다</h2>
+<h2>2. 앱이 뜨자마자 읽어도 두 값은 이미 NaN이었어요</h2>
 
-<p>처음 띄운 실행(실행 1)에서 앱이 뜨자마자 읽은 값이에요.</p>
+<p>실행 1에서 처음 읽은 값이에요. ①은 <code>local</code>, ②는 <code>queue_size_shortcut</code>으로 나와요.</p>
 
 <div class="obsv-code">queue_size{case="field"}    42.0
 queue_size{case="local"}    NaN
@@ -155,18 +160,21 @@ queue_size_shortcut         NaN
 
 GC 횟수: Copy=81, MarkSweepCompact=3</div>
 
-<p>지역 객체를 넘긴 ①과 반환값을 버린 ②는 한 번도 42를 보여 주지 않았어요. 앱이 뜬 직후에 읽은 GC 횟수가 이미 84번(젊은 GC 81, 전체 GC 3)이었어요. 첫 스크레이프 전에 지역 객체가 수거된 거예요. 2편의 버그 코드 <code>registry.gauge("queue.size", new AtomicInteger(0))</code>는 "어느 날부터 NaN"이 아니라, 이 조건에서는 <b>처음부터 NaN</b>이었어요.</p>
+<p>①과 ②에서는 한 번도 42를 못 봤어요. 처음 값을 확인할 때 이미 GC가 84번이나 돌았어요. JVM이 객체를 저장하는 메모리 공간을 힙이라고 해요. 힙에서 새로 만든 객체가 있는 영역을 정리하는 젊은 GC가 81번, 힙 전체를 정리하는 전체 GC가 3번이었어요. 두 객체는 첫 스크레이프 전에 이미 사라진 셈이에요.</p>
+<p>②처럼 <code>registry.gauge()</code>에 새 객체를 넘기면 그 객체를 돌려받아요. 2편에서도 <code>registry.gauge("queue.size", new AtomicInteger(0))</code>를 호출한 뒤 반환값을 버렸어요. 그러면 생성자가 끝난 뒤에 이 객체를 계속 쓸 곳이 없어요.</p>
 
-<p>GC 이름이 낯설 수 있어요. <code>Copy</code>와 <code>MarkSweepCompact</code>는 Serial GC의 두 수집기 이름입니다. 컨테이너 안에서 JVM 플래그를 찍어 보니 <code>UseSerialGC = true {ergonomic}</code>이었어요. 우리가 고른 게 아니라 JVM이 컨테이너의 메모리 한도(512MB)를 보고 스스로 고른 값입니다. 운영 환경이 G1이라면 횟수와 시점은 달라질 수 있어요.</p>
+<p>컨테이너 메모리 한도를 512MB로 두고 JVM 설정을 확인하니 <code>UseSerialGC = true {ergonomic}</code>으로 나왔어요. JVM이 스레드 하나로 힙을 정리하는 <a href="https://docs.oracle.com/en/java/javase/21/gctuning/available-collectors.html">Serial GC</a>를 알아서 고른 거예요. 이때 젊은 GC 횟수는 <code>Copy</code> 항목에, 전체 GC 횟수는 <code>MarkSweepCompact</code> 항목에 찍혔어요.</p>
+<p><a href="https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-g1-garbage-collector1.html">G1</a>은 힙을 여러 구역으로 나눠서 매번 정리할 구역을 골라요. G1을 쓰는 환경에서는 GC 횟수와 시점이 이번 기록과 다를 수 있어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 젊은 GC와 전체 GC</div>
-  새로 만든 객체는 힙의 젊은 영역에 놓이고, 자주 도는 젊은 GC(여기서는 <code>Copy</code>)가 이 영역만 치웁니다. 몇 번 살아남은 객체는 올드 영역으로 옮겨지고, 그곳은 드물게 도는 전체 GC(<code>MarkSweepCompact</code>)가 치워요. 약한 참조만 남은 객체도 자기가 있는 영역이 수집될 때 사라집니다.
+  이번 환경에서 <code>Copy</code>가 늘면 힙의 젊은 영역을 정리한 거예요. 여기서 몇 번 살아남은 객체는 올드 영역으로 옮겨질 수 있어요. 젊은 GC 때는 올드 영역에 있는 객체를 수거하지 않아요. <code>MarkSweepCompact</code>가 늘면 올드 영역까지 정리하는 전체 GC가 돈 거예요.
 </div>
 
-<h2>3. 등록하고 몇 초, 젊은 GC 한 번</h2>
+<h2>3. 앱이 뜨고 나서 등록한 게이지에서는 첫 조회 6초 뒤에 NaN이 보였어요</h2>
 
-<p>기동 중의 GC에 휩쓸리지 않게, 앱이 다 뜬 뒤에 <code>/register</code>로 ①과 같은 코드를 한 번 더 돌렸어요. 실행 2는 이 <code>/register</code> 엔드포인트를 넣으려고 이미지를 다시 빌드해 스택을 새로 띄우고, 앱 컨테이너를 한 번 재시작한 뒤의 실행이에요. 기동 직후 GC 횟수(Copy=81, MarkSweepCompact=3)가 실행 1과 같았는데, 같은 앱이 같은 조건으로 떴기 때문으로 보여요. 그리고 2초마다 값과 GC 횟수를 같이 읽었습니다.</p>
+<p>실행 2에서는 앱이 다 뜬 뒤에 ①과 같은 방법으로 게이지를 하나 더 등록했어요. 처음부터 있던 <code>local</code>과 구별하려고 <code>case</code>에 <code>late-local</code>을 넣었어요.</p>
+<p>이때는 <code>/register</code>를 추가하느라 이미지를 다시 빌드하고 실습 환경을 새로 띄웠어요. 앱 컨테이너도 한 번 재시작했는데 처음 조회한 GC 누적 횟수는 실행 1과 같았어요. 등록 직후부터 2초마다 읽은 결과예요.</p>
 
 <div class="obsv-code">curl -s -XPOST localhost:22280/register
 
@@ -176,37 +184,42 @@ GC 횟수: Copy=81, MarkSweepCompact=3</div>
 15:34:55   42.0         Copy=82, MarkSweepCompact=3   ← 젊은 GC 한 번
 15:34:57   NaN          Copy=82, MarkSweepCompact=3</div>
 
-<p><code>System.gc()</code>를 부르지 않았는데도 첫 확인 6초 뒤에 NaN이 됐어요. 실행 3에서도 15:36:32에 등록한 게이지가 15:36:37에 NaN이었고, 그 사이 <code>Copy</code>가 81에서 82로 하나 늘었어요. 이 앱은 스크레이프 요청을 받고 OTLP로 지표를 보내는 것만으로도 객체를 계속 만들고, 그래서 젊은 GC가 몇 초에 한 번씩 돕니다. <span class="obsv-mark">약한 참조만 남은 새 객체는 다음 젊은 GC 한 번이면 사라졌어요.</span></p>
+<p>15:34:55를 보면 <code>Copy</code>가 81에서 82로 늘었는데 옆에 여전히 42가 찍혀 있어요. 반복문에서 게이지 값을 먼저 읽고 GC 횟수는 별도 요청으로 읽어요. 두 값이 같은 순간의 기록은 아니에요. <span class="obsv-mark">첫 조회 후 6초가 지난 15:34:57에 처음으로 NaN이 찍혔어요.</span></p>
+<p>실행 3에서도 15:36:32에 등록하고 15:36:37에 NaN을 확인했어요. 그사이 <code>Copy</code>가 81에서 82로 늘었고요. 두 번 다 <code>System.gc()</code>를 따로 부르지 않았고, 처음 NaN을 확인할 때까지 젊은 GC가 한 번씩 돌았어요.</p>
 
-<h3>다시 등록하면 살아날까</h3>
+<h3>같은 이름과 태그로 다시 등록해도 NaN이 남아요</h3>
 
-<p>같은 코드를 한 번 더 부르면 새 <code>AtomicInteger</code>로 바뀔 것 같지만, 그대로 NaN이었어요. 앱 로그에 이런 경고가 남았습니다.</p>
+<p>NaN을 확인한 뒤에 <code>/register</code>를 한 번 더 호출했어요. 새 <code>AtomicInteger</code>에 42를 넣어 넘겼는데 게이지 값은 여전히 NaN이었고 앱 로그에는 이런 경고가 찍혔어요.</p>
 
 <div class="obsv-code">WARN i.m.core.instrument.MeterRegistry : This Gauge has been already registered
 (MeterId{name='queue.size', tags=[tag(case=late-local)]}), the registration will be ignored.
 Note that subsequent logs will be logged at debug level.</div>
 
-<p>레지스트리는 이름과 태그 조합 하나에 미터를 하나만 둡니다. 같은 ID로 다시 등록하면 이미 있는 게이지, 곧 죽은 객체를 가리키는 게이지를 돌려주고 새 객체는 버려요. Micrometer 문서도 같은 이름·태그의 게이지를 다시 등록하면 무시된다고 적고 있어요. 경고는 첫 번째만 WARN이고, 그다음부터는 DEBUG로 내려가서 기본 설정에서는 다시 보이지 않습니다. NaN이 된 게이지를 살리려면 그 미터를 <code>registry.remove()</code>로 지우고 다시 등록해야 하는데, 이번 실습에서 그 방법까지 돌려 보지는 않았어요. 처음부터 강한 참조를 거는 쪽이 간단합니다.</p>
+<p><a href="https://docs.micrometer.io/micrometer/reference/concepts/gauges.html">Micrometer의 게이지 등록 규칙</a>을 보면 레지스트리에서는 이름과 태그 조합으로 지표를 구별해요. 두 번째 요청에도 이름은 <code>queue.size</code>, 태그는 <code>case="late-local"</code>이라 기존 게이지를 그대로 돌려줘요. 새 객체로 교체하지 않으니 값도 그대로예요.</p>
+<p>같은 경고는 처음에만 WARN으로 찍히고 그다음부터는 DEBUG로 내려가서 기본 설정에서는 보이지 않아요. 기존 게이지를 <code>registry.remove()</code>로 지우고 다시 등록하는 방법도 있지만 이번에는 거기까지 해 보지 않았어요.</p>
 
-<h2>4. 같은 코드인데 실행마다 달랐다</h2>
+<h2>4. 앱이 뜰 때 등록한 게이지는 전체 GC 때까지 42가 나오기도 했어요</h2>
 
-<p>스택을 새로 띄운 실행 3에서는 결과가 달랐어요. 기동 직후에 ①이 42로 살아 있었습니다.</p>
+<p>실행 3에서 실습 환경을 새로 띄우고 보니 ②는 여전히 NaN인데 ①은 42였어요. 같은 실행에서 나중에 등록한 <code>late-local</code>이 먼저 NaN으로 바뀌었어요.</p>
 
 <div class="obsv-code">15:35:42  기동 직후        local=42.0  shortcut=NaN   Copy=80, MarkSweepCompact=3
 15:36:32  /register 호출   local=42.0                 Copy=81
 15:36:37  late-local=NaN   local=42.0                 Copy=82
 15:36:46  /gc 호출         local=NaN                  Copy=82, MarkSweepCompact=4</div>
 
-<p>①은 젊은 GC 두 번(81, 82번째)을 버티고, <code>System.gc()</code>가 부른 전체 GC에서 NaN이 됐어요. 기동 중에 만든 객체라서 올드 영역으로 옮겨진 뒤였던 것으로 보입니다. 올드 영역은 젊은 GC가 손대지 않으니, 약한 참조만 남아도 전체 GC가 돌 때까지 살아 있어요. 3편이 "다음 GC에 바로 사라진다고 외우면 곤란하다, 올드 영역에 올라가 있으면 한참 뒤에야 정리되기도 한다"고 한 그 경우를 실제로 만났습니다. 이 객체가 정말 올드 영역에 있었는지는 힙을 덤프해서 확인하지 않았어요.</p>
+<p><code>Copy</code>가 81, 82로 두 번 늘어도 <code>local</code>은 42였어요. 15:36:46에 <code>/gc</code>를 호출하고 나서야 <code>MarkSweepCompact</code>가 3에서 4로 늘고 <code>local</code>도 NaN으로 바뀌었어요.</p>
+<p>3편에서 본 것처럼 앱이 뜨는 동안 객체가 올드 영역으로 옮겨졌다면 젊은 GC가 두 번 돌아도 42가 나온 이유를 설명할 수 있어요. 다만 GC 횟수만으로는 이 객체가 실제로 어느 영역에 있었는지 알 수 없어요. 특정 시점에 힙에 있던 객체 정보를 담은 파일이 힙 덤프예요. 이번에는 힙 덤프를 따로 뜨지 않았어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 테스트에서 42가 나왔다고 안심하면 안 된다</div>
-  실행 1에서는 처음부터 NaN, 실행 3에서는 1분 넘게 42였어요. 같은 코드가 GC 시점에 따라 다르게 보여요. 로컬에서 몇 번 확인하고 넘어간 게이지가 운영에서 며칠 뒤 전체 GC를 만나 NaN이 될 수 있습니다. 지역 객체를 게이지에 넘기는 코드는 리뷰 단계에서 막는 게 확실해요.
+  <div class="obsv-ct">⚠️ 테스트에서 42가 나와도 확인할 게 있어요</div>
+  같은 코드로 등록한 <code>local</code>이 실행 1에서는 처음부터 NaN이었어요. 실행 3에서는 젊은 GC가 두 번이나 돌았는데도 1분 넘게 42가 나왔어요. 전체 GC를 요청한 뒤에야 NaN을 확인했어요. 코드를 리뷰할 때는 등록하는 메서드가 끝난 뒤에도 누가 그 객체를 계속 쓰는지 찾아보세요.
 </div>
 
-<h2>5. NaN은 어떻게 보이나</h2>
+<h2>5. NaN 하나로 합계 선이 끊겨도 두 알림 조건에는 걸리지 않아요</h2>
 
-<p>앱의 두 레지스트리는 NaN을 그대로 내보냈어요. Prometheus 출력에는 <code>NaN</code>이라는 글자로, OTLP에서는 Gauge 데이터 포인트의 값으로 실렸습니다(실행 3, Collector debug 출력).</p>
+<p>실행 3처럼 두 게이지를 비교하려면 먼저 앱의 <code>/actuator/prometheus</code>에서 <code>local</code>과 <code>late-local</code>이 둘 다 NaN인지 확인하세요. 반복문이 끝나도 <code>local</code>은 42일 수 있어요. 실행 3에서는 <code>/gc</code>를 호출한 뒤에야 둘 다 NaN이 됐어요.</p>
+<p>실습 설정에서 Prometheus는 5초마다 지표를 읽어 가고 앱은 10초마다 수집기로 지표를 보내요. <code>show-otlp.py</code>로는 지표마다 마지막으로 받은 값이 보여요. 앱에서 값이 바뀌면 다음 수집과 전송이 끝날 때까지 기다렸다가 Prometheus 쿼리 결과와 수집기 로그를 비교하세요.</p>
+<p>Prometheus가 읽어 가는 출력에는 <code>NaN</code>이 글자로 남았어요. OTLP로 보낸 쪽도 확인하려고 실행 3에서 수집기의 디버그 로그를 열었어요. <code>local</code>과 <code>late-local</code> 두 곳 모두 <code>Value</code>에 NaN이 찍혔어요.</p>
 
 <div class="obsv-code">     -&gt; Name: queue.size
      -&gt; DataType: Gauge
@@ -217,14 +230,15 @@ Data point attributes:
      -&gt; case: Str(late-local)
 Value: NaN</div>
 
-<p>Micrometer 문서는 객체가 수거되면 레지스트리 구현에 따라 "NaN을 보고하거나 아무것도 보고하지 않는다"고 적어요. 이번에 쓴 Prometheus와 OTLP 레지스트리는 둘 다 NaN을 보냈습니다. 시계열이 사라지지 않고 NaN 값으로 계속 들어와요. 이 차이가 쿼리에서 중요해집니다.</p>
+<p><a href="https://docs.micrometer.io/micrometer/reference/concepts/gauges.html">Micrometer 문서</a>를 보면 측정 대상이 사라졌을 때 레지스트리에 따라 NaN을 내보내기도 하고 아예 값을 내보내지 않기도 해요. 이번에는 두 곳 모두 NaN을 내보냈어요. Prometheus는 지표 이름과 태그 조합이 같은 값을 시간순으로 모아 하나의 시계열로 기록해요. 값이 NaN으로 바뀐 뒤에도 이 시계열은 남아 있었어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/instrumentation/images/lab-03/gauge-nan.png" alt="Grafana Explore 그래프. 42에 있는 게이지 선과 함께 보라색 sum(queue_size) 선이 168에서 그려지다가 15시 36분 30초 이후 사라진다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. 게이지 하나가 NaN이 되자 합계 선이 통째로 사라졌다</div>
+<div class="obsv-figcap">그림 2. 개별 게이지는 여전히 42를 가리키는데 보라색 합계 선은 168에서 끊겼어요</div>
 
-<p>그림 2는 실행 3의 Grafana 화면이에요. 42에 있는 선들은 겹쳐서 하나로 보입니다(전체 GC 전에는 넷, 15:36:46의 전체 GC 뒤로는 셋). 보라색 <code>sum(queue_size)</code>는 168(42×4)로 그려지다가, late-local이 등록되고 NaN이 된 뒤로 그려지지 않아요. Grafana는 NaN 점을 선으로 잇지 않습니다. 실행 3이 끝날 무렵 같은 데이터에 몇 가지 쿼리를 더 던졌어요.</p>
+<p>실행 3에서 Grafana로 <code>queue_size</code>를 그려 봤어요. 처음엔 게이지 넷이 다 42라서 선이 하나로 겹쳐 보이고 합계는 168(42×4)이었어요. 이때 이미 NaN이던 ②는 이름이 <code>queue_size_shortcut</code>이라 합계에 들어가지 않아요.</p>
+<p>그런데 <code>late-local</code>은 이름이 <code>queue_size</code>라서 합계에 들어가요. 이 값이 NaN으로 바뀌자 합계도 NaN이 되면서 보라색 선이 끊겼어요. 15:36:46에 전체 GC가 돈 뒤에는 42를 가리키는 게이지가 셋 남았어요. 이때 Prometheus에서 다음 쿼리로 개수와 합계를 비교했어요.</p>
 
 <div class="obsv-code">sum(queue_size)                         → NaN
 count(queue_size)                       → 5
@@ -233,21 +247,22 @@ sum(queue_size == queue_size)           → 126
 queue_size &lt; 1                          → 결과 없음
 absent(queue_size{case="local"})        → 결과 없음</div>
 
-<p>여기서 알람 쪽 문제가 보여요. "큐 크기가 1 미만이면 알린다"는 규칙은 NaN에 대해 아무것도 반환하지 않습니다. NaN과의 비교는 늘 거짓이거든요. 그렇다고 "지표가 없어지면 알린다"는 <code>absent()</code>도 울리지 않아요. 시계열은 멀쩡히 있고 값만 NaN이니까요. 게이지가 죽어도 <b>어떤 알람도 울리지 않는 상태</b>가 됩니다. 반대로 대시보드의 합계 패널은 다른 게이지 넷이 멀쩡한데도 비어 버려요.</p>
+<p>시계열 5개에서 각각 현재 값을 그 값 자체와 비교했어요. 42는 42와 같지만 NaN은 NaN과도 같지 않아서 42가 찍힌 시계열 3개만 남았어요. 126은 이 세 값만 더한 부분합이에요. 만약 다섯 값이 전부 NaN이라면 비교식을 통과하는 시계열이 하나도 없어요. 이때는 <code>sum(queue_size == queue_size)</code>도 결과가 비어요. 합계가 0일 때와 구별해야 해요.</p>
+<p>마지막 두 쿼리는 모두 결과가 비었어요. NaN은 1보다 작다는 조건을 만족하지 않고, <code>local</code>에는 NaN이라도 값이 들어오니 시계열이 사라졌다는 조건에도 걸리지 않아요. <b>큐 크기가 1 미만일 때와 시계열이 끊겼을 때만 알리도록 해 두면 이 문제를 놓쳐요.</b></p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: NaN (Not a Number)</div>
-  부동소수점에서 "값이 정의되지 않음"을 나타내는 특별한 값입니다. NaN이 섞인 덧셈은 결과도 NaN이고, NaN과의 비교(<code>&lt;</code>, <code>&gt;</code>, <code>==</code>)는 늘 거짓이에요. 그래서 <code>x == x</code>는 NaN만 걸러 내는 조건이 됩니다.
+  NaN을 더하면 합계도 NaN이 돼요. <a href="https://prometheus.io/docs/prometheus/latest/querying/operators/">Prometheus 쿼리 언어인 PromQL의 비교식</a>을 쓰면 기본적으로 조건에 맞는 값만 남아요. NaN은 자기 자신과도 같지 않아서 <code>x == x</code>로 걸러 낼 수 있고, 반대로 <code>x != x</code>를 쓰면 NaN만 남아요.
 </div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: absent()</div>
-  주어진 조건에 맞는 시계열이 하나도 없을 때 1을 돌려주는 PromQL 함수입니다. "지표가 끊겼다"는 알람에 써요. 시계열이 NaN 값으로 계속 들어오는 경우는 "없음"이 아니라서 잡지 못합니다.
+  <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#absent">PromQL의 absent() 함수</a>는 조건에 맞는 시계열이 하나도 없을 때 1을 돌려줘요. 여기서는 <code>case="local"</code>인 시계열이 남아 있어서 결과가 비었어요.
 </div>
 
-<h2>6. 고치는 세 가지는 전체 GC를 버텼다</h2>
+<h2>6. 객체를 계속 참조한 세 게이지는 전체 GC 뒤에도 42였어요</h2>
 
-<p>실행 2와 실행 3에서 <code>System.gc()</code>로 전체 GC를 일으킨 뒤에도 세 게이지는 42였어요.</p>
+<p>실행 2와 실행 3에서 <code>/gc</code>를 호출한 뒤 전체 GC 횟수가 늘었는지 확인하고 게이지 값을 다시 읽었어요. 두 번 다 ③, ④, ⑤에서 42가 나왔어요.</p>
 
 <div class="obsv-code">curl -s -XPOST localhost:22280/gc
 Copy=82, MarkSweepCompact=4
@@ -259,22 +274,24 @@ queue_size{case="local"}      NaN
 queue_size{case="late-local"} NaN
 queue_size_shortcut           NaN</div>
 
-<p>세 방법이 살아남은 이유는 각각 달라요. 필드 보관은 스프링 빈이 살아 있는 동안 그 필드가 강한 참조라서예요. <code>strongReference(true)</code>는 Micrometer가 게이지 함수를 <code>StrongReferenceGaugeFunction</code>으로 감싸 객체를 직접 쥐게 합니다. Supplier 형태는 <code>Gauge.builder(String, Supplier)</code>가 내부에서 <code>strongReference(true)</code>를 켜 두고 있어요(Micrometer 1.17.1 <code>Gauge.java</code>). 람다가 지역 변수를 붙잡고, 그 람다를 레지스트리가 강하게 쥐는 구조예요.</p>
+<p>③은 빈의 필드에 객체를 보관했으니 빈이 살아 있는 동안 계속 값을 읽을 수 있어요. ④는 <code>strongReference(true)</code>를 켜서 Micrometer가 값을 읽는 함수를 <code>StrongReferenceGaugeFunction</code>으로 감싸고 측정 대상도 강하게 참조해요.</p>
+<p>⑤에서는 게이지가 값을 읽을 때마다 <code>captured::get</code>을 호출해요. Micrometer 1.17.1의 <code>Gauge.java</code>를 보면 <code>Gauge.builder(String, Supplier)</code> 안에서 <code>strongReference(true)</code>를 켜요. 게이지가 이 함수를 보관하고 함수가 <code>captured</code>를 참조하니 생성자가 끝나도 객체가 남아요.</p>
 
-<p>3편이 권한 순서는 필드 보관이 먼저였어요. 측정 대상의 주인은 비즈니스 코드여야 하고 게이지는 구경만 해야 한다는 이유였죠. 실측으로도 셋 다 같은 결과였으니, 고르는 기준은 동작이 아니라 수명 관리예요. 뒤의 둘은 그 객체를 <b>레지스트리가 살아 있는 한</b> 붙잡아 둡니다.</p>
+<p>세 방법 다 42가 나왔는데 3편에서는 왜 필드에 보관하는 방법을 먼저 권했을까요? 앱이 큐를 필드에 보관해 두고 쓰는 동안에는 게이지도 큐 크기를 읽을 수 있어요. ④나 ⑤를 쓰면 앱에서 큐를 다 쓰고 나서도 레지스트리에 게이지가 등록돼 있는 동안 큐가 메모리에 남을 수 있어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 게이지를 등록할 때</div>
-  &bull; <b>관측 대상은 필드나 빈으로 소유해요.</b> 큐, 캐시, 풀처럼 원래 오래 사는 객체를 넘기면 약한 참조여도 문제가 없어요<br>
-  &bull; <b>지역 객체를 넘기는 코드는 리뷰에서 막아요.</b> <code>registry.gauge(..., new ...)</code>의 반환값을 버리는 줄이 대표 신호예요<br>
-  &bull; <b>합계 쿼리는 NaN을 걸러요.</b> <code>sum(x == x)</code>처럼 쓰면 게이지 하나가 죽어도 나머지 합은 보여요. 대신 죽은 게이지는 <code>count(x != x) &gt; 0</code> 같은 규칙으로 따로 알려요<br>
-  &bull; <b>WARN 로그를 놓치지 않아요.</b> "already registered" 경고는 첫 번째만 WARN이에요
+  <div class="obsv-ct">💡 게이지를 등록하고 알림을 설정할 때</div>
+  &bull; 큐나 캐시, 풀은 앱이 필드에 보관해 두고 쓰는 객체를 그대로 넘기세요. <code>registry.gauge(..., new ...)</code>를 썼다면 반환값을 어디에 뒀는지 확인해요.<br>
+  &bull; 같은 이름과 태그로 다시 등록했다면 처음에만 WARN으로 찍히는 <code>already registered</code> 경고를 찾아보세요.<br>
+  &bull; 합계에 <code>sum(x == x)</code>를 쓰면 NaN을 빼고 더한 값이 보여요. 빠진 값이 있다는 걸 알 수 있도록 <code>count(x != x) &gt; 0</code> 같은 알림 조건을 따로 두세요.
 </div>
+
+<p><a href="https://dding-shark.tistory.com/591">실습 2</a>에서는 진행 중인 요청을 보려면 어떤 지표를 골라야 하는지 살펴봤어요. 이번에는 지표를 등록한 뒤에도 측정 대상이 남아 있어야 값을 읽을 수 있었어요. <a href="https://dding-shark.tistory.com/593">실습 4</a>에서는 태그 값의 개수에 상한을 두고 그 한도를 넘긴 요청이 카운터에 어떻게 기록되는지 따라가 봐요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>지역 객체를 넘긴 게이지는 등록 후 첫 젊은 GC에서 NaN이 됐다. 이번 환경에서는 등록하고 5~6초 안이었다.</b> 기동 중에 등록한 게이지는 실행에 따라 처음부터 NaN이기도 했고, 올드 영역으로 옮겨진 뒤에는 전체 GC가 올 때까지 42를 유지하기도 했다. 죽은 게이지는 같은 ID로 다시 등록해도 살아나지 않았다.<br><br>
-  NaN은 조용하다. 시계열이 남아 있어 <code>absent()</code>도, NaN과의 비교도 알람을 울리지 않고, 합계 패널만 통째로 비운다. 필드 보관, <code>strongReference(true)</code>, Supplier 셋은 모두 전체 GC를 버텼다. 게이지가 살아 있는지는 게이지가 아니라 그 객체의 주인이 정한다.
+  <b>앱이 뜬 뒤에 등록한 게이지에서는 5~6초 만에 NaN이 보였어요.</b> 그사이 젊은 GC가 한 번 돌았어요. 반면 앱이 뜰 때 등록한 게이지는 처음부터 NaN이 나온 적도 있고 전체 GC 때까지 42가 나온 적도 있어요. 같은 이름과 태그로 다시 등록해도 읽어 올 객체는 바뀌지 않았어요.<br><br>
+  객체를 빈의 필드에 보관했을 때도, <code>strongReference(true)</code>를 켰을 때도 전체 GC 뒤에 42가 나왔어요. 객체를 참조하는 <code>Supplier</code>를 넘겼을 때도 마찬가지였어요. 합계 그래프가 끊기면 전체 시계열 수와 그중 값이 NaN이 아닌 시계열 수를 비교해 보세요. <code>absent()</code>로는 남아 있는 시계열의 NaN을 찾을 수 없어요.
 </div>
 
 </div>

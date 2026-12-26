@@ -1,4 +1,5 @@
-<!-- lead: Micrometer 게이지 메트릭이 어느 날 NaN이 되는 버그는 약한 참조 때문이에요. 자바의 강한·약한·소프트·팬텀 참조 4단계가 GC와 어떻게 동작하는지, WeakHashMap과 finalize까지 정리했어요. -->
+<!-- lead: 같은 게이지가 한 번은 처음부터 NaN이었고 다른 한 번은 영 GC가 두 번 돈 뒤에도 42였어요. Micrometer가 측정 대상을 약하게 참조하는 이유와 자바의 네 가지 참조가 객체 수명에 미치는 영향을 살펴봤어요. -->
+
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -31,27 +32,31 @@
   실습-4. MeterFilter로 태그 상한을 걸고 넘친 값을 쫓는다
 </div>
 
-<p>2편에서 이상한 버그를 하나 만났었죠. 게이지로 큐 길이를 쟀는데 어느 날부터 <b>메트릭이 조용히 NaN</b>이 되는 것이었어요. 게이지가 관측 대상을 "약한 참조"로만 쥔다는 게 원인이었죠. 그런데... <span class="obsv-mark">참조에 강하고 약한 게 있다고요?</span></p>
+<p>처리할 작업을 순서대로 담아 두는 큐가 있어요. 대기 중인 작업이 몇 개인지 확인했는데 <code>NaN</code>이 찍히면 어떻게 해석해야 할까요? 큐가 비었다면 0이 나와야 해요. NaN(Not a Number)은 숫자로 값을 나타낼 수 없을 때 쓰는 표시예요. <a href="https://dding-shark.tistory.com/452">2편</a>에서 본 이 문제를 <a href="https://dding-shark.tistory.com/592">실습 3</a>에서 재현해 봤어요. 큐 길이를 재는 대신 객체에 숫자 42를 저장해 두고 게이지로 그 값을 읽어 봤어요. 그런데 한 번은 처음부터 NaN이 나왔어요. 다른 한 번은 자바가 새로 만든 객체를 모아 둔 영역을 두 번 정리한 뒤에도 42가 나왔어요.</p>
 
-<p>있어요. 자바의 참조는 사실 4단계고 이건 GC와 대화하는 언어예요. 게이지의 각주에서 시작해서 JVM의 방 하나를 여는 게 이번 편입니다.</p>
+<p>Micrometer에서 큐 길이처럼 그때그때 달라지는 값을 읽을 때 쓰는 게 <b>게이지</b>예요. 값을 물어볼 때마다 큐를 찾아가서 길이를 읽는데 그사이에 큐 자체가 사라질 수 있어요. <span class="obsv-mark">큐가 사라지면 길이도 못 잴 텐데 왜 게이지는 큐를 계속 보관하지 않을까요?</span></p>
 
 <!-- ================= 1장 ================= -->
-<h2>1. 강한 참조: 이름 없는 기본값</h2>
+<h2>1. 앱에서 강한 참조를 따라갈 수 있으면 객체가 남아요</h2>
 
-<p>먼저 놀라운 사실부터 말하면, <b>여러분이 지금까지 쓴 모든 참조가 강한 참조입니다.</b></p>
+<p>자바에서는 더 이상 쓸 수 없는 객체를 찾아 메모리를 회수해요. 이 과정을 가비지 컬렉션(GC)이라고 해요. 그럼 코드에서 어떤 객체를 여전히 쓸 수 있는지 어떻게 판단할까요?</p>
+
+<p>메서드 안에서 쓰는 지역 변수에 객체를 대입하면 그 변수가 객체를 가리켜요. 이렇게 객체를 가리키는 걸 참조라고 해요. 다른 객체 안에 있는 변수, 즉 필드에 저장해도 마찬가지예요. 아래처럼 평소에 쓰는 참조가 <b>강한 참조</b>예요.</p>
 
 <div class="obsv-code">Order order = new Order();     // ← 이게 강한 참조
 this.repository = repo;        // ← 이것도
 list.add(item);                // ← 이것도 (리스트가 item을 강하게 쥠)</div>
 
-<p><code>StrongReference</code>라는 클래스는 없어요. 강한 참조가 <b>기본값</b>이고 나머지 셋만 이름이 붙은 거죠. "일반 볼펜"이라는 특수 볼펜이 없는 것과 같아요. 특이한 것들(지워지는 펜, 형광펜)만 이름을 얻는 법이니까요.</p>
+<p>자바에서 코드를 실행하는 단위를 스레드라고 해요. 실행 중인 스레드가 쓰는 지역 변수는 GC가 객체를 찾기 시작하는 지점 중 하나예요. 이런 출발점을 <b>GC 루트</b>라고 불러요. 여기서 강한 참조를 따라 리스트에 닿을 수 있으면 리스트 안의 <code>item</code>도 계속 쓸 수 있어요.</p>
 
-<p>GC의 규칙은 이래요. <b>GC 루트</b>(스택의 지역변수, static 필드, 활성 스레드)에서 출발해 강한 참조 사슬을 따라가서, <b>도달 가능하면 생존, 아니면 수거.</b> 그래서 자바의 메모리 누수란 "안 쓰는 객체를 누군가 강한 참조로 계속 쥐고 있는 상태"예요. static 컬렉션에 넣고 안 빼는 경우가 전형이죠.</p>
+<p>예를 들어 클래스에 <code>static</code> 필드를 두면 그 클래스의 여러 객체가 같은 필드를 공유해요. 여기에 리스트를 넣어 두고 다 쓴 항목을 빼지 않으면 리스트가 남아 있는 동안 그 항목도 계속 메모리를 차지해요.</p>
+
+<p>큐 길이를 한 번 재려고 게이지에 큐를 등록했다고 해 볼게요. 게이지가 큐를 강하게 참조하면 앱에서 이 큐를 다 쓰고 새 큐로 바꿔도 예전 큐가 남을 수 있어요. <b>게이지를 등록한 탓에 큐의 수명이 길어진 셈이에요.</b> 이 문제를 피하려고 Micrometer에서는 측정할 객체를 넘겨받을 때 기본으로 약한 참조를 써요.</p>
 
 <!-- ================= 2장 ================= -->
-<h2>2. 약한 참조: 투표권 없는 구경꾼</h2>
+<h2>2. 약한 참조만 남으면 게이지가 읽을 대상도 사라질 수 있어요</h2>
 
-<p>이제 게이지의 그 "약한 참조(WeakReference)"예요. 계약이 명확합니다: <span class="obsv-mark">"나는 이 객체를 가리키지만, 살릴지 말지 투표에서 나를 세지 마."</span></p>
+<p><a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/WeakReference.html">약한 참조(WeakReference)</a>로도 객체를 꺼내 쓸 수 있어요. 다만 GC가 그 객체에 약한 참조로만 닿을 수 있다고 판단하면 참조를 지워요. 그 뒤에 <code>get()</code>을 호출하면 <code>null</code>이 돌아와요.</p>
 
 <div class="obsv-code">Object obj = new Object();
 WeakReference&lt;Object&gt; ref = new WeakReference&lt;&gt;(obj);
@@ -61,7 +66,9 @@ obj = null;  // 강한 참조 소멸. 이제 약한 참조"만" 남음
 System.gc(); // 어디까지나 "부탁", 실행 보장은 없다
 ref.get();   // → 대개 null (수거가 일어났다면)</div>
 
-<p>약한 참조만 남은 객체는 수거 대상이 돼요. 다만 "다음 GC에 바로 사라진다"고 외우면 곤란해요. 명세는 수거 시점을 GC 재량에 맡기고, 세대별 수집기에서 그 객체가 이미 올드 영역에 올라가 있으면 한참 뒤에야 정리되기도 하거든요. <span class="obsv-mark">언젠가는 사라진다, 언제인지는 모른다.</span> 이게 정확한 계약이에요. Micrometer 게이지의 구현이 이 계약 위에 서 있습니다:</p>
+<p><code>obj = null</code>을 실행한 순간에 약한 참조까지 지워질까요? 여기서 없앤 건 강한 참조예요. <code>System.gc()</code>를 호출해도 GC를 요청할 뿐이라서 바로 다음 줄에서 어떤 값이 나올지는 알 수 없어요.</p>
+
+<p>Micrometer의 기본 게이지인 <code>DefaultGauge</code>에서 값을 읽는 부분을 간추리면 아래와 같아요. <code>ref.get()</code>으로 객체를 찾으면 그 객체에 측정 함수 <code>f</code>를 적용해요. 큐라면 이때 길이를 읽어요. 객체를 찾지 못하면 어떻게 될까요? 맨 아래 줄에서 <code>Double.NaN</code>을 돌려줘요.</p>
 
 <div class="obsv-code">public class DefaultGauge&lt;T&gt; implements Gauge {
     private final WeakReference&lt;T&gt; ref;      // ← 약하게만 쥔다
@@ -73,9 +80,20 @@ ref.get();   // → 대개 null (수거가 일어났다면)</div>
     }
 }</div>
 
-<p>왜 이렇게 설계했을까요? <b>관측 도구가 관측 대상의 수명을 연장하면 안 되니까요.</b> 감시 카메라가 피사체를 못 떠나게 붙잡으면 이상하잖아요. 앱이 버린 객체는 게이지가 있든 말든 GC가 치울 수 있어야 해요. 그 대가가 바로 그 버그입니다. 게이지"만" 아는 객체는 수거되고, 메트릭은 NaN이 되거나 그래프에서 조용히 사라지죠.</p>
+<h3>새 객체가 모인 영역을 두 번 정리한 뒤에도 42가 나왔어요</h3>
 
-<p>그래서 한 가지는 정확히 말해둬야 해요. <span class="obsv-mark">"게이지는 약한 참조"는 기본값이지 전부가 아니에요.</span> 강하게 쥐는 길이 공식적으로 열려 있고, 실무에서 쓰는 모양이 셋입니다.</p>
+<p><a href="https://dding-shark.tistory.com/592">실습 3</a>에서는 게이지 다섯 개가 모두 같은 값인 42를 읽도록 했어요. 정수를 담는 객체인 <code>AtomicInteger</code>를 게이지마다 하나씩 만들고, 누가 이 객체를 강하게 참조하는지만 다르게 했어요. Java 21과 Spring Boot 4.1.1, Micrometer 1.17.1을 썼어요. 앱은 컨테이너라는 격리된 환경에서 실행했고 쓸 수 있는 메모리는 512MB로 제한했어요. 이 환경에서 자바 가상 머신(JVM)은 스레드 하나로 메모리를 정리하는 Serial GC를 골랐어요.</p>
+
+<p>JVM이 객체를 저장하는 메모리 공간을 힙이라고 해요. 이번에 쓴 Serial GC는 새로 만든 객체가 모이는 영역만 정리할 때도 있고 힙 전체를 정리할 때도 있어요. 앞의 작업을 영 GC(Young GC), 뒤의 작업을 전체 GC(Full GC)라고 해요.</p>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/instr-03-gauge/app/src/main/java/lab/instr/QueueGauges.java">게이지를 등록한 코드</a>에서 <code>case=local</code>로 표시한 예를 볼게요. <code>QueueGauges</code> 객체를 만들 때 실행되는 코드가 생성자예요. 이 생성자 안에서 <code>AtomicInteger</code>를 만들어 지역 변수 <code>local</code>에 담고 게이지에 넘겼어요. 생성자가 끝나면 그 객체를 강하게 참조하는 곳이 없어져요. 첫 번째 실행에서는 앱이 뜨자마자 읽었는데 이미 NaN이었어요.</p>
+
+<p>세 번째 실행에서는 앱이 뜬 직후에도, 영 GC가 두 번 돈 뒤에도 42가 나왔어요. 전체 GC가 돈 뒤에야 NaN이 찍혔어요. 오래 살아남은 객체가 모이는 올드 영역으로 이미 옮겨 갔다면 영 GC가 그 영역을 정리하지 않아서 42를 계속 읽을 수 있어요. 다만 이 객체가 실제로 올드 영역에 있었는지는 직접 확인하지 않았어요.</p>
+
+<h3>필드에 보관하거나 게이지 쪽에 강한 참조를 남기면 돼요</h3>
+
+<p>측정할 객체를 계속 쓰려면 어디에 보관하면 좋을까요? 앱에서 그 객체를 언제까지 쓸지 정할 수 있다면 ⓐ처럼 앱의 필드에 두는 걸 먼저 권해요. 아래는 게이지를 모아 관리하는 레지스트리(<code>registry</code>)에 등록하는 세 가지 예예요. 각각 따로 쓰는 코드예요.</p>
+<p>태그는 실습의 <code>case=local</code>처럼 같은 이름의 측정값을 구별할 때 붙여요. 실습 3에서는 앱이 뜬 뒤에 따로 등록한 <code>case=late-local</code> 게이지가 NaN이 돼서 같은 이름과 태그로 다시 등록해 봤어요. 레지스트리가 새 등록을 무시한다는 경고가 뜨고 값은 NaN 그대로였어요.</p>
 
 <div class="obsv-code">// ⓐ 가장 흔한 해법: 관측 대상을 내 필드로 소유한다
 this.queueSize = registry.gauge("queue.size", new AtomicInteger(0));
@@ -89,27 +107,43 @@ Gauge.builder("queue.size", queue, Queue::size)
 Gauge.builder("queue.size", () -&gt; queue.size())
      .register(registry);        // 내부에서 strongReference(true)로 세팅됨</div>
 
-<p>그래도 ⓐ가 1순위예요. 관측 대상의 소유권은 비즈니스 코드에 있는 게 자연스럽고 게이지는 구경꾼으로 남는 편이 맞으니까요. ⓑ와 ⓒ는 소유할 주체가 마땅치 않을 때 꺼내는 탈출구인데, 쥐는 쪽이 registry로 바뀐다는 뜻이기도 해요. 즉 <b>그 객체는 registry가 살아 있는 한 수거되지 않습니다.</b> 편한 대신 수명 관리를 떠넘기는 거라, 람다 안에 무거운 객체를 통째로 가둬두진 않았는지 한 번은 봐야 해요.</p>
+<p>ⓐ에서 게이지가 읽는 건 큐 길이를 따로 적어 둔 <code>AtomicInteger</code>예요. <code>registry.gauge()</code>가 돌려준 이 객체를 필드에 보관하고 큐 길이가 바뀔 때마다 앱에서 숫자를 갱신해야 해요.</p>
 
-<p>그리고 이건 게이지만의 사정이 아니에요. 2편에서 "스냅샷 모델"로 묶었던 FunctionCounter와 FunctionTimer도 구현을 열어 보면 똑같이 <code>WeakReference</code>로 대상을 쥐고 있어요. 남의 상태를 읽어가는 미터는 그 남을 붙잡지 않는다. Micrometer가 일관되게 지키는 계약인 셈이죠.</p>
+<p>실습 3에서 반환값을 따로 보관하지 않은 <code>queue.size.shortcut</code>은 첫 번째 실행에서 처음 읽었을 때 이미 NaN이었어요. 강한 참조가 사라진 뒤 첫 조회 전에 GC가 약한 참조까지 지웠다면 이렇게 돼요. 앞에서 본 <code>case=local</code>처럼 조회할 때까지 약한 참조가 남아 있으면 42를 읽을 수 있고요.</p>
 
-<p>같은 철학의 대표 사용처가 <b>WeakHashMap</b>이에요. 키를 약하게 쥐는 맵인데 주 객체(키)가 앱 어디에서도 안 쓰이게 되면 엔트리가 <b>자동으로</b> 사라져요. "본체가 죽으면 부가 정보도 따라 죽는" 구조라서 수동 remove() 없이 누수를 막죠. 여기서 파생된 유명한 함정이 <b>ThreadLocal 누수</b>예요: 내부 맵의 키(ThreadLocal)는 약한데 값은 강해서 키만 수거되고 값이 좀비로 남을 수 있어요. 스레드풀처럼 스레드가 안 죽는 환경에서 <code>remove()</code>를 부르라는 잔소리의 근원이 이 비대칭이에요.</p>
+<p>앱에서 이미 큐를 필드에 보관하고 있다면 큐 길이를 따로 기록할 필요가 없어요. ⓑ에서 <code>strongReference(true)</code>를 빼고 큐와 그 큐의 길이를 재는 함수 <code>Queue::size</code>를 함께 넘겨 보세요. 그러면 게이지는 기본 설정대로 큐를 약하게 참조해요.</p>
+
+<p>ⓑ처럼 <code>strongReference(true)</code>를 설정하면 게이지가 큐를 강하게 참조해요. ⓒ처럼 호출할 때마다 값을 돌려주는 함수(<code>Supplier</code>)를 넘기면 <a href="https://github.com/micrometer-metrics/micrometer/blob/v1.17.1/micrometer-core/src/main/java/io/micrometer/core/instrument/Gauge.java">Micrometer 1.17.1의 빌더</a>가 그 함수를 강하게 참조하도록 설정해요. 이때는 함수가 어떤 객체를 참조하는지 살펴보세요. 큐를 읽으려고 만든 함수 때문에 큐를 담은 큰 객체까지 게이지와 함께 남을 수 있어요.</p>
+
+<p><a href="https://dding-shark.tistory.com/592">실습 3</a>에서 두 번째와 세 번째로 앱을 띄웠을 때는 전체 GC가 돈 뒤에도 세 게이지 모두 42를 가리켰어요. 하나는 앱의 필드에 <code>AtomicInteger</code>를 보관했고, 다른 하나는 <code>strongReference(true)</code>를 설정했어요. 나머지 하나는 <code>Supplier</code>를 넘겨 등록했어요. 실제 큐를 ⓑ나 ⓒ처럼 등록할 때는 <span class="obsv-mark">앱에서 다 쓴 큐가 게이지 때문에 남아도 괜찮은지</span> 먼저 살펴보세요.</p>
+
+<p><a href="https://dding-shark.tistory.com/452">2편</a>에서 살펴본 <code>FunctionCounter</code>와 <code>FunctionTimer</code>도 객체에서 누적 횟수나 시간을 읽을 때 약한 참조를 쓰는 구현이 있어요. 측정 함수에 넘길 객체를 앱의 어느 부분에서 계속 쓰는지 같이 확인해 보세요.</p>
+
+<h3>키를 약하게 참조해도 값은 남을 수 있어요</h3>
+
+<p>자바의 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/WeakHashMap.html">WeakHashMap</a>은 키를 약하게 참조해요. 키가 사라지면 함께 저장한 값도 맵에서 빠지는데, 값이 다시 키를 강하게 참조하면 어떻게 될까요? 맵에서 값을 거쳐 키까지 닿을 수 있어서 그 키가 계속 남아요.</p>
+
+<p>스레드마다 값을 따로 저장하는 <code>ThreadLocal</code>에서도 키와 값을 따로 봐야 해요. 스레드 내부의 맵에서 키인 <code>ThreadLocal</code>은 약하게 참조하지만 값은 강하게 참조해요. 그래서 키가 사라진 뒤에도 값이 남을 수 있어요. 스레드를 미리 만들어 두고 여러 작업에 돌려 쓰는 스레드 풀이라면 작업이 끝날 때 <code>remove()</code>로 값을 지워 주세요.</p>
 
 <!-- ================= 3장 ================= -->
-<h2>3. 소프트 참조: 메모리가 궁할 때만 버려라</h2>
+<h2>3. 소프트 참조로도 게이지를 언제까지 읽을 수 있을지 몰라요</h2>
 
-<p>강함과 약함 사이에 <b>SoftReference</b>가 있어요. 계약: "GC가 돌아도 살려두되, <b>메모리가 부족해지면</b> 버려도 좋다." 명세가 보장하는 건 딱 한 줄이에요. OutOfMemoryError를 던지기 전에는 소프트 참조가 전부 비워져 있어야 한다. "남는 메모리를 캐시로 쓰다가 필요하면 반납"인 셈이니 이론상 캐시에 완벽해 보이죠.</p>
+<p>메모리에 여유가 있는 동안만 측정할 객체를 보관하면 어떨까요? 자바에는 캐시처럼 필요할 때 다시 채울 수 있는 데이터에 쓰는 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/SoftReference.html">소프트 참조(SoftReference)</a>도 있어요. 약한 참조만 남았을 때와 달리 GC가 소프트 참조를 남겨 둘 수 있어요.</p>
 
-<p>그런데 "메모리가 궁할 때"라는 말이 생각보다 허술해요. 명세는 그 시점을 정의하지 않고 GC 재량에 맡기거든요. 실제 기준은 구현이 정합니다. 핫스팟에는 <code>-XX:SoftRefLRUPolicyMSPerMB</code>라는 옵션이 있어서 "남은 힙 1MB당 몇 밀리초까지 봐주느냐"를 정하는데, 기본값이 1000이에요. 여유 힙이 10MB면 마지막으로 쓴 지 10초가 넘은 소프트 참조부터 버린다는 뜻이죠. 바꿔 말하면 <span class="obsv-mark">소프트 참조의 수명은 코드가 아니라 그날의 힙 여유가 정해요.</span> 할당이 정말 막다른 곳에 몰리면 이 정책조차 무시하고 전부 수거한 뒤에야 OOM을 던지고요.</p>
+<p>자바 명세에 따르면 소프트 참조로만 닿을 수 있는 객체가 있을 때는 JVM이 메모리 부족 오류(<code>OutOfMemoryError</code>)를 던지기 전에 그 객체를 가리키는 소프트 참조를 모두 지워야 해요. 그 전에는 언제, 어떤 순서로 지울지 정해져 있지 않아요.</p>
 
-<p>그래서 실무 쪽 반전이 나와요. <span class="obsv-mark">주류 캐시 라이브러리들은 소프트 참조를 기능으로 갖고 있으면서도 쓰지 말라고 말려요.</span> Guava도 Caffeine도 <code>softValues()</code>를 제공하지만, 문서에 똑같이 "대부분의 경우 소프트 참조보다 최대 크기를 지정하는 편이 낫다"는 경고를 붙여뒀어요. 이유는 방금 본 그대로예요. 수거 시점을 힙 사정이 정하니 캐시 동작이 <b>비결정적</b>이 되거든요. 힙 크기를 바꾸면 히트율이 변하고, GC 설정을 건드리면 캐시가 통째로 날아갑니다.</p>
+<p>JVM을 구현한 프로그램 중 하나가 HotSpot이에요. <a href="https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html#advanced-garbage-collection-options-for-java">Java 21 HotSpot의 GC 옵션</a> 중 <code>-XX:SoftRefLRUPolicyMSPerMB</code>의 기본값은 여유 메모리 1MB당 1000밀리초예요. 서버용 JVM에서는 최대 힙 크기를 기준으로 여유를 계산해요. 여유 메모리가 10MB라면 GC는 소프트 참조로 객체를 마지막으로 읽은 뒤 10초가 지났는지를 보고 참조를 지울지 판단해요. 그렇다고 정확히 10초 뒤에 GC가 참조를 지운다는 보장은 없어요.</p>
 
-<p>그 결과 현실의 기본 설정은 명시적 크기 제한과 축출 정책 쪽으로 기울었어요. 참고로 Caffeine이 쓰는 건 LRU가 아니라 W-TinyLFU고요. 좋아 보이는 메커니즘도 <b>예측 가능성이 없으면 운영 도구로는 실격</b>이라는, 꽤 보편적인 교훈이에요.</p>
+<p>캐시에서도 언제 값이 사라지는지가 중요해요. 힙 크기에 따라 같은 요청을 해도 캐시에서 값을 찾을 확률이 달라질 수 있거든요. <a href="https://guava.dev/releases/33.4.8-jre/api/docs/com/google/common/cache/CacheBuilder.html#softValues()">Guava</a>와 <a href="https://github.com/ben-manes/caffeine/wiki/Eviction#reference-based">Caffeine</a> 모두 <code>softValues()</code>를 지원하지만 대개는 최대 크기를 직접 정하라고 권해요.</p>
 
 <!-- ================= 4장 ================= -->
-<h2>4. 팬텀 참조: 장례식 알림 서비스</h2>
+<h2>4. 팬텀 참조로는 객체를 다시 꺼낼 수 없어요</h2>
 
-<p>마지막 하나는 기괴합니다. <b>PhantomReference는 get()이 항상 null이에요.</b> 객체에 접근하는 용도가 아예 아니라는 뜻이죠. 그럼 어디에 쓰느냐면, <b>"그 객체, 수거됐어요"라는 통지를 받는 용도</b>예요.</p>
+<p>앞에서 본 약한 참조와 소프트 참조는 GC가 참조를 지우기 전까지 <code>get()</code>으로 객체를 꺼낼 수 있어요. 그런데 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/PhantomReference.html">팬텀 참조(PhantomReference)</a>는 처음부터 <code>get()</code>이 늘 <code>null</code>을 돌려줘요. 게이지처럼 값을 읽을 때는 쓸 수 없는데 어디에 필요할까요?</p>
+
+<p>예를 들어 자바 객체가 힙 밖에 따로 확보한 메모리를 썼다면 객체를 더 이상 쓸 수 없을 때 그 메모리도 정리해야 해요. 이때 아래처럼 팬텀 참조를 만들면서 알림을 받을 큐(<code>ReferenceQueue</code>)를 같이 넘겨요.</p>
+
+<p><a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/package-summary.html">자바 21 문서의 알림(Notification) 항목</a>을 보면 팬텀 참조를 큐에 등록만 하고 따로 보관하지 않으면 알림이 오기 전에 팬텀 참조 자체가 사라질 수 있어요. 그러면 <code>queue.remove()</code>가 알림을 기다리며 계속 멈춰 있을 수 있어요. 아래 예제를 실제로 쓸 때는 별도 맵에 팬텀 참조 <code>ref</code>를 키로, 정리에 필요한 정보를 값으로 넣어 강하게 참조해 두세요. 정리 정보에 원래 객체인 <code>resource</code>를 담으면 그 객체가 계속 남으니 주의하세요.</p>
 
 <div class="obsv-code">ReferenceQueue&lt;Resource&gt; queue = new ReferenceQueue&lt;&gt;();
 PhantomReference&lt;Resource&gt; ref = new PhantomReference&lt;&gt;(resource, queue);
@@ -118,12 +152,16 @@ PhantomReference&lt;Resource&gt; ref = new PhantomReference&lt;&gt;(resource, qu
 Reference&lt;?&gt; dead = queue.remove();   // 수거가 일어나면 깨어남 ⚰️
 // → "죽었어요" 통지 수신 → 연관 네이티브 메모리 해제 등 뒷정리</div>
 
-<p>참조가 수거되면 그 껍데기가 <b>ReferenceQueue</b>에 들어와요. 장례식 알림인 셈이죠. 용도는 <code>finalize()</code>의 대체품입니다. finalize의 죄목은 셋이었어요. 부활 가능(안에서 this를 어딘가 담으면 되살아남!), 실행 보장 없음, 그리고 성능. 팬텀은 <code>get()</code>이 늘 null이라 <b>부활이 원천 불가능</b>해서 그 첫 번째 구멍부터 막혀요. 자바 9에서 들어온 <code>Cleaner</code> API가 이 팬텀 참조로 구현돼 있고, DirectByteBuffer의 네이티브 메모리 해제가 대표 사용처예요.</p>
+<p>주석에서 말한 ‘수거’는 GC가 원래 객체의 메모리를 회수해도 된다고 판단하는 시점을 가리켜요. GC가 팬텀 참조를 지우면 그때나 그 뒤에 <b>팬텀 참조 객체</b>가 큐에 들어와요. 이때 <code>queue.remove()</code>가 돌려준 참조를 키로 삼아 맵에서 해당 항목을 빼고 거기에 담아 둔 정보로 자원을 정리해요. 알림만으로는 원래 객체의 메모리를 이미 회수했는지 알 수 없어요.</p>
 
-<p>그런데 "finalize는 퇴출됐다"고 뭉뚱그리기 쉬운데, 날짜를 세워두면 이렇습니다. <code>Object.finalize()</code>는 자바 9에서 deprecated가 됐고, 18에서 제거 예정 deprecation으로 수위가 올라가면서 <code>--finalization=disabled</code>라는 스위치가 생겼어요. 다만 <span class="obsv-mark">기본값은 지금도 "켜짐"이에요.</span> "언젠가 기본을 끄고, 그 뒤에 제거한다"가 공식 계획이고 그 "언젠가"는 아직 오지 않았어요. 쓰면 안 되는 건 맞지만 이미 사라졌다고 말하면 틀린 셈이죠.</p>
+<p>예전에는 이런 정리 작업을 <code>finalize()</code>에 넣기도 했어요. <code>finalize()</code>가 꼭 실행된다는 보장도 없었고 성능에도 부담이 됐어요. 게다가 그 안에서 <code>this</code>를 다른 곳에 저장하면 객체를 다시 쓸 수도 있었어요. 자바 9에서 도입한 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/Cleaner.html">Cleaner</a>는 팬텀 참조와 큐를 쓰기 때문에 참조를 따라 원래 객체를 되살릴 수 없어요. 예를 들어 <code>DirectByteBuffer</code>는 힙 밖의 메모리를 바이트 단위로 읽고 쓰는 클래스예요. 이 메모리를 해제할 때도 이런 방식을 써요.</p>
+
+<p><a href="https://openjdk.org/jeps/421">OpenJDK의 JEP 421</a>을 보면 자바 9부터 <code>Object.finalize()</code> 사용을 권하지 않았고 자바 18에서는 앞으로 제거할 예정이라고 명시했어요. 자바 18에서 기본으로 켜 두되 <code>--finalization=disabled</code> 옵션으로 끌 수 있게 했어요.</p>
 
 <!-- ================= 5장 ================= -->
-<h2>5. 한 장으로 정리</h2>
+<h2>5. 게이지가 NaN이면 등록한 객체를 어디에 보관했는지 보세요</h2>
+
+<p>자바의 <a href="https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ref/package-summary.html">4가지 참조</a>를 큐 길이에 대입해 볼게요. 앱에서 큐를 계속 쓰는 동안에는 강한 참조를 따라 큐에 닿을 수 있어요. 게이지는 그동안 약한 참조로 큐 길이를 읽으면 돼요. 소프트 참조를 추가해도 다음에 읽을 때까지 큐가 남을지 모르고, 팬텀 참조로는 길이를 읽을 수조차 없어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -132,40 +170,42 @@ Reference&lt;?&gt; dead = queue.remove();   // 수거가 일어나면 깨어남 
     <path d="M50 80 C 250 77, 480 82, 660 79" stroke="#3d3a34" stroke-width="2.6" fill="none" stroke-linecap="round"/>
     <!-- 4 stops -->
     <circle cx="80" cy="80" r="7" fill="#2e6b41"/>
-    <text x="46" y="55" font-size="23" fill="#2e6b41">강 💪</text>
-    <text x="30" y="115" font-size="17" fill="#8a8272">도달 가능하면 생존</text>
-    <text x="30" y="140" font-size="16" fill="#6b6558">모든 평범한 코드</text>
+    <text x="46" y="55" font-size="23" fill="#2e6b41">강한 참조 💪</text>
+    <text x="30" y="115" font-size="17" fill="#8a8272">강하게 닿으면 유지</text>
+    <text x="30" y="140" font-size="16" fill="#6b6558">예시 · 빈의 일반 필드</text>
     <circle cx="255" cy="80" r="7" fill="#e5a33c"/>
     <text x="222" y="55" font-size="23" fill="#c07f18">소프트 🧊</text>
-    <text x="205" y="115" font-size="17" fill="#8a8272">메모리 궁하면 수거</text>
-    <text x="205" y="140" font-size="16" fill="#6b6558">캐시용이나 비권장</text>
+    <text x="205" y="115" font-size="17" fill="#8a8272">GC가 지울 때를 정함</text>
+    <text x="205" y="140" font-size="16" fill="#6b6558">다시 채울 수 있는 캐시</text>
     <circle cx="440" cy="80" r="7" fill="#4a7fb5"/>
-    <text x="412" y="55" font-size="23" fill="#4a7fb5">약 🍃</text>
-    <text x="385" y="115" font-size="17" fill="#8a8272">GC 재량으로 수거</text>
+    <text x="412" y="55" font-size="23" fill="#4a7fb5">약한 참조 🍃</text>
+    <text x="385" y="115" font-size="17" fill="#8a8272">약하게만 닿으면 지움</text>
     <text x="385" y="140" font-size="16" fill="#6b6558">게이지, WeakHashMap</text>
     <circle cx="620" cy="80" r="7" fill="#b3502f"/>
     <text x="585" y="55" font-size="23" fill="#b3502f">팬텀 👻</text>
-    <text x="562" y="115" font-size="17" fill="#8a8272">수거 후 통지 전용</text>
+    <text x="562" y="115" font-size="17" fill="#8a8272">참조 해제 알림</text>
     <text x="562" y="140" font-size="16" fill="#6b6558">Cleaner, 자원 정리</text>
     <!-- arrow annotation -->
     <path d="M100 190 C 250 186, 450 191, 600 188" stroke="#3d3a34" stroke-width="2" stroke-dasharray="1 7" fill="none" stroke-linecap="round"/>
-    <text x="160" y="225" font-size="21" fill="#3d3a34">→ 오른쪽으로 갈수록 "놓아주는" 정도가 세진다</text>
-    <text x="130" y="270" font-size="20" fill="#8a8272">객체의 생사 = 그 객체를 가리키는 가장 강한 참조가 결정</text>
+    <text x="160" y="225" font-size="21" fill="#3d3a34">→ 오른쪽으로 갈수록 참조가 약해져요</text>
+    <text x="130" y="270" font-size="20" fill="#8a8272">GC 루트에서 어떤 참조를 따라 객체에 닿는지 살펴봐요</text>
   </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 참조 4단계 스펙트럼: GC에 보내는 네 가지 신호</div>
+<div class="obsv-figcap">그림 1. 자바의 참조 4가지와 각각의 쓰임새</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧠 기억법</div>
-  강 = <b>소유</b>("내 거야, 치우지 마") / 소프트 = <b>여유</b>("공간 남으면 놔둬") / 약 = <b>구경</b>("보고만 있을게, 치워도 돼") / 팬텀 = <b>조문</b>("가면 알려만 줘")
+  <div class="obsv-ct">🔎 게이지 값이 안 보일 때</div>
+  <a href="https://dding-shark.tistory.com/591">실습 2</a>에서 요청이 끝나면 타이머에 처리 시간을 기록했어요. 게이지라면 지금 읽을 객체가 남아 있는지부터 봐야 해요. <a href="https://dding-shark.tistory.com/590">실습 1</a>에서 같은 카운터도 레지스트리에 따라 이름이 달랐으니 실제로 어떤 이름으로 나갔는지도 확인해 보세요.<br><br>
+  <a href="https://docs.micrometer.io/micrometer/reference/concepts/gauges.html">Micrometer 문서</a>를 보면 측정 대상이 사라졌을 때 레지스트리에 따라 NaN을 보내거나 값을 아예 보내지 않을 수 있어요. <a href="https://dding-shark.tistory.com/592">실습 3</a>에서는 Prometheus로 수집한 값과 OTLP라는 전송 규약으로 보낸 값이 둘 다 NaN이었어요.
 </div>
 
 <!-- ================= 요약 ================= -->
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>자바 참조는 GC에 보내는 4가지 신호다.</b> 강한 참조는 이름조차 없는 기본값(도달 가능 = 생존)이고, 약한 참조는 "관찰하되 수명에 개입하지 않겠다"는 선언이라 게이지와 WeakHashMap의 재료가 되며, 소프트는 이론상 캐시용이지만 수명을 그날의 힙 여유가 정하는 비결정성 때문에 밀려났고, 팬텀은 부활 불가능한 finalize의 후계자다.<br><br>
-  게이지의 NaN 버그 하나를 따라왔을 뿐인데 GC의 방까지 왔다. 좋은 도구의 설계 결정은 이렇게 그 아래 층의 문을 열어주는 법이다. 마지막 4편은 반대 방향이다. 설계가 아래가 아니라 위쪽, 조직의 판단 쪽으로 문을 비워둔 경우를 본다.
+  <b>앱에서 다 쓴 큐가 게이지 때문에 메모리에 남지 않도록</b> Micrometer는 기본적으로 큐를 약하게 참조해요. 처음에 42가 찍혔다고 안심할 수는 없어요. 게이지를 등록한 메서드가 끝난 뒤에도 앱에서 측정 대상을 계속 참조하는지 확인해 보세요.<br><br>
+  그런데 새로 등록한 게이지가 처음부터 보이지 않는다면 태그도 살펴볼 만해요. <a href="https://dding-shark.tistory.com/593">실습 4</a>에서는 태그 값의 가짓수가 정해 둔 상한을 넘자 새로 등록하려던 측정값이 기록되지 않았어요. 시리즈를 마무리하는 <a href="https://dding-shark.tistory.com/457">4편</a>에서는 태그로 쓸 값을 팀에서 함께 정해야 하는 이유를 살펴볼게요.
+
 </div>
 
 </div>
