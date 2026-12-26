@@ -35,7 +35,7 @@ description: 블로그 글을 새로 쓰거나 이미 쓴 글을 퇴고할 때, 
 | `revise` | 이미 있는 글의 문장이 문제다 | 초안(다시 쓰기) | 글이 링크한 자료만으로 사실을 못 맞추면 `--evidence` |
 | `review` | 초안은 됐고 검사만 남았다. 걸린 곳은 퇴고와 그림까지 고친다 | 비평 | 위와 같다 |
 | `figures` | 글은 됐고 그림만 남았다 | 그리기 | |
-| `probe` | 하네스를 시험한다 | 비평·채점만 | 일부러 약하게 쓴 글 |
+| `probe` | 원문 수정 없이 채점·비평만 하거나 하네스를 시험한다 | 비평·채점만 | 평가할 글 |
 
 ## 돌리는 법
 
@@ -51,7 +51,8 @@ description: 블로그 글을 새로 쓰거나 이미 쓴 글을 퇴고할 때, 
    python3 .claude/skills/writing-harness/assets/harness.py init <runDir> --id k8s-82 --mode new \
      --post "posts/…/82_82편 - 제목.html" --topic "독자가 검색할 질문" --evidence labs/devops/k8s-study/out/82-foo.txt
    ```
-3. `Workflow({ scriptPath: "<skill>/harness.js", args: <runDir>/args.json 의 내용 })`. args 는 문자열이 아니라 객체로 넘긴다.
+3. Claude Code에서는 `Workflow({ scriptPath: "<skill>/harness.js", args: <runDir>/args.json 의 내용 })`을 호출한다. args 는 문자열이 아니라 객체로 넘긴다.
+   **Codex에서는 [Codex 실행 절차](references/codex.md)를 따라 네이티브 서브에이전트로 같은 harness.js를 실행한다.**
    글 한 편에 에이전트를 8~20개 쓴다. 한도가 빠듯하면 `init --no-figures` 로 글부터 끝내고 그림은 나중에 `figures` 로 돌린다. 한 번에 10편까지 돌린다. 사용자가 글이나 편수를 짚어 말했으면 다시 묻지 않고, 「전부 다」처럼 범위가 크면 몇 편까지 돌릴지 먼저 묻는다.
 4. 끝나면 `harness.py log <결과 파일> <runDir>` 로 단계별 로그와 점수표를 만들고, 바뀐 글과 `shots/` 의 장면을 직접 본다. 마무리에서 고친 문장은 다시 읽은 사람이 없으니 로그의 「마무리」를 보고 꼭 읽는다.
    이미 올린 글은 그림을 고친 뒤 `check` 를 돌리면 svg 와 style 이 달라졌다고 FAIL 이 난다. 그림은 `harness.py figs` 로 본다.
@@ -62,7 +63,7 @@ description: 블로그 글을 새로 쓰거나 이미 쓴 글을 퇴고할 때, 
 | `pass` | 네 축 모두 4점 이상, 재검과 국문학자 재독에서 must 0건, 기계 검사와 그림 검수 통과(`figures.status` 가 `skipped` 면 그림은 안 했다) | blog-post-pipeline 의 「사실관계 감사」(처음 올리는 글만)와 「마무리 검증」을 거쳐 보고하고, 사용자가 허락한 범위에서 커밋·발행 |
 | `needs-human` | 두 바퀴 안에 통과하지 못했거나, 점수가 멈췄거나, 문장을 거듭 고쳐도 must 가 남았거나, 떨어진 사실·설명 항목을 고친 글이 재검에 걸렸다. `text: pass` 가 있으면 글은 됐고 그림만 남았다 | `left` 를 보여 주고 사용자가 정한다 |
 | `stopped` | 단계가 빠졌거나 근거가 모자란다 | `why` 를 고치고 다시 돌린다. 통과로 보고하지 않는다 |
-| `probed` | `caught` 가 false 면 약한 글이 그대로 지나갔다 | 놓친 결함을 잡도록 역할이나 루브릭을 고치고 다시 시험 |
+| `probed` | 비평과 1차 채점만 끝났다. 재검과 최종 통과 판정은 하지 않았다 | 점수표와 지적을 보고한다. 역검증 중이라면 `caught`가 false일 때 놓친 결함을 확인한다 |
 
 ## 기준 문서
 
@@ -73,7 +74,7 @@ description: 블로그 글을 새로 쓰거나 이미 쓴 글을 퇴고할 때, 
 
 ## 고칠 때
 
-- 흐름을 바꾸면 `node assets/dry-run.mjs` 를 먼저 돌린다. 에이전트를 부르지 않아서 비용이 없다.
+- 흐름을 바꾸면 `node assets/dry-run.mjs`와 `node --test assets/codex.test.mjs`를 돌린다. 두 검사 모두 에이전트를 부르지 않는다.
 - 역할이나 루브릭을 바꾸면 `probe` 로 약한 글을 넣어 여전히 걸러 내는지 본다.
 - 비평가에게 다른 사람의 지적과 몇 번째 원고인지를 알려 주지 않는다. 알려 주면 점수가 후해진다.
 - 고치기 전 글은 `revise` 모드의 사실 검수자와 재검 담당만 본다. 빠진 조건은 견줘 봐야 보이지만, 국문학자가 원문을 알면 어색한 문장도 이해돼 버린다.

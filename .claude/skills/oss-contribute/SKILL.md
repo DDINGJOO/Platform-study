@@ -52,16 +52,16 @@ description: 오픈소스 기여를 처음부터 끝까지 관리한다. 후보 
 
 - PR 본문 초안을 `pr-draft.md` 로 쓴다. 저장소 템플릿·관례를 따르고, 재현 방법과 되돌림 실패 결과를 짧게 넣는다.
 - 영문 초안 + 한국어 번역을 사람에게 보여 주고 승인받는다.
-- 올린 뒤 `pr-draft.md` 맨 위에 PR 링크를 적고, 노션 DB 를 동기화한다.
+- 올린 뒤 `pr-draft.md` 맨 위에 PR 링크를 적고, 개인 노션 변경안을 준비한다.
 
 ## 5. 추적
 
 ```bash
-python3 .claude/skills/oss-contribute/scripts/oss_tracker.py sync    # 개인 노션 「오픈소스 PR」 갱신
+python3 .claude/skills/oss-contribute/scripts/oss_tracker.py sync --dry  # 개인 노션 변경안 조회
 python3 .claude/skills/oss-contribute/scripts/oss_tracker.py stale   # 리뷰 없이 5일 지난 열린 PR
 ```
 
-"PR 체크" 요청에는 sync 결과에서 바뀐 것만 보고한다(새 리뷰, 상태 변화, 머지). 바뀐 것이 없으면 그렇게 말한다.
+"PR 체크" 요청에는 `sync --dry` 결과에서 바뀐 것만 보고한다(새 리뷰, 상태 변화, 머지). 바뀐 것이 없으면 그렇게 말한다.
 
 **핑 기준**: 마지막 활동이 내 것이고 5영업일 이상 반응이 없으면 핑 초안을 쓴다.
 - 이전에 내 PR 을 리뷰한 사람이 있으면 그 사람을 부른다. 없으면 CODEOWNERS·영역 담당을 찾는다.
@@ -88,6 +88,9 @@ python3 .claude/skills/oss-contribute/scripts/oss_tracker.py stale   # 리뷰 �
 **공개 저장소에 커밋할 때 거른다.** PR 원장 JSON(봇·도구 이름이 그대로 있다), 로컬 경로가 찍힌 빌드 로그, 작업 지시서는 커밋하지 않는다. `mask-check.py --extra ~/.config/blog-mask.txt` 를 통과시킨다.
 
 ## 7. 노션 (개인 노션만)
+
+변경안을 먼저 보여 주고 승인받은 범위에서만 쓴다. `sync`는 전체 변경안이 승인됐을 때만 실행한다.
+일부만 승인됐다면 해당 행만 반영한다. 로컬 추적기 설정이나 연결이 없으면 확인하지 못한 항목을 따로 보고한다.
 
 - 「프로젝트 관리」의 「오픈소스 기여」 상위 행 + 저장소별 하위 행. 새 저장소에 기여하면 하위 행을 만들고 `scripts/oss_tracker.py` 의 `PROJECT_OF` 에 추가한다(허용 목록이라 추가하지 않으면 추적되지 않는다).
 - 「오픈소스 PR」 DB: PR·이슈 한 건이 한 행. 상태·날짜·마지막 활동은 스크립트가, `다음 행동`·`기록`·`회고 글` 은 사람이 쓴다.

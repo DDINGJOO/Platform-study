@@ -68,6 +68,7 @@ description: 티스토리 글의 HTML 모양(종이 질감, 손글씨 제목, �
 티스토리는 깨진 태그에 관대하지 않다. 태그 짝과 가릴 정보를 저장소 루트에서 확인한다(폴더가 다르면 허용 목록을 못 읽는다):
 
 ```bash
+python3 .claude/skills/tistory-sketch-post/scripts/validate_html.py "<글.html>"
 python3 .claude/skills/writing-harness/assets/harness.py check "<글.html>"
 ```
 

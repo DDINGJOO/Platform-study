@@ -72,7 +72,9 @@ posts/
 labs/observability/   실습 코드 (샘플 앱, 관측 스택, 실습별 compose)
 tistory-series.json    시리즈 폴더 → 발행 제목 접두어
 tistory-manifest.json  파일 → 블로그 글 번호와 해시 (중복 발행 방지)
-.claude/skills/        작성·퇴고·발행 도구
+.claude/skills/        Claude Code와 Codex가 함께 쓰는 스킬과 검사 도구
+.agents/skills/        공용 스킬 폴더로 연결되는 Codex 탐색 경로
+.codex/skills/         기존 검사 명령과 호환되는 공용 스킬 경로
 .githooks/pre-commit   마스킹 검사
 ```
 
