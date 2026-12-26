@@ -1,4 +1,4 @@
-<!-- lead: 자바로 만든 서비스는 아픈 자리가 대체로 정해져 있어요. 공통 지표 여섯 개와 조건부 두 개를 어떤 순서로 쌓아야 하는지, 그 순서가 USE·RED 와 어떻게 맞물리는지, 지표마다 흔히 잘못 보는 지점을 정리했어요. -->
+<!-- lead: 같은 시간대에 주문 서버에서 잰 응답 시간 p99는 0.224초였는데 요청을 보낸 쪽에서는 4.09초였어요. 자바 서비스의 공통 지표 여섯 가지를 어떤 순서로 살펴봐야 이런 차이를 설명할 수 있을까요? -->
 <!-- tags: GC 다운타임, 힙 사용률, 파일 설명자, 조율된 누락, USE RED -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -35,21 +35,27 @@
   실습-3. 동시성을 올려 가며 USL 곡선을 맞춘다
 </div>
 
-<p>서비스를 새로 띄우고 대시보드를 만듭니다. 빈 화면 앞에서 제일 먼저 드는 생각은 "뭘 올리지"예요. CPU, 메모리, 요청 수, 에러 수. 떠오르는 대로 올리면 패널이 열두 개쯤 생기고, 그중 어느 것도 새벽 3시에 울려야 하는지 아닌지 모르는 채로 남습니다.</p>
+<p>주문 서비스에 요청을 몰아서 보냈더니 요청을 보낸 쪽에서 잰 응답 시간의 p99가 4.09초로 늘었어요. 그런데 같은 시각에 서버 쪽 p99는 평소와 같은 0.224초였어요. <b>서버가 이렇게 빨리 처리했다면 요청을 보낸 쪽은 어디서 그만큼 기다렸을까요?</b></p>
 
-<p>이때 필요한 건 목록이 아니라 순서예요. 패널을 하루에 열두 개 만들 일은 없고, 보통은 하나씩 늘려 가게 됩니다. 그러면 <b>무엇부터 올려야 가장 덜 후회하는가</b>가 실제 질문이 돼요.</p>
+<p>응답 시간을 짧은 순서로 늘어놓았을 때 99% 지점에 있는 값이 p99예요. 이번 실습에서는 서버가 응답 시간대별로 기록한 요청 건수를 바탕으로 서버 쪽 p99를 추정했어요. <a href="https://dding-shark.tistory.com/599">실습-2에서 기록한 두 그래프</a>가 벌어진 이유를 찾으려면 서버에서 언제부터 시간을 재는지, 그 전에 요청이 어디서 기다리는지 알아야 해요.</p>
 
-<p>1편은 경고를 <b>언제</b> 울릴지를 정했고, 2편은 경고와 화면이 <b>각자 무슨 일을 하는지</b>를 갈랐어요. 남은 건 <b>무엇에 거는가</b>입니다. 이번 편이 그 자리예요.</p>
+<p>새 서비스의 대시보드를 만들 때도 같은 순서로 살펴보면 돼요. CPU와 메모리까지 그래프를 열두 개쯤 그려 둬도 어느 값이 바뀌면 새벽 3시에 담당자를 깨워야 할지 정하기는 어렵잖아요. 그럼 <b>어떤 지표부터 화면에 올리고 어디에 경고를 걸면 좋을까요?</b></p>
 
-<p>다행히 이 질문에는 공개된 답이 반쯤 나와 있어요. <b>USE</b>는 자원 하나를 볼 때 사용률(utilization)·포화도(saturation)·에러를 보라고 하고, <b>RED</b>는 요청을 받는 서비스를 볼 때 요청률(rate)·에러(errors)·지속 시간(duration)을 보라고 합니다. 하나는 자원 쪽, 하나는 요청 쪽이에요. <span class="obsv-mark">자바로 만든 서비스는 이 둘에 동시에 걸쳐 있습니다.</span> 바깥에서 보면 요청을 받는 서비스고, 안에서 보면 힙과 CPU와 파일 설명자를 쓰는 자원 덩어리니까요.</p>
+<p><a href="https://dding-shark.tistory.com/449">1편에서 다룬 경고 시점</a>과 <a href="https://dding-shark.tistory.com/576">2편에서 나눈 경고와 대시보드의 역할</a>을 주문 서비스에 적용해 볼게요.</p>
 
-<h2>1. 왜 이 순서인가: 앞 지표가 다음 지표를 불러와요</h2>
+<h2>1. 요청이 얼마나 자주 실패하는지, 응답이 얼마나 늦는지부터 봐요</h2>
 
-<p>공통 지표는 여섯 개로 추려집니다. 에러, 레이턴시, 가비지 수집 다운타임, 힙 사용률, CPU 사용률, 파일 설명자. 자바로 만든 서비스라면 종류를 가리지 않고 전부 해당해요. 뒤에 비정상 트래픽과 배치·장기 실행 작업이 붙는데, 이 둘은 해당하는 애플리케이션에만 있으니 조건부로 떼어 둡니다.</p>
+<p>주문 요청이 실패하면 전체 요청 중 성공한 비율부터 구해요. 이렇게 사용자가 겪은 일을 숫자로 나타낸 값이 서비스 수준 지표(SLI)예요. 여기에 기간과 목표치를 붙여 ‘30일 동안 요청의 99.9%가 성공해야 한다’고 정하면 서비스 수준 목표(SLO)가 돼요.</p>
 
-<p>앞쪽 둘은 RED 쪽 얼굴이고 뒤쪽 넷은 USE 쪽 얼굴이에요. 에러와 레이턴시는 사용자가 겪는 것이고, GC 다운타임과 힙은 메모리라는 자원의 포화도와 사용률이며, CPU와 파일 설명자는 각각의 사용률입니다. <span class="obsv-mark">사용자가 먼저 느끼는 쪽부터 깔고, 그다음 그 증상을 설명해 줄 자원 쪽으로 내려가는 순서예요.</span> 그래서 하나가 다음 하나를 지목합니다. 레이턴시가 느린 이유를 찾으면 메모리 포화도가 나오고, 포화도를 보면 사용률이 궁금해지고, CPU 사용률의 한계를 인정하면 한도가 또렷한 파일 설명자가 남아요.</p>
+<p>이 목표라면 30일간 들어온 요청의 0.1%까지는 실패해도 돼요. 이만큼을 오류 예산이라고 해요. 최근 실패율이 1%라면 허용한 비율로 나눠 보세요. <b>1% ÷ 0.1% = 10배</b>예요. 이렇게 구한 <a href="https://sre.google/workbook/alerting-on-slos/">오류 예산 소진 속도</a>가 얼마나 높고 얼마나 오래 이어지는지 보고 경고를 걸어요. <a href="https://dding-shark.tistory.com/598">실습-1</a>에서는 실패율을 바꿔 가며 경고가 언제 울리는지 쟀어요.</p>
 
-<p>첫 걸음이 제일 싼 것도 이유가 있습니다. 에러 비중과 레이턴시는 계측기 하나에서 같이 나와요. 타이머 하나를 성공과 실패로 나눠서 재면, 실패한 실행의 비중이 곧 에러 빈도가 되고 동시에 레이턴시 분포도 제자리를 찾습니다. 섞어 재면 둘 다 틀어져요. 느리게 실패한 요청이 성공 쪽 분포에 섞여 들어가서, 에러 비중도 레이턴시 분포도 제 모양을 잃습니다. <span class="obsv-mark">계측기 하나로 지표 두 개를 얻는 자리가 여기뿐이라, 여기서 시작하는 게 가장 이득입니다.</span></p>
+<p>그런데 주문이 아무리 늦어도 결국 성공하면 성공률은 그대로예요. 이번에는 ‘30일 동안 주문 요청의 99.9%가 약속한 시간 안에 성공해야 한다’고 정해 볼게요. 호출한 쪽에서 최근 주문 요청 중 실패했거나 기한을 넘긴 요청을 한 건씩 세어 전체 주문 요청 수로 나눠요. 이 비율을 허용치인 0.1%로 나누면 앞에서처럼 소진 속도를 구할 수 있어요. <b>서버와 호출한 쪽의 p99 두 값만으로는 기한을 넘긴 요청이 몇 퍼센트인지, 지금 담당자를 깨워야 하는지 알 수 없어요.</b></p>
+
+<p>주문이 밀릴 때는 요청이 갑자기 몰렸는지도 궁금해요. 그래서 초당 요청이 몇 건 들어오는지(Rate), 그중 몇 건이 실패하는지(Errors), 응답하기까지 얼마나 걸리는지(Duration)를 함께 봐요. 세 영어 단어의 첫 글자를 따서 RED라고 불러요. 서버 타이머는 요청 처리가 끝나야 한 건을 기록해요. 일정 시간 동안 타이머에 새로 기록된 건수를 그 시간(초)으로 나누면 초당 평균 몇 건을 처리했는지 알 수 있어요. 요청이 밀릴 때는 같은 시간에 들어온 건수와 차이가 날 수 있어요. 성공과 실패도 구분해 기록하면 실패율을 계산하거나 성공한 요청의 응답 시간(레이턴시)만 따로 볼 수도 있어요.</p>
+
+<p>이제 늦어진 이유를 찾을 차례예요. 자원마다 얼마나 쓰고 있는지, 일이 얼마나 밀렸는지, 오류가 났는지 살펴봐요. 이 방법을 USE라고 하는데 사용률(Utilization), 포화도(Saturation), 오류(Errors)의 영어 이름에서 첫 글자를 하나씩 땄어요.</p>
+
+<p>자바 웹 서비스라면 공통 대시보드에 다음 여섯 가지부터 올려 보세요. <span class="obsv-mark">실패율과 응답 시간이 달라지면 타이머에서 당시 요청량도 확인하고 자원 쪽 그래프 네 개를 같은 시간대에 맞춰 봐요.</span> 자바 객체를 저장하는 메모리 공간을 힙이라고 해요. 힙에서 쓰지 않는 객체를 정리하느라 앱이 얼마나 오래 멈췄는지(GC 다운타임) 확인해요. 힙과 CPU를 얼마나 쓰는지, 파일이나 연결을 열 때 필요한 파일 설명자가 얼마나 남았는지도 살펴봐요. 실습-2에서는 주문 요청이 어디서 밀렸는지 알아보려고 여기에 톰캣이 쓰고 있던 작업 스레드 수와 부하 도구에서 잰 응답 시간도 함께 봤어요. 비정상 트래픽을 감시한다면 그림의 7번을, 오래 걸리는 작업을 돌린다면 8번을 추가로 살펴보세요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 362" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -58,25 +64,25 @@
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">쌓는 순서 (요청 쪽 먼저, 자원 쪽으로)</text>
+  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">실패율과 응답 시간을 먼저 보고 자원을 살펴봐요</text>
   <path d="M40 60 C 94 57, 149 63, 205 58 C 208 76, 207 92, 204 106 C 149 109, 94 103, 41 108 C 38 92, 39 76, 40 60 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="54" y="91" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">1. 에러</text>
-  <text x="46" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">타이머 하나를 성공/실패로 쪼갠다</text>
+  <text x="46" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">성공과 실패를 나눠 세요</text>
   <path d="M230 60 C 284 57, 339 63, 395 58 C 398 76, 397 92, 394 106 C 339 109, 284 103, 231 108 C 228 92, 229 76, 230 60 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="244" y="91" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">2. 레이턴시</text>
-  <text x="236" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">같은 타이머의 다른 얼굴</text>
+  <text x="236" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">같은 타이머로 잰 응답 시간</text>
   <path d="M420 60 C 474 57, 529 63, 585 58 C 588 76, 587 92, 584 106 C 529 109, 474 103, 421 108 C 418 92, 419 76, 420 60 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="434" y="91" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#4a7fb5">3. GC 다운타임</text>
-  <text x="426" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">메모리 포화도</text>
+  <text x="426" y="128" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">GC 정지 비율</text>
   <path d="M420 160 C 474 157, 529 163, 585 158 C 588 176, 587 192, 584 206 C 529 209, 474 203, 421 208 C 418 192, 419 176, 420 160 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="434" y="191" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#4a7fb5">4. 힙 사용률</text>
-  <text x="426" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">포화도 다음에 사용률</text>
+  <text x="426" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">GC 직후의 힙 사용률</text>
   <path d="M230 160 C 284 157, 339 163, 395 158 C 398 176, 397 192, 394 206 C 339 209, 284 203, 231 208 C 228 192, 229 176, 230 160 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="244" y="191" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#c07f18">5. CPU 사용률</text>
-  <text x="236" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">포화도로 재기 어렵다</text>
+  <text x="236" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">포화도는 재기 어려워요</text>
   <path d="M40 160 C 94 157, 149 163, 205 158 C 208 176, 207 192, 204 206 C 149 209, 94 203, 41 208 C 38 192, 39 176, 40 160 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="54" y="191" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#c07f18">6. 파일 설명자</text>
-  <text x="46" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">비용이 거의 들지 않는다</text>
+  <text x="46" y="228" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">남은 개수</text>
   <path d="M208 82 C 214 80, 220 84, 226 82" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrB1)"/>
   <path d="M398 82 C 404 80, 410 84, 416 82" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrB1)"/>
   <path d="M502 110 C 505 124, 500 138, 502 154" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrB1)"/>
@@ -86,23 +92,27 @@
   <text x="660" y="244" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">여기까지는 전부 공통</text>
   <path d="M150 268 C 206 265, 262 271, 320 266 C 323 283, 322 297, 319 310 C 262 313, 206 307, 151 312 C 148 297, 149 283, 150 268 Z" fill="#fdfaf3" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="7 5" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="164" y="296" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">7. 비정상 트래픽</text>
-  <text x="156" y="330" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">403 · 404 를 센다</text>
+  <text x="156" y="330" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">403·404 응답 건수</text>
   <path d="M390 268 C 446 265, 502 271, 560 266 C 563 283, 562 297, 559 310 C 502 313, 446 307, 391 312 C 388 297, 389 283, 390 268 Z" fill="#fdfaf3" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="7 5" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="404" y="296" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">8. 배치 · 장기 작업</text>
-  <text x="396" y="330" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">그런 앱에만 있다</text>
+  <text x="396" y="330" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">배치 작업이 있는 앱만</text>
   <path d="M110 212 C 118 232, 130 254, 146 266" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arrB1)"/>
-  <text x="350" y="352" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 앞 지표가 뒤 지표를 불러오는 순서다</text>
+  <text x="350" y="352" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">공통 지표 여섯 개에 서비스별로 필요한 지표를 더해요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. 공통 여섯 개가 먼저, 조건부 두 개가 나중</div>
 
-<h2>2. 레이턴시는 타이머가 켜지기 전 시간을 모릅니다</h2>
+<h2>2. 서버가 재기 전에 기다린 시간은 호출한 쪽에서 보여요</h2>
 
-<p>스프링부트가 자동으로 달아 주는 http.server.requests 타이머는 <b>서비스가 요청을 처리하기 시작하는 순간부터</b> 측정을 시작해요. 당연한 말 같지만 여기에 구멍이 있습니다. 요청 스레드 풀이 자주 포화되면 요청은 처리되기 전에 대기 상태에 머무르는데, 그 대기 시간은 타이머에 들어오지 않아요. 사용자는 기다렸는데 차트는 모릅니다.</p>
+<p>주문 서비스에서 요청을 처리하는 톰캣 작업 스레드를 20개로 제한하고 요청마다 200ms씩 지연을 줬어요. 평소처럼 초당 30건을 보내면서 부하 도구 k6로 45초 동안 초당 90건을 더 보내도록 설정했어요. 추가로 보내려던 요청 중 3,629건은 주문 서비스가 처리를 마쳤고, 422건은 k6가 보내지 못했어요. <a href="https://dding-shark.tistory.com/599">실습-2의 주문 서비스 기록</a>을 보면 부하를 늘린 지 4초 만에 스레드 20개가 다 바빠졌어요. 08:14:42에 직전 30초를 집계한 값이 앞에서 본 서버 p99 0.224초와 부하 도구 k6의 p99 4.09초예요. 같은 요청 하나를 양쪽에서 짝지어 잰 값은 아니에요.</p>
+
+<p>톰캣은 요청을 처리할 스레드를 미리 모아 둬요. 이 스레드 풀에 여유가 없으면 새 요청은 앞선 요청이 끝나길 기다려야 해요. 그런데 <a href="https://docs.spring.io/spring-boot/reference/actuator/metrics.html">스프링 부트의 서버 타이머</a>인 <code>http.server.requests</code>로는 애플리케이션이 요청 처리를 시작하기 전까지의 대기 시간을 잴 수 없어요. <span class="obsv-mark">스레드가 빌 때까지 오래 기다려도 일단 처리를 시작한 뒤 걸린 시간은 평소와 비슷할 수 있어요.</span></p>
+
+<p>주문 서버 앞에서 요청을 대신 전달하는 프록시를 쓴다면 여기서도 요청이 밀릴 수 있어요. 프록시가 주문 서버에 연결을 미리 맺어 두고 돌려 쓰는 경우를 생각해 볼게요. 이렇게 모아 둔 연결(프록시 풀)을 다 쓰고 있으면 연결이 빌 때까지 기다려야 해요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 조율된 누락 (coordinated omission)</div>
-  측정하는 쪽이 느려진 시스템과 보조를 맞춰 버려서, 가장 나빴던 구간이 기록에서 빠지는 현상입니다. 원래는 부하 생성기 이야기예요. 서버가 멈춘 동안 요청을 덜 보내 놓고 보낸 것만 재니까, 결과가 실제보다 좋게 나옵니다. 서버 쪽 타이머도 결이 같아요. 타이머가 <b>처리를 시작하는 순간</b> 켜지면 그 앞에서 기다린 시간은 애초에 측정 대상이 아니게 됩니다.
+  <div class="obsv-tt">📖 부하를 보내는 쪽에서도 느린 구간을 놓칠 수 있어요</div>
+  앞 요청의 응답이 와야 다음 요청을 보내는 방식이라면 서버가 느려질수록 부하 도구도 요청을 덜 보내요. 원래라면 한참 기다렸을 요청이 아예 기록에 없어서 결과가 실제보다 좋아 보일 수 있어요. 이걸 조율된 누락(coordinated omission)이라고 해요. 앞의 서버 사례에서는 요청을 보냈지만 대기 시간이 측정에서 빠졌어요.
 </div>
 
 <div class="obsv-fig">
@@ -116,44 +126,46 @@
   <text x="400" y="134" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#4a7fb5">요청 처리</text>
 
   <path d="M70 90 C 70 82, 74 80, 80 80 C 220 77, 420 83, 552 80 C 558 80, 562 82, 562 90" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="316" y="70" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">사용자가 기다린 시간</text>
+  <text x="316" y="70" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">호출한 쪽에서 잰 시간</text>
 
   <path d="M240 168 C 240 176, 244 178, 250 178 C 340 181, 460 175, 552 178 C 558 178, 562 176, 562 168" fill="none" stroke="#4a7fb5" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="400" y="202" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">http.server.requests 가 잰 시간</text>
-  <text x="150" y="202" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">여기가 통째로 빠진다</text>
+  <text x="400" y="202" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">http.server.requests가 잰 시간</text>
+  <text x="150" y="202" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">서버 타이머에서 빠져요</text>
 
   <path d="M44 222 C 44 230, 48 232, 54 232 C 240 235, 420 229, 584 232 C 590 232, 594 230, 594 222" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="318" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">http.client.requests, 나를 부르는 쪽이 잰 시간</text>
-  <text x="350" y="288" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">= 가장 나빴던 구간이 내 타이머에는 없다</text>
+  <text x="318" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">http.client.requests로 잰 시간</text>
+  <text x="350" y="288" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">호출한 쪽의 타이머에는 스레드를 기다린 시간도 포함돼요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 톰캣 스레드 풀이나 프록시 풀에서 기다린 시간은 서버 타이머 바깥에 있다</div>
 
-<p>보완책은 반대쪽에서 재는 겁니다. 호출하는 쪽의 http.client.requests 타이머를 보는 거예요. 여기서 클라이언트는 최종 사용자가 아니라 API 게이트웨이나 다른 마이크로서비스처럼 서비스를 호출하는 주체입니다. <span class="obsv-mark">내 타이머가 못 보는 네트워크 지연과 스레드 풀 경합을, 나를 부르는 쪽은 보고 있어요.</span></p>
+<p>외부 요청을 받아 주문 서비스로 보내는 API 게이트웨이나 주문을 요청한 다른 서비스에서 <code>http.client.requests</code>도 함께 보세요. 이렇게 호출한 쪽에서 응답 시간을 재면 요청과 응답이 네트워크를 오가는 시간과 주문 서버의 스레드를 기다린 시간까지 들어가요. 그래서 양쪽의 차이를 전부 스레드 대기 시간으로 볼 수는 없어요.</p>
 
-<p>호출자가 여럿이면 하나 더 조심할 게 있습니다. 호출받는 서비스가 모든 요청을 똑같은 시간에 처리하더라도, 호출자의 배포 존이나 리전이 다르면 각자에게 보이는 처리 시간이 달라요. 태그를 전부 집계하면 느린 쪽의 이상치가 평균에 묻힙니다. 그래서 프로메테우스의 <code>topk</code>로 clientName별 최댓값만 뽑아 임계값과 비교하면, 종합 성능과 별개로 특정 클라이언트의 이상 측정치가 보존됩니다.</p>
+<p>호출하는 서비스가 여러 지역에 흩어져 있다면 전체 평균을 내기 전에 지역별로 나눠 보세요. 한 지역에서만 늦어진 요청은 다른 지역과 합치면 눈에 잘 안 띄어요. 호출한 서비스와 지역을 구분할 수 있게 기록해 뒀다면 각각 응답 시간을 구하고 프로메테우스의 <a href="https://prometheus.io/docs/prometheus/latest/querying/operators/"><code>topk</code></a>로 그중 느린 쪽을 골라 볼 수 있어요.</p>
 
-<h2>3. 자바라서 목록에 들어온 둘: GC와 힙</h2>
+<h2>3. GC로 얼마나 멈췄는지 보고, 끝난 뒤에도 힙이 찼는지 확인해요</h2>
 
-<p>범용 목록에 자바 런타임 지표가 둘이나 들어온 이유는 결과 쪽에 있습니다. 가비지 수집이 멈춤 구간을 만들면 그 시간만큼 사용자 응답이 밀리고, 멈춤이 길어지는 추세는 'Out of memory'가 임박했다는 전조예요. 원인은 자바 특유의 사정이지만 증상은 응답 지연과 프로세스 종료입니다. USE 식으로 말하면 <b>메모리의 포화도</b>를 자바에서 가장 솔직하게 알려 주는 값이 GC 쪽에 있어요.</p>
+<p>스레드가 이미 요청을 처리하는 도중에도 응답이 늦어질 수 있어요. 자바 가상 머신(JVM)이 힙에서 더 쓰지 않는 객체를 정리하는 일을 가비지 컬렉션(GC)이라고 해요. JVM이 앱을 계속 실행하면서 객체를 정리하더라도 앱의 스레드를 한꺼번에 멈춰야 하는 구간(stop-the-world)이 있어요. 그동안 스레드가 하던 일도 멈추니 응답이 늦어질 수 있어요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 보조 GC와 주요 GC (minor / major)</div>
-  새 객체는 전부 이든 공간에 할당되고, 이 공간이 가득 차면 <b>보조 GC</b>가 일어나 살아남은 객체를 생존자 공간으로 옮깁니다. 오래 살아남은 객체는 지난 세대로 승격되고, 그쪽을 청소하는 것이 <b>주요 GC</b>예요. 허용 범위와 임계값은 둘을 나눠서 정해야 합니다.
+  <div class="obsv-tt">📖 새 객체와 오래 살아남은 객체를 나눠서 관리해요</div>
+  힙을 세대별로 나눠 쓰는 방식에서는 보통 새 객체를 젊은 세대의 이든(Eden) 영역에 둬요. 젊은 세대를 정리하는 보조 GC(minor GC) 때 살아남은 객체는 생존자 영역으로 옮기기도 해요. 오래 살아남으면 구세대에 들어가요. 수집기가 구세대를 정리하는 주요 GC(major GC)와 보조 GC를 구분해 기록한다면 어느 쪽에서 오래 멈췄는지 찾아보세요. 그때 들어온 요청도 늦어졌는지 함께 보고 경고가 필요한지 판단해요.
 </div>
 
-<p>볼 것은 두 가지입니다. 최대 다운타임, 그리고 가비지 수집에 쓴 시간의 비중이에요. 요즘 수집기는 상당 부분을 애플리케이션과 동시에 돌리지만, 멈춤 구간(stop-the-world)은 여전히 남고 그 시간은 그대로 잃어버린 시간입니다. 그래서 비중이 급격히 오를 때는 경고를 울려도 돼요.</p>
+<p>보조 GC가 매분 돌아도 한 번에 잠깐씩 멈췄다면 요청이 오래 밀리지 않을 수 있어요. 반대로 드물게 멈춰도 한 번이 길면 그때 들어온 요청은 오래 기다려요. 그래서 <b>한 번에 가장 길게 멈춘 시간과 전체 시간 중 멈춰 있던 비율</b>을 같이 봐요.</p>
 
-<p>여기서 숫자 감각을 한 번 교정하게 됩니다. <span class="obsv-mark">보조 GC가 매분 일어난다는 사실 자체는 놀랄 일이 아니에요.</span> 횟수가 많아도 한 번에 쓰는 시간이 짧으면 전체에서 차지하는 비중은 소수점 아래로 떨어집니다. 볼 것은 횟수가 아니라 비중이에요. 집계 함수가 약한 모니터링 시스템을 쓴다면 마이크로미터의 JvmHeapPressureMetrics가 이 비중을 미리 계산해 jvm.gc.overhead 게이지로 올려 줍니다. 되돌아보기 구간(기본 5분) 대비 GC로 멈춘 시간의 비율을 0에서 1 사이 값으로 주는 게이지예요. 지표 설명(description)은 "percent of CPU time"이라고 적고 있지만, Micrometer 1.17.1 소스가 실제로 더하는 값은 멈춘 GC 이벤트의 경과 시간(벽시계)이고 동시 수행 단계는 빠져요(실습-2에서 소스로 확인했어요).</p>
+<p>마이크로미터(Micrometer)의 <code>JvmHeapPressureMetrics</code>를 쓰면 이 비율을 직접 계산하지 않아도 돼요. <code>jvm.gc.overhead</code>에 기본으로 최근 5분 중 GC로 멈춘 비율이 0에서 1 사이로 나와요. 지표 설명에는 “percent of CPU time”이라고 적혀 있는데 <a href="https://dding-shark.tistory.com/599">실습-2에서 Micrometer 1.17.1 소스</a>를 확인해 보니 실제로는 GC 이벤트가 시작해서 끝날 때까지 흐른 시간을 더했어요. 앱과 동시에 실행한 단계는 뺐고요.</p>
 
-<p>이 비중에는 공개된 기준점이 하나 있어요. JVM 자신이 <b>전체 시간의 98%를 GC에 쓰면서 힙의 2%도 회수하지 못하는 상태</b>를 한계로 보고 OutOfMemoryError를 던집니다. 'GC overhead limit exceeded'가 그 메시지예요. 다만 98%는 이미 끝난 상태의 선입니다. <span class="obsv-mark">경고선은 그보다 훨씬 아래, 아직 되돌릴 수 있는 구간에 있어야 해요.</span></p>
+<p>그런데 이 값이 늦게 오를 때도 있었어요. 같은 실습에서 G1 수집기를 쓰는 결제 서비스의 메모리 부하를 세 단계에 걸쳐 높였어요. 마지막 3분 동안 <code>jvm.gc.overhead</code>는 0.009에서 0.097까지 올랐어요. 최근 5분을 기준으로 계산하니 앞 단계에서 멈춘 시간도 포함돼요. 오히려 부하를 거둔 직후에 밀렸던 GC 알림이 들어오면서 0.526으로 뛰었어요. 이 값에만 경고를 걸면 정작 응답이 밀릴 때는 놓칠 수 있어요.</p>
+
+<p><a href="https://docs.oracle.com/javase/8/docs/technotes/guides/vm/gctuning/parallel.html">오라클의 Java 8 Parallel GC 문서</a>에는 전체 시간의 98%를 넘게 GC에 쓰고도 힙의 2% 미만을 회수하면 <code>OutOfMemoryError</code>가 난다고 나와요. ‘GC overhead limit exceeded’라는 메시지를 볼 수 있는 상황이에요. 이건 해당 수집기가 메모리 부족으로 판단하는 조건이에요. 앞에서 본 5분 비율이 98%가 되기를 기다리면 대응하기엔 너무 늦어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 거대 할당 (G1 Humongous Allocation)</div>
-  G1 수집기에서 <b>한 힙 영역(region) 크기의 절반 이상</b>을 차지하는 객체가 할당됐다는 신호입니다. 이런 객체는 이든을 거치지 않고 연속된 빈 영역에 바로 들어가서 수집도 까다로워져요. jvm.gc.pause 메트릭의 cause 태그 값으로 드러납니다. 작아 보이는 입력도 가공 과정에서 메모리를 크게 쓸 수 있어서, 이 값이 보이면 데이터를 청크로 나누거나 스트리밍하도록 고치는 쪽을 검토합니다.
+  <a href="https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-g1-garbage-collector1.html">G1 수집기</a>는 힙을 여러 영역(region)으로 나눠요. 영역 하나의 절반 이상을 차지하는 큰 객체는 이든을 거치지 않고 구세대의 연속된 영역에 바로 둬요. <code>jvm.gc.pause</code>에서 GC 원인(<code>cause</code>)으로 <code>G1 Humongous Allocation</code>이 보이면 입력을 가공하면서 큰 객체를 만드는지 살펴보세요. 데이터를 잘게 나누거나 들어오는 대로 처리할 수 있는지도 같이 검토해요.
 </div>
 
-<p>힙 사용률로 넘어가면 함정이 하나 더 있습니다. <b>공간이 가득 차는 현상 자체는 문제가 아니에요.</b> JVM의 가비지 수집은 공간이 채워지는 대로 비우도록 설계돼 있으니까요. 진짜 문제는 가득 찬 상태가 유지되는 것입니다. 그래서 힙 소비량을 백분율로 그리고 고정 임계값을 거는 가장 직관적인 방법이, 가장 자주 헛울리는 방법이 돼요.</p>
+<p>힙 사용률이 높을 때도 정리하기 전과 후를 구분해야 해요. 새 객체가 쌓여 사용률이 올라도 GC가 끝날 때마다 충분히 내려간다면 다음 객체를 넣을 여유가 있어요. <span class="obsv-mark">GC가 끝난 뒤에도 빈자리가 거의 없을 때가 문제예요.</span> 사용률이 기준을 한 번 넘을 때마다 경고하면 둘을 구별하기 어려워요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 332" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -167,16 +179,18 @@
   <path d="M76 232 C 98 190, 110 140, 124 96 C 130 132, 133 182, 137 216 C 159 174, 173 128, 187 100 C 193 136, 196 184, 200 214 C 222 170, 237 124, 251 98 C 257 134, 260 182, 264 212" fill="none" stroke="#4a7fb5" stroke-width="2.6" stroke-linecap="round"/>
   <path d="M264 212 C 290 162, 304 118, 320 92 C 326 110, 329 130, 333 146 C 356 122, 372 100, 388 84 C 394 96, 397 108, 401 120 C 424 104, 442 92, 458 80 C 464 88, 467 96, 471 104 C 496 94, 520 84, 544 76" fill="none" stroke="#e5533c" stroke-width="2.8" stroke-linecap="round"/>
 
-  <text x="170" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">가비지 수집이 치우면 내려온다</text>
-  <text x="178" y="62" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">⚡ 여기서도 경고가 울린다</text>
-  <text x="446" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">바닥이 더는 내려오지 않는다</text>
+  <text x="170" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">GC 후 힙 사용률이 낮아져요</text>
+  <text x="178" y="62" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">잠깐 넘어도 경고가 떠요</text>
+  <text x="446" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">GC 후에도 사용률이 높아요</text>
   <path d="M430 258 C 434 236, 438 216, 442 198" fill="none" stroke="#b3502f" stroke-width="1.8" stroke-dasharray="6 5" stroke-linecap="round"/>
-  <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">= 가득 차는 것은 설계, 가득 찬 채로 있는 것이 장애</text>
+  <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">GC가 끝난 뒤 힙에 여유가 있는지 확인해요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 3. 넘는 횟수가 아니라 내려오지 않는 구간을 봐야 한다</div>
 
-<p>그래서 대안이 셋 나옵니다. 첫째는 롤링 카운트예요. 직전 5개 간격 중 3곳에서 임계값을 넘었을 때만 울리는 방식인데, 이 기능을 제공하는 모니터링 시스템이 많지 않습니다. 둘째는 수집 직후를 보는 겁니다. jvm.memory.usage.after.gc 게이지는 마지막 가비지 수집이 끝난 뒤 지난 세대의 사용량을 0에서 1 사이 비율로 알려 주는데, 이 값이 높다는 건 수집기가 충분히 치우지 못했다는 뜻이에요. 셋째는 두 지표를 묶는 방식입니다.</p>
+<p>잠깐 치솟는 값 때문에 자꾸 경고가 울리면 최근 5개 구간 중 3개 이상에서 기준을 넘었을 때 울리도록 바꿔 볼 수 있어요. GC가 끝난 뒤 구세대가 얼마나 찼는지 궁금하다면 <code>jvm.memory.usage.after.gc</code>를 보세요. 사용률이 0에서 1 사이로 나와요.</p>
+
+<p>최근에 힙을 많이 썼고 GC로 멈춘 시간도 길었을 때 경고하고 싶다면 두 조건을 묶어요. 아래는 각 지표의 기준을 a와 b로 두고 판단 순서를 적은 의사 코드예요.</p>
 
 <div class="obsv-code">경고 조건: 두 지표를 AND 로 묶는다
 
@@ -185,34 +199,38 @@
 
   A 와 B 가 동시에 참일 때만 경보</div>
 
-<p>여기서 중요한 건 a 와 b 의 숫자가 아니라 <span class="obsv-mark">같은 지표라도 단독으로 쓸 때와 묶어서 쓸 때 선을 다르게 잡아야 한다</span>는 점이에요. 단독 경고는 그것만으로 사람을 깨우니 보수적으로 높게 잡습니다. 반대로 다른 조건과 AND 로 묶이면 혼자서는 울리지 못하니, 더 공격적으로 내려 잡아도 됩니다. B의 <code>max_over_time</code>은 가비지 수집이 돌아 현재 사용량이 내려가도 지난 기간의 최댓값을 붙들고 있어요. "올라간 뒤 기준 시간 안에 내려오지 않았다"를 식으로 옮긴 셈입니다. 임계값을 못 정하겠으면 숫자를 미세 조정하는 대신 조건을 하나 더 거는 쪽이 낫습니다.</p>
+<p>실제 프로메테우스 쿼리(PromQL)에서는 <code>max_over_time((힙 사용률 계산식)[5m:])</code>처럼 <a href="https://prometheus.io/docs/prometheus/latest/querying/basics/#subquery">최근 5분을 지정하는 <code>[5m:]</code></a>를 함수 괄호 안에 넣어요. ‘힙 사용률 계산식’ 자리에는 사용 중인 힙 크기를 최대 힙 크기로 나누는 식을 넣으면 돼요.</p>
 
-<h2>4. CPU에는 정상값이 없어요</h2>
+<p>B는 최근 5분 사이에 힙 사용률이 한 번이라도 b를 넘었는지 봐요. GC 직후에 사용률이 뚝 떨어져도 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/"><code>max_over_time</code>으로 구한 최댓값</a>은 여전히 높을 수 있어요. <b>두 조건을 모두 만족해도 힙이 5분 내내 차 있었는지는 알 수 없어요.</b> 계속 높았는지 보려면 그동안 사용률이 가장 낮았을 때도 기준을 넘었는지 확인해요.</p>
 
-<p>CPU 사용량은 가장 흔히 보는 지표인데, 정작 "정상값"을 일반적으로 정하기가 가장 어렵습니다. 애플리케이션의 프로그래밍 모델에 따라 정상이 달라지기 때문이에요.</p>
+<p>두 조건을 묶으면 한쪽만 나빠졌을 때는 경고가 울리지 않아요. 두 현상이 함께 나타날 때만 대응해도 된다면 지표별로 따로 경고할 때보다 각 기준을 낮게 잡을 수 있어요. 자원 지표는 우선 요청이 느려진 원인을 찾는 데 써요. 한도에 이르기 전에 조치해야 한다면 자원 사용량이 지금 속도로 늘 때 한도까지 시간이 얼마나 남았는지 따져 보세요. 이상을 알아채고 조치를 마칠 시간까지 확보할 수 있게 경고 기준을 정해요.</p>
+
+<h2>4. CPU 사용률이 낮아도 요청은 밀릴 수 있어요</h2>
+
+<p>톰캣 스레드가 전부 바쁘면 CPU도 쉴 틈이 없을까요? 요청을 맡은 스레드가 다른 서비스의 응답을 기다린다면 그동안 CPU로 할 일은 별로 없어요. 그래도 그 스레드는 다음 요청을 받을 수 없어요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 포화도와 사용률 (saturation / utilization)</div>
-  USE 의 앞 두 글자예요. <b>사용률</b>은 자원을 지금 얼마나 쓰고 있는지이고, <b>포화도</b>는 처리하지 못해 밀려 대기 중인 양입니다. 둘 중 장애에 가까운 신호는 보통 포화도 쪽이에요. 그래서 메모리는 포화도를 먼저 보지만, 애플리케이션 안에서 CPU 대기 길이를 바로 꺼내 쓰기는 어려워서 CPU는 사용률로 대신 봅니다.
+  <div class="obsv-tt">📖 CPU 사용률과 포화도를 구분해요</div>
+  CPU가 얼마나 바쁜지 보려면 사용률을, CPU를 기다리는 작업이 얼마나 쌓였는지 보려면 포화도를 확인해요. 앱 안에서는 대기 중인 작업 수를 바로 파악하기 어려워서 우선 사용률을 봐요.
 </div>
 
-<p>톰캣에서 블로킹 서블릿 모델로 도는 마이크로서비스는 요청 하나가 스레드 하나를 붙듭니다. 그래서 바깥 호출을 기다리는 동안 CPU는 놀고, 스레드 풀이 먼저 바닥나요. 이런 앱은 CPU보다 메모리 포화도 쪽에서 먼저 신호가 납니다. 반면 네티 위에서 반응형 모델로 도는 서비스는 적은 스레드로 대기 중인 요청을 훨씬 많이 끌어안기 때문에, 인스턴스당 처리량이 커지고 CPU 사용률도 같이 올라가요. <span class="obsv-mark">이건 결함이 아니라 그 모델이 노린 결과입니다.</span></p>
+<p>이렇게 외부 호출이 끝날 때까지 스레드가 기다리는 방식을 블로킹이라고 해요. 반면 네티(Netty) 기반의 반응형 서비스에서는 응답을 기다리는 동안 같은 스레드가 다른 요청을 처리할 수 있어요. 그러면 서버 한 대가 처리하는 요청이 늘면서 CPU 사용률도 올라갈 수 있어요.</p>
 
-<p>그래서 같은 70%가 한쪽에서는 비정상이고 다른 쪽에서는 설계대로입니다. 블로킹 앱은 평소 사용률이 낮게 깔리니 여유 있는 고정선이 대체로 맞고, 반응형 앱은 평소 선이 어디쯤인지 먼저 관찰한 뒤에 그 위로 그어야 해요.</p>
+<p>가령 CPU 사용률이 70%라고 해 볼게요. 외부 응답을 기다리느라 평소 CPU를 적게 쓰던 서비스라면 무슨 일이 생겼는지 살펴볼 만해요. 평소에도 그만큼 쓰면서 요청을 잘 처리하는 서비스라면 같은 기준으로 경고할 이유가 없어요. <span class="obsv-mark">먼저 요청량이 지금과 비슷하면서 응답이 늦지 않았던 때를 찾아보세요. 그때와 지금의 CPU 사용률을 비교해 보세요.</span></p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 인스턴스를 줄이기 전에</div>
-  반응형 앱이 메모리를 별로 안 쓴다는 걸 보고 인스턴스 사양을 메모리에 맞춰 줄이는 건 자연스러운 선택이에요. 그런데 플랫폼이 <b>CPU를 메모리 양에 비례해 나눠 주는</b> 경우가 있습니다. 클라우드 파운드리가 그렇습니다. 컨테이너가 받는 CPU 지분이 선언한 메모리에 비례해 정해져요. 메모리를 줄이면 쓰지도 않던 메모리 대신 <b>쓰고 있던 CPU가 깎입니다.</b><br>
-  덧붙이면 프로세스 CPU 사용량 메트릭은 0에서 1 사이 값입니다. 그라파나라면 단위를 percent(0.0-1.0)로 지정해야 y축이 백분율로 읽혀요.
+  <div class="obsv-ct">⚠️ 메모리를 줄이기 전에 CPU 할당 방식도 확인하세요</div>
+  클라우드 파운드리처럼 메모리 신청량에 비례해 CPU 몫을 정하는 환경에서는 남는 메모리를 줄이다가 쓰고 있던 CPU 몫까지 줄어들 수 있어요.<br>
+  지표를 그래프로 그려 주는 그라파나에서 프로세스 CPU 사용률을 볼 때는 단위를 확인하세요. 값이 0에서 1 사이로 나온다면 단위를 <code>percent(0.0-1.0)</code>로 맞춰야 세로축에 백분율이 표시돼요.
 </div>
 
-<h2>5. 평소 안 보는 지표가 목록에 끼어 있는 이유</h2>
+<h2>5. 파일 설명자가 바닥나면 프로세스가 살아 있어도 새 연결을 못 받아요</h2>
 
-<p>공통 목록의 마지막은 파일 설명자입니다. 대시보드에서 좀처럼 보기 어려운 지표인데, 그래도 모든 애플리케이션에 달아 둘 값에 들어갑니다. 이유가 둘 있어요.</p>
+<p>서버 프로세스는 그대로 떠 있는데 새 연결을 받지 못하고 로그 파일도 열지 못한다면 어디부터 살펴봐야 할까요? 두 작업에 공통으로 필요한 게 파일 설명자예요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 파일 설명자 (file descriptor)</div>
-  프로세스가 연 자원에 붙는 번호표입니다. 실제 파일만이 아니라 네트워크 접속과 데이터베이스 연결도 하나씩 차지해요. 유닉스에서 <code>ulimit</code>으로 상한이 걸려 있고, 기본값이 1,024인 운영체제가 많습니다.
+  유닉스 계열 운영체제에서는 프로세스가 파일이나 네트워크 소켓을 열면 번호를 하나씩 붙여요. 그 번호가 파일 설명자예요. 데이터베이스와 통신할 때 쓰는 소켓에도 이런 번호가 붙어요. 아래는 셸에서 <code>ulimit -a</code>로 확인한 한도가 1,024일 때의 예예요.
 </div>
 
 <div class="obsv-code">$ ulimit -a
@@ -221,25 +239,30 @@ open files   (-n) 1024        &lt;- 지금 열린 수가 아니라, 동시에 �
 java.net.SocketException: Too many open files
 java.io.FileNotFoundException: /myfile (Too many open files)</div>
 
-<p>아래 두 줄이 상한에 닿았을 때 나오는 에러예요. 소켓을 더 받지 못하거나 파일을 더 열지 못합니다. 첫 번째 이유는 비용이에요. 마이크로미터가 process.open.fds와 process.max.fds 게이지를 주니까, 둘을 나눠 한도 대비 사용률로 보기만 하면 됩니다. 한도가 숫자로 박혀 있는 몇 안 되는 자원이라 <span class="obsv-mark">USE 의 사용률을 가장 정직하게 계산할 수 있는 지표</span>이기도 해요. 평상시 값은 대개 한도의 한 자릿수 퍼센트에 머물러서, 선을 넉넉히 잡아도 헛울림이 잘 나지 않습니다.</p>
+<p>맨 아래 두 줄은 <a href="https://man7.org/linux/man-pages/man2/getrlimit.2.html">파일 설명자 한도</a>에 걸렸을 때 볼 수 있는 예외예요. 첫 번째는 소켓을 열지 못했을 때, 두 번째는 파일을 열지 못했을 때 나와요. 파일을 찾지 못했다는 예외 이름만 보면 경로부터 확인하기 쉬운데 괄호 안에 <code>Too many open files</code>라고 적혀 있어요.</p>
 
-<p>두 번째 이유가 더 중요해요. <span class="obsv-mark">메모리 부족이나 치명적인 예외는 프로세스를 끝내 버리지만, 파일 설명자 고갈은 끝내지 않습니다.</span> 상한에 닿은 순간부터 새 연결을 못 받고 로그 파일도 못 열지만, 프로세스는 여전히 살아 있는 것처럼 보여요. 완만하게 나빠지는 게 아니라 선 하나를 넘는 순간 절벽처럼 끊기는데, 죽지 않으니 재시작도 걸리지 않습니다. 죽어 주는 장애보다 이쪽이 더 위험해요.</p>
+<p>문제는 새 연결을 받지 못해도 프로세스가 계속 돌 수 있다는 거예요. 프로세스가 종료돼야 재시작하는 환경이라면 이 상태로는 재시작도 안 돼요.</p>
+
+<p><a href="https://github.com/micrometer-metrics/micrometer/blob/main/micrometer-core/src/main/java/io/micrometer/core/instrument/binder/system/FileDescriptorMetrics.java">마이크로미터의 파일 설명자 지표</a>에 현재 열린 수(<code>process.files.open</code>)와 한도(<code>process.files.max</code>)가 나온다면 앞의 값을 뒤의 값으로 나눠 보세요. 셸에서 본 예시의 1,024 대신 <b>서비스 프로세스의 실제 한도</b>를 써야 얼마나 여유가 있는지 알 수 있어요. 한도에서 현재 열린 수를 빼면 앞으로 몇 개를 더 열 수 있는지 나와요. 열린 파일 설명자가 꾸준히 늘고 있다면 남은 개수를 최근 초당 증가량으로 나눠 보세요. 같은 속도로 계속 늘어도 경고를 받고 조치할 시간이 충분한지 가늠할 수 있어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 선을 긋는 네 가지 원칙</div>
-  &bull; 단독으로 울리는 조건은 높게, 다른 조건과 묶이는 조건은 낮게 잡아요<br>
-  &bull; 한도가 숫자로 정해진 자원(파일 설명자)은 고정 비율이 잘 먹힙니다<br>
-  &bull; 한도가 없는 자원(CPU)은 평소 선을 먼저 관찰한 뒤에 긋습니다<br>
-  &bull; 오르락내리락이 정상인 값(힙)은 넘은 횟수가 아니라 머무른 시간으로 봅니다<br>
-  어떤 숫자든 "여기서 시작해 보라"는 출발점이지 보편 상수가 아니에요. 고정 임계값이 시간을 어떻게 못 버티는지는 4편에서 이어집니다.
+  <div class="obsv-ct">💡 경고 기준을 정할 때 확인할 네 가지</div>
+  &bull; 두 조건을 묶기 전에 한쪽만 나빠져도 대응해야 하는지 확인해요.<br>
+  &bull; 파일 설명자는 프로세스 한도에 비해 얼마나 썼는지 봐요.<br>
+  &bull; CPU는 비슷한 요청량을 잘 처리할 때와 비교해요.<br>
+  &bull; 힙은 GC가 끝나고도 사용률이 높은지 확인해요.
 </div>
 
-<p>남은 둘은 조건부입니다. 비정상 트래픽은 403이나 404가 짧은 시간에 몰리는 걸 침입 시도로 보는 건데, 여기서는 <b>1편에서 SLI를 "좋은 이벤트 / 전체 이벤트"로 세웠던 비중의 원칙이 뒤집힙니다.</b> 비중이 아니라 건수로 봐요. 403이 초당 1만 건이면 평소 처리량이 초당 1만 5천이든 1천 5백만이든 일단 의심해야 하니까요. 비중으로 보면 처리량이 큰 시스템에서 이상이 묻힙니다. 배치와 장기 실행 작업은 다른 문제예요. 일반 타이머는 작업이 끝나야 기록을 남기기 때문에, 1시간이면 끝났어야 할 작업이 16시간째 돌고 있으면 그 16시간 동안 차트에는 아무것도 나타나지 않습니다. 진행 중인 작업의 경과 시간을 재는 타이머(LongTaskTimer)가 필요한 자리가 여기예요.</p>
+<h3>비정상 트래픽은 건수를, 오래 걸리는 작업은 진행 시간을 봐요</h3>
+
+<p><a href="https://dding-shark.tistory.com/449">1편</a>에서는 요청 중 얼마나 성공했는지 비율로 봤어요. 그런데 접근을 거부한 응답(403)이나 대상을 찾지 못한 응답(404)이 갑자기 몰린다면 건수도 따로 보세요. 예를 들어 403 응답이 초당 1만 건씩 나와도 전체 요청이 초당 1만 5천 건일 때와 1천 5백만 건일 때는 비율이 크게 달라요. 트래픽이 많은 서비스에서는 비율만 보면 403이나 404 응답이 갑자기 늘어도 알아채기 어려워요. 건수가 급증했다면 누군가 침입을 시도했는지도 확인해 볼 만해요.</p>
+
+<p>여러 건을 한꺼번에 처리하는 배치 작업은 언제 기록이 남는지도 중요해요. 평소 1시간 걸리던 작업이 16시간째 돌고 있어도 일반 타이머에는 아직 이번 실행 시간이 안 찍혀요. 16시간을 넘겨 더 오래 걸리더라도 작업이 끝나야 총 실행 시간이 기록되거든요. 기다리는 동안에도 얼마나 오래 돌고 있는지 보려면 마이크로미터의 <a href="https://docs.micrometer.io/micrometer/reference/concepts/long-task-timers.html">LongTaskTimer</a>를 써요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>필요한 건 지표 여덟 개의 목록이 아니라 순서였어요. 사용자가 먼저 느끼는 쪽(RED)을 깔고, 그 증상을 설명하는 자원 쪽(USE)으로 내려갑니다. 레이턴시 타이머는 스레드 풀에서 기다린 시간을 모르고, 힙은 가득 차는 게 아니라 가득 찬 채로 있는 것이 장애이며, 파일 설명자는 고갈돼도 프로세스를 죽이지 않습니다.</b><br><br>
-  지표마다 함정의 모양은 다르지만 방향은 하나예요. 숫자가 임계값을 넘었는지가 아니라, 그 숫자가 무엇을 섞어 놓았고 무엇을 빼놓았는지를 먼저 봐야 합니다.
+  <b>주문 서버의 응답 시간만 봤다면 스레드가 빌 때까지 기다린 시간을 놓쳤을 거예요.</b> 그래서 공통 대시보드에는 실패율과 응답 시간을 먼저 올리고, 같은 시각에 GC로 얼마나 멈췄는지, 힙과 CPU, 파일 설명자를 얼마나 썼는지 나란히 봐요.<br><br>
+  주문이 제때 성공해야 한다면 실패했거나 기한을 넘긴 요청의 비율로 오류 예산을 얼마나 빨리 쓰는지 계산해요. 응답이 늦을 때는 호출한 쪽과 서버가 각각 어디서부터 시간을 쟀는지 확인해요. 대기 시간이 빠져 있다면 CPU 사용률이 낮더라도 스레드가 다 찼는지 살펴보세요. <a href="https://dding-shark.tistory.com/578">4편에서는 평소 사용량이 달라지면 경고 기준을 어떻게 정할지</a> 살펴볼게요.
 </div>
 
 </div>

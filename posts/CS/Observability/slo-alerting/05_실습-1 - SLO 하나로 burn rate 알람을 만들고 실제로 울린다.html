@@ -1,4 +1,4 @@
-<!-- lead: Sloth로 SLO 파일 하나에서 burn rate 경고를 만들고 에러를 넣어 울렸어요. 창을 1/30로 줄여 1%는 6분 18초, 10%는 24초 만에 page가 울렸고, ticket이 먼저 오거나 늦게 온 이유를 쟀어요. -->
+<!-- lead: 요청의 1%가 실패하도록 설정했더니 근무 시간에 볼 경고가 당장 대응할 경고보다 먼저 울렸어요. 실패율을 10%로 올렸을 때는 에러가 멎은 뒤에야 근무 시간에 볼 알림이 왔어요. 두 번의 실험에서 경고가 울린 시각과 알림이 도착한 시각을 따로 쟀어요. -->
 <!-- tags: Sloth, burn rate, multi-window alert, Alertmanager, 에러 예산 -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -35,21 +35,27 @@
   실습-3. 동시성을 올려 가며 USL 곡선을 맞춘다
 </div>
 
-<p>에러율 1%를 주입하고 시계를 봤습니다. page 경고는 6분 18초 뒤에 울렸어요. 그런데 ticket 경고는 그보다 1분 30초 먼저 울렸고, 알림도 먼저 웹훅에 도착했습니다. 1편의 표대로라면 느린 쪽이 ticket이고, ticket은 page보다 늦게 와야 하는데요.</p>
+<p>요청의 1%가 실패하도록 앱을 설정하고 시계를 봤어요. 당장 대응할 경고(page)가 울리기까지 6분 18초가 걸렸는데, 근무 시간에 확인해도 되는 경고(ticket)는 그보다 1분 30초 먼저 울렸어요. 알림도 ticket부터 도착했어요.</p>
 
-<p>1편이 설명한 다중 창 burn rate 경고를 실제로 만들고 울려 봤어요. SLO 파일 하나로 Sloth가 규칙을 만들고, Prometheus와 Alertmanager에 넣은 뒤 에러를 주입해 경고와 알림 시각을 초 단위로 적었습니다. 30일 창은 기다릴 수 없어 시간을 30분의 1로 줄였고, 그래서 달라지는 점도 같이 적었어요.</p>
+<p><a href="https://dding-shark.tistory.com/449">1편에서 정한 경고 기준</a>에 따르면 ticket이 울릴지 판단할 때는 page보다 더 긴 구간의 에러율을 봐요. 그런데 어떻게 먼저 울렸을까요? 실패율을 10%로 올렸을 때도 ticket이 먼저 울렸는데 이번엔 에러가 멎은 뒤에야 ticket 알림이 왔어요.</p>
+
+<p>그래서 두 시각을 나눠서 볼게요. Prometheus가 조건을 확인해 경고를 울린 시각과, 그 소식을 웹훅으로 받아 기록한 시각이에요. 둘을 구분해야 경고가 일찍 울린 건지 알림이 늦게 온 건지 알 수 있어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; SLO 정의 파일 한 장에서 규칙이 몇 개, 어떤 모양으로 나오는가?<br>
-  &bull; 30일 창을 하루로 줄이면 무엇은 그대로고 무엇이 달라지는가?<br>
-  &bull; 에러율 1%와 10%에서 경고는 몇 초 만에 울리고, 알림은 언제 오는가?<br>
-  &bull; 에러를 멈추면 경고는 언제 꺼지고, 꺼졌다는 알림은 언제 오는가?
+  <div class="obsv-ct">🧭 두 기록을 맞춰 볼 때 확인할 것</div>
+  &bull; 요청이 얼마나 실패하면 누가 대응해야 할까요?<br>
+  &bull; 30일을 하루로 줄여도 경고 기준이 같은 이유를 계산해 봐요.<br>
+  &bull; 실패율을 1%와 10%로 바꿔 가며 어떤 조건이 먼저 맞았는지 찾아볼게요.<br>
+  &bull; 에러가 멎은 뒤에도 알림이 오는 이유는 해제 시각과 전송 기록을 맞춰 보면 알 수 있어요.
 </div>
 
-<h2>1. 실습 환경: 앱 하나, 경고 두 개, 수신기 하나</h2>
+<h2>1. 경고는 Prometheus에서 확인하고 알림은 웹훅에서 받아요</h2>
 
-<p>k6가 스프링 부트 앱의 <code>GET /api/work</code>에 초당 40건을 보내고, Prometheus가 2초마다 긁어요. 실패율은 실행 중에 <code>POST /chaos</code>로 바꿉니다. 경고는 Alertmanager를 거쳐 받은 시각을 찍는 파이썬 웹훅 수신기로 가요.</p>
+<p><a href="https://dding-shark.tistory.com/578">4편에서는 앞으로 얼마나 느려질지 예측하는 방법</a>을 살펴봤어요. 이번에는 1편에서 정한 기준으로 앱 하나의 에러 예산이 지금 얼마나 빨리 줄고 있는지 볼게요. 사용자가 <code>GET /api/work</code>를 호출했을 때 서버가 5xx로 응답하면 실패로 셌어요. 가용성은 전체 요청 가운데 서버가 5xx 이외의 코드로 응답한 요청의 비율로 재요. 이렇게 실제로 잰 지표를 SLI라고 해요. 여기에 기간과 목표치를 붙이면 서비스 수준 목표(SLO)가 돼요. 이번 실습에서는 <b>하루 동안 이 요청의 99.9% 이상에 5xx가 아닌 응답을 주자</b>고 정했어요.</p>
+
+<p>그러면 전체 요청의 0.1%까지 실패해도 목표를 지킬 수 있어요. 이만큼이 에러 예산이에요. 지금 에러율이 1%라면 허용한 비율의 10배죠. 이렇게 에러율을 허용 비율로 나눈 값이 예산을 쓰는 속도(burn rate)예요. 같은 양의 요청이 꾸준히 들어오면 예산을 10배 빠르게 써요.</p>
+
+<p>실습에서는 부하를 주는 도구인 k6로 스프링 부트 앱에 초당 40건씩 요청을 보냈어요. <code>POST /chaos</code>로 실패 확률을 바꾸면 앱이 그 확률에 따라 500을 돌려줘요. Prometheus는 2초마다 앱에서 요청 수를 읽어요. 경고가 울리면 Alertmanager가 알림을 보내고 파이썬 웹훅 수신기가 알림을 받은 시각을 기록해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 340" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -92,22 +98,22 @@
   <text x="640" y="300" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">/page /ticket</text>
   <text x="560" y="150" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">📊 Grafana가</text>
   <text x="560" y="172" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">burn rate를 그린다</text>
-  <text x="180" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">재는 것: 주입 시각 → firing → 수신 시각</text>
+  <text x="180" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">실패 확률 설정 → 경고 발생 → 알림 수신</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. SLO 파일 하나에서 규칙이 나오고, 경고는 웹훅 수신기까지 간다</div>
+<div class="obsv-figcap">그림 1. SLO로 경고 규칙을 만들고 웹훅에서 알림을 받기까지</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: Sloth</div>
-  SLO를 YAML로 적으면 Prometheus 기록 규칙과 경고 규칙을 만들어 주는 오픈 소스 도구입니다. burn rate 식과 창 조합을 손으로 쓰다 틀리지 않으려고 써요.
+  목표와 에러율 계산식은 들여쓰기로 항목 간의 관계를 나타내는 YAML 형식으로 적어요. 오픈 소스 도구인 Sloth는 이 파일을 읽어 Prometheus용 규칙을 만들어 줘요. 에러율을 얼마 동안 집계할지 정한 구간을 창이라고 하는데, 창마다 계산식을 손으로 쓰다가 실수할까 봐 Sloth를 썼어요.
 </div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: Alertmanager</div>
-  Prometheus가 보낸 경고를 묶고 거른 뒤 메일, 메신저, 웹훅으로 알림을 보내는 별도 프로세스입니다. Prometheus는 "조건이 참인가"까지만 판단해요.
+  Prometheus에서 경고를 받아 어떤 알림을 묶거나 거를지 정하고 메일이나 메신저, 웹훅으로 보내요. 이번에는 page와 ticket을 서로 다른 웹훅 주소로 보냈어요.
 </div>
 
-<p>쓴 버전은 아래와 같아요.</p>
+<p>당시 실습에 쓴 버전과 실행 환경이에요.</p>
 
 <div class="obsv-code">Sloth                 v0.16.0 (ghcr.io/slok/sloth)
 Prometheus            3.15.0
@@ -117,7 +123,9 @@ k6                    2.3.0
 Spring Boot           4.1.1 (Micrometer 1.17.1, Java 21)
 실행 환경             Docker Desktop, Apple M5 Pro</div>
 
-<p>실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/slo-01-burn-rate">GitHub 저장소의 labs/observability/slo-01-burn-rate</a>에 있어요. 아래 명령으로 띄우고, 경고 상태를 찍는 스크립트와 웹훅 로그를 각각 다른 터미널에 열어 둡니다.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/slo-01-burn-rate">실습 저장소</a>에 Sloth로 만든 규칙도 넣어 뒀어요. 아래에서 k6로 부하를 시작하는 네 번째 줄까지 실행하세요. 그런 다음 실습 폴더에서 터미널을 두 개 열어 주세요. 한쪽에선 파이썬 스크립트로 경고 상태를 보고 다른 쪽에선 웹훅 로그를 따라가면 돼요. 실패율은 4절에서 바꿀게요.</p>
+
+<p>당시와 비슷한 조건에서 비교하려면 정상 요청을 약 49분 동안 보낸 뒤 첫 실험을 시작하세요. 첫 번째 에러 주입을 멈춘 뒤에도 부하는 그대로 두고 약 14분 뒤에 두 번째 실험을 시작해요. 더 오래 기다리면 각 창에 남는 요청이 달라져요. 같은 시간만큼 기다려도 경고가 울리는 순서나 시각은 달라질 수 있어요. 에러를 넣거나 멈출 때마다 <code>date -u</code>로 명령을 실행한 시각을 적어 두세요. 웹훅 로그와 같은 기준인 협정 세계시(UTC)로 시각이 나와요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/observability/slo-01-burn-rate
@@ -128,9 +136,9 @@ docker compose logs -f webhook                 # 알림이 수신기에 도착�
 # 정상 트래픽을 48분 이상 흘린 뒤 4절의 주입 명령을 친다(긴 창을 채우려고)
 # Grafana: http://localhost:24030 → 대시보드 SLO / SLO burn rate</div>
 
-<h2>2. SLO 파일 한 장에서 규칙 17개가 나왔다</h2>
+<h2>2. 규칙 17개 중 경고는 page와 ticket 두 개예요</h2>
 
-<p>SLO 정의의 핵심은 이래요(<code>labels</code>, <code>description</code> 줄은 뺐어요). <code>/api/work</code> 요청의 99.9%가 5xx가 아니어야 한다는 내용입니다.</p>
+<p><code>sloth/slo.yaml</code>에서 <code>labels</code>와 <code>description</code> 일부를 뺀 내용이에요. 목표는 성공률 99.9%지만 경고를 울릴 때는 실패한 비율을 봐요. 그래서 같은 경로로 들어온 전체 요청을 분모(<code>total_query</code>)에, 그중 5xx로 응답한 요청을 분자(<code>error_query</code>)에 뒀어요.</p>
 
 <div class="obsv-code">version: "prometheus/v1"
 service: "slo-app"
@@ -146,40 +154,46 @@ slos:
       page_alert:   { labels: { severity: page } }
       ticket_alert: { labels: { severity: ticket } }</div>
 
-<p><code>{{.window}}</code> 자리에 Sloth가 창 길이를 하나씩 넣어 규칙을 만들어요. 창 옵션 두 개는 3절에서 설명할게요.</p>
+<p>직접 규칙을 다시 만들려면 아래 명령을 쓰세요. Sloth가 <code>{{.window}}</code>에 창 길이를 하나씩 넣어요. 어떤 창을 쓸지 정하는 옵션 두 개는 3절에서 볼게요.</p>
 
 <div class="obsv-code">docker run --rm -v $PWD/sloth:/sloth ghcr.io/slok/sloth:v0.16.0 generate \
   -i /sloth/slo.yaml --slo-period-windows-path=/sloth/windows --default-slo-period=1d \
   &gt; prometheus/slo-rules.yaml</div>
 
-<p>나온 파일은 202줄, 규칙은 17개였어요(<code>promtool check rules</code>). 창마다 에러 비율을 미리 계산해 두는 기록 규칙 8개(경고 창 7개와 SLO 기간 1일 창 1개. 12분 창은 page 느린 단과 ticket 느린 단이 같이 써요), 목표·예산·기간·현재 burn rate 같은 메타 기록 규칙 7개, 그리고 경고 규칙 2개예요. 기록 규칙은 <code>slo:sli_error:ratio_rate10s</code>처럼 창 길이가 이름에 붙고, 내용은 위의 두 쿼리를 나눈 식입니다.</p>
+<p>당시 생성한 파일은 202줄이었고 <code>promtool check rules</code>로 세어 보니 규칙이 17개였어요. 에러율을 계산해 저장하는 규칙이 8개, 목표와 예산, 기간, 현재 burn rate 등을 기록하는 규칙이 7개예요. 나머지 2개가 경고를 울려요.</p>
+
+<p>에러율 규칙 이름 끝에는 <code style="overflow-wrap:anywhere">slo:sli_error:ratio_rate10s</code>처럼 창 길이가 붙어요. 경고에 쓰는 창은 7개예요. page와 ticket 양쪽에서 12분 창을 같이 쓰거든요. 각 창에서 5xx 응답을 받은 요청 수를 전체 요청 수로 나눠 에러율을 구해요. 따로 있는 1일 규칙은 하루 동안 기록한 10초 창 에러율의 평균을 내요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 기록 규칙 (recording rule)</div>
-  PromQL 식을 정해진 간격마다 미리 계산해 새 시계열로 저장하는 Prometheus 규칙입니다. 경고 식이 긴 창의 <code>rate()</code>를 매번 다시 계산하지 않게 해 줘요.
+  Prometheus에서 쓰는 쿼리 언어가 PromQL이에요. <a href="https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/">기록 규칙</a>으로 PromQL 식을 주기적으로 계산해 두면 경고를 판단할 때마다 긴 창의 <code>rate()</code>를 다시 계산할 필요가 없어요.
 </div>
 
-<p>경고 규칙은 page와 ticket 하나씩입니다. page 쪽 식을 Prometheus 화면에서 펼쳐 보면 1편의 "두 창을 AND로 묶는다"가 그대로 들어 있어요. 빠른 단(2분 창과 10초 창이 둘 다 14.4배 초과)과 느린 단(12분 창과 1분 창이 둘 다 6배 초과)을 OR로 이어 한 경고로 만들었습니다.</p>
+<p>page가 울리는 경우는 두 가지예요. 에러가 급격히 늘면 최근 2분과 10초의 burn rate가 둘 다 14.4를 넘는지 봐요. 그보다 완만하게 늘어도 최근 12분과 1분에 각각 6을 넘으면 울려요. <b>각각의 긴 창과 짧은 창을 AND로 묶고, 두 쌍은 OR로 이었어요.</b> <a href="https://sre.google/workbook/alerting-on-slos/">구글 SRE 워크북</a>과 1편에서 본 방식이에요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/slo-alerting/images/lab-01/prometheus-alerts.png" alt="Prometheus 경고 화면. page 경고 식에 10초 창과 2분 창을 14.4배로, 1분 창과 12분 창을 6배로 비교하는 두 조건이 or로 묶여 있고, 상태는 FIRING이다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. 단 두 개를 OR로 묶은 page 경고. for 절이 없다</div>
+<div class="obsv-figcap">그림 2. 빠른 조건과 느린 조건 중 어느 쪽이든 한 쌍이 맞으면 page가 울려요</div>
 
-<p>식에 <b><code>for</code> 절이 없다</b>는 점은 6절에서 다시 볼게요.</p>
+<p>조건을 만족한 채로 얼마나 더 기다릴지 정하는 <code>for</code>가 없어요. 이게 경고가 꺼졌다 다시 울릴 때 어떤 차이를 만드는지 6절에서 볼게요.</p>
 
-<h3>에러가 0건이면 SLI가 0이 아니라 "없음"이 된다</h3>
+<h3>첫 500 응답이 나오기 전에는 에러율이 비어 있었어요</h3>
 
-<p>처음 파일에는 <code>error_query</code> 끝의 <code>or vector(0)</code>가 없었고, 정상 트래픽만 흘리자 기록 규칙과 오차 예산 잔량(<code>slo:period_error_budget_remaining:ratio</code>)이 전부 빈 결과였어요. Micrometer는 <code>status="500"</code> 시계열을 5xx가 처음 나올 때 만듭니다. 그 전에는 <code>sum(rate(...))</code>가 0이 아니라 빈 결과라, 나눈 값도 비어요. <code>or vector(0)</code>을 붙이자 0으로 찍혔습니다.</p>
+<p>처음에 정상 요청만 보냈을 때는 에러율도 남은 에러 예산(<code style="overflow-wrap:anywhere">slo:period_error_budget_remaining:ratio</code>)도 화면에 안 나왔어요.</p>
+
+<p>앱에서 지표를 기록하는 Micrometer는 응답 코드별로 요청 수를 따로 세요. 이때 응답 코드를 구분하려고 붙이는 <code>status="500"</code> 같은 이름과 값의 쌍을 레이블이라고 해요. Prometheus는 지표 이름과 레이블 조합이 같으면 측정값을 시간순으로 모아 한 시계열로 저장해요.</p>
+
+<p>앱이 처음으로 500 응답을 보낸 뒤에야 <code>status="500"</code>이 붙은 시계열이 생겼어요. 그전에는 분자의 <code>sum(rate(...))</code>가 빈 결과라서 나눗셈 결과도 비었어요. 위 파일처럼 <code>error_query</code> 끝에 <code>or vector(0)</code>을 붙였더니 정상 요청이 들어오는 동안 에러율이 0으로 찍혔어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: 새로 배포한 서비스의 SLO 화면이 비어 있다면</div>
-  에러 쿼리가 아직 생기지 않은 시계열을 고르는지 보세요. 그 상태로는 "예산 100% 남음"과 "수집 안 됨"을 구분할 수 없고, 경고도 비교할 값이 없어요.
+  먼저 전체 요청 수가 제대로 들어오는지 확인하세요. 분자에 0을 채워도 분모까지 비어 있으면 에러 예산이 100% 남았다고 볼 수 없어요. 경고를 판단할 값도 없고요.
 </div>
 
-<h2>3. 30일을 하루로 줄였다: 무엇이 그대로고 무엇이 다른가</h2>
+<h2>3. 30일을 하루로 줄여도 기준은 같지만 알림은 30배 빨라지지 않아요</h2>
 
-<p>Sloth 기본값은 30일 기간에 창 네 쌍이고 가장 긴 창이 3일이에요. 창 목록을 바꾸는 <code>AlertWindows</code> 형식으로 기본 목록(<code>google-30d</code>)을 복사해 <b>SLO 기간과 모든 창 길이를 30분의 1</b>로 줄였습니다.</p>
+<p>Sloth의 30일 기본 설정(<code>google-30d</code>)에는 창이 네 쌍 있고 가장 긴 창은 3일이에요. 실습에서 며칠씩 기다리기 어려워서 이 설정을 복사해 <code style="overflow-wrap:anywhere">sloth/windows/lab-1d.yaml</code>에 <code>AlertWindows</code> 형식으로 적었어요. 2절 명령에서 창 설정이 있는 폴더를 지정하고 기본 기간을 하루로 바꿨어요. 창 길이도 전부 30분의 1로 줄였어요.</p>
 
 <div class="obsv-code">               30일 기본 (긴 창 / 짧은 창)   실습 1/30 (긴 창 / 짧은 창)   예산 소진   burn rate
 page 빠른 단     1h   / 5m                    2m     / 10s                  2%         14.4
@@ -187,29 +201,35 @@ page 느린 단     6h   / 30m                   12m    / 1m                   5
 ticket 빠른 단   1d   / 2h                    48m    / 4m                  10%          3
 ticket 느린 단   3d   / 6h                    2h24m  / 12m                 10%          1</div>
 
-<p>Sloth는 burn rate 계수를 "기간 × 소진 비율 ÷ 긴 창"으로 계산하니, 소진 비율은 그대로 두고 기간과 창만 줄이면 계수 14.4, 6, 3, 1이 똑같이 나와요. 1편의 표는 세 단인데 Sloth에는 1일/2시간 ticket 단이 하나 더 있습니다.</p>
+<p>표 첫 줄을 계산해 볼게요. 긴 창인 1시간 동안 30일치 예산의 2%를 쓰는 속도는 <b>30일 × 2% ÷ 1시간 = 14.4배</b>예요. 하루치 예산의 2%를 2분에 써도 14.4배예요. 기간과 긴 창을 같은 비율로 줄였으니 나머지 기준도 6, 3, 1로 같아요. 1편 표에는 세 쌍이 있었는데 Sloth에는 ticket을 판단할 때 쓰는 1일과 2시간 한 쌍이 더 있어요.</p>
 
-<p>그대로인 것은 <span class="obsv-mark">"에러율 몇 %면 예산을 몇 배 속도로 태우는가"라는 판정 기준</span>입니다. 바뀌는 것은 세 가지예요.</p>
+<p>그런데 실습에서 잰 시간에 30을 곱하는 것만으로는 운영 환경에서 언제 알림이 올지 정확히 예측하기 어려워요. 세 가지를 따로 봐야 해요.</p>
 
-<p><b>첫째, 고정 지연은 30분의 1로 줄지 않습니다.</b> 스크레이프 2초, 규칙 평가 5초(기본 1분에서 줄였어요), <code>group_wait</code> 30초, <code>group_interval</code> 5분은 그대로라, 실습에서는 알림 지연이 운영보다 30배 크게 보여요.</p>
+<p><b>수집과 전송에 걸리는 시간은 그대로예요.</b> 앱에서 지표를 읽는 간격은 2초로 뒀고 규칙을 확인하는 간격은 기본 1분에서 5초로 바꿨어요. 알림을 보낼 때는 처음에 30초를 기다리고 그 뒤에는 5분마다 변경 사항을 확인해요. 이런 대기 시간이 창 길이에서 차지하는 비중은 30배로 커져요.</p>
 
-<p><b>둘째, 짧은 창의 요청 수가 30분의 1입니다.</b> 5분 창은 1만 2천 건이지만 10초 창은 400건이라, 1% 에러면 창마다 0건에서 11건 남짓까지 출렁여요. SRE 워크북이 저트래픽 서비스에서 다루는 문제를 창을 줄여서 만든 셈입니다.</p>
+<p><b>실패 확률을 같게 설정해도 짧은 구간에서 잰 에러율은 더 크게 오르내려요.</b> 초당 40건씩 5분이면 1만 2천 건인데 10초면 400건이에요. 실패 확률을 1%로 맞춰도 10초 동안 실패한 요청은 0건에서 11건 남짓까지 달라져요. SRE 워크북에서 다룬 요청이 드문 서비스와 비슷한 상황이 생겨요.</p>
 
-<p><b>셋째, 긴 창은 데이터가 그 길이만큼 쌓여야 찹니다.</b> 이번에는 정상 트래픽을 49분 흘리고 주입해서 2시간 24분 창이 반도 안 찬 상태였고, 이게 4절에서 ticket이 먼저 온 원인이에요.</p>
+<p><b>48분을 기다려도 가장 긴 창은 아직 덜 차요.</b> 1절의 실행 예시에 적힌 48분은 빠른 ticket 조건의 긴 창 길이예요. 실제로는 49분 뒤에 에러를 넣었는데 그때도 2시간 24분 창에는 정상 요청이 절반도 안 쌓였어요. 4절에서 ticket이 먼저 울린 이유가 여기에 있어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: group_wait와 group_interval</div>
-  Alertmanager가 알림을 묶어 보내는 시간 설정입니다. 새 경고 묶음이 생기면 <code>group_wait</code>(기본 30초)만큼 기다렸다가 첫 알림을 보내고, 그 뒤로는 묶음 안에 바뀐 게 있어도 <code>group_interval</code>(기본 5분) 간격으로만 다음 알림을 보내요. 해제 알림도 이 간격을 따릅니다.
+  Alertmanager가 새 경고 묶음의 첫 알림을 보내기까지 기다리는 시간은 <a href="https://prometheus.io/docs/alerting/latest/configuration/"><code>group_wait</code></a>로 정해요. 기본값은 30초예요. 이후에는 <code>group_interval</code>(기본 5분)마다 그 묶음에서 달라진 게 있는지 봐요. 경고가 풀렸다는 알림도 이때 보내요.
 </div>
 
-<h2>4. 에러율 1%: page는 6분 18초, 그런데 ticket이 먼저 왔다</h2>
+<h2>4. 실패율 1%에서 ticket이 먼저 울린 건 2시간 24분 창이 덜 차서예요</h2>
 
-<p>정상 트래픽을 49분 흘린 뒤 실패율을 1%로 올렸어요. 17분 40초 동안 4만 2,399건 중 439건이 실패했습니다(1.04%, burn rate 약 10). 빠른 단 14.4에는 못 미치고 느린 단 6은 넘는 장애예요.</p>
+<p>정상 요청을 49분간 보낸 뒤 실패 확률을 1%로 올렸어요. 아래에서 첫 명령으로 에러를 넣고 17분 40초 뒤에 두 번째 명령으로 멈췄어요. 그동안 4만 2,399건 중 439건이 실패했으니 실제 에러율은 1.04%, burn rate는 약 10이에요. 이 속도라면 page의 빠른 조건인 14.4에는 못 미치지만 느린 조건인 6은 넘어요.</p>
 
 <div class="obsv-code">curl -X POST 'localhost:24080/chaos?errorRate=0.01'    # 07:12:24 주입
 curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
 
-<p>감시 스크립트와 웹훅 로그를 시간순으로 합쳤어요(UTC).</p>
+<p>아래는 당시 경고 기록과 웹훅 로그를 UTC 기준으로 정리한 내용이에요. 당시 기록만으로는 경고 시각을 감시 스크립트의 어느 열에서 옮겼는지 확인하기 어려워요.</p>
+
+<p>직접 잴 때는 <code>firing</code>이 찍힌 줄 끝에서 해당 경고의 시작 시각을 찾으세요. page라면 <code>page.activeAt</code>, ticket이라면 <code>ticket.activeAt</code>을 보면 돼요. 이번 규칙에는 <code>for</code>가 없어서 Prometheus가 조건을 처음 만족했다고 기록한 시각이 곧 경고가 울린 시각이에요. 줄 맨 앞에는 스크립트가 경고 상태와 각 창의 burn rate를 다 읽고 나서 찍은 시각이 나와요.</p>
+
+<p>경고가 풀리면 목록에서 사라지니 직전 조회와 다음 조회 사이에 풀렸다는 것까지만 알 수 있어요. 스크립트는 한 번 조회를 마치고 1초를 더 기다리기 때문에 줄 앞의 시각과 실제 평가 시각이 다를 수 있어요. 웹훅 로그에는 경고 알림에 <code>firing</code>, 해제 알림에 <code>resolved</code>가 찍혀요.</p>
+
+<p> burn rate는 소수 첫째 자리까지 반올림해 표시하니 1.0으로 찍혀도 실제 값은 1을 넘을 수 있어요.</p>
 
 <div class="obsv-code">07:12:24  1% 주입
 07:17:12  ticket firing   (+4:48)   burn 12m=4.3  2h24m=1.0   ← 느린 ticket 단
@@ -226,15 +246,21 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/slo-alerting/images/lab-01/burn-rate-1pct.png" alt="Grafana 대시보드. 에러 1% 주입 동안 10초 창 비율은 0에서 3% 사이를 출렁이고, 12분 창 burn rate는 천천히 올라 6을 넘는다. 아래 상태 막대에 ticket이 page보다 먼저 빨갛게 켜지고 page에 짧은 끊김이 하나 있다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 3. 10초 창은 출렁이고, 12분 창은 천천히 6을 넘는다</div>
+<div class="obsv-figcap">그림 3. 10초 창의 값이 오르내리는 동안 12분 창의 burn rate가 서서히 올라 6을 넘었어요</div>
 
-<p><b>page가 6분 18초인 이유</b>: 에러율이 r이면 길이 W인 창의 비율은 주입 뒤 t분에 r × t ÷ W예요. 느린 page 단은 12분 창이 0.6%(6 × 0.1%)를 넘어야 합니다. 그 구간에 찍힌 짧은 창 burn rate가 11 안팎이었으므로 r ≈ 1.1%로 두면 t ≈ 6.5분이에요. 측정 6분 18초와 맞아요. 빠른 단은 울리지 못했어요(직후 2분 창 13.8).</p>
+<p><b>page가 울린 07:18:42</b>에는 1분 창이 12.5, 12분 창이 6.1이었어요. 둘 다 6을 넘었죠. 직후 2분 창은 13.8이라 빠른 조건에는 못 미쳤어요.</p>
 
-<p><b>ticket이 먼저 온 이유</b>는 3절의 셋째 항목이에요. 느린 ticket 단은 2시간 24분 창이 0.1%를 넘으면 되고, 창이 가득 찼다면 14.4분이 걸려야 합니다. 그런데 이 창에는 주입 전 데이터가 49분 치뿐이었고 <code>rate()</code>는 있는 데이터로만 비율을 내요. 주입 뒤 4.8분의 에러율을 같은 시각 12분 창 값(burn 4.3)에서 역산하면 약 1.08%이고, 1.08% × 4.8 ÷ (49 + 4.8) ≈ 0.096%, burn rate로 0.96이에요. 실제로 firing 시점에 찍힌 값은 1.0이라 계산이 4% 남짓 모자랍니다. 창 가장자리에서 <code>rate()</code>가 하는 보정이나 에러율의 출렁임으로 짐작하지만, 어느 쪽인지는 확인하지 못했어요. 방향은 분명합니다. 창이 가득 찼다면 같은 식으로 0.36이었을 거예요.</p>
+<p>6분 18초가 걸린 이유를 계산해 볼게요. 정상 요청으로 가득 찬 창에 초당 같은 수의 요청이 들어온다고 해 봐요. 창 길이가 W분이고 실패율을 r로 올린 뒤 t분이 지났다면, 창 전체가 새 요청으로 바뀌기 전까지 에러율은 대략 r × t ÷ W예요. 12분 창에서 넘어야 할 에러율은 6 × 0.1% = 0.6%예요. 당시 짧은 창의 burn rate가 11 안팎이어서 r을 1.1%로 잡으면 12분 × 0.6% ÷ 1.1% ≈ 6.5분으로 실측과 가까워요.</p>
 
-<h3>page가 울리자 ticket은 화면에서 사라졌다</h3>
+<p><b>ticket이 울린 07:17:12</b>에는 12분 창이 4.3이었어요. page 기준인 6에는 못 미쳐도 느린 ticket 기준인 1은 넘어요. 나머지 한쪽인 2시간 24분 창은 어땠을까요? 이 창이 정상 요청으로 가득 찬 상태에서 새 요청의 1%가 실패하기 시작한다고 해 봐요. 창 전체의 에러율이 0.1%에 이르기까지 14.4분이 걸려요. 실제로는 4분 48초 만에 울렸어요.</p>
 
-<p>Alertmanager 설정에는 같은 SLO의 page가 울리는 동안 ticket을 보내지 않는 억제 규칙을 넣어 뒀어요.</p>
+<p>주입 전에 쌓인 기록은 49분치였어요. <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#rate">Prometheus의 rate()</a>는 기록이 없는 앞부분까지 정상 요청으로 채우지 않아요. 12분 창의 burn rate가 4.3이었으니 에러를 넣은 뒤 4.8분 동안의 에러율을 거꾸로 계산하면 약 1.08%예요. 기록이 있는 시간으로 나누면 1.08% × 4.8 ÷ (49 + 4.8) ≈ 0.096%예요.</p>
+
+<p>burn rate로 바꾸면 0.96이에요. 창이 가득 찼다고 가정한 값인 0.36보다 훨씬 크지만 당시 화면에 찍힌 1.0보다는 4% 남짓 작아요. <code>rate()</code>가 창 양 끝에서 값을 보정한 탓인지 에러율이 오르내린 탓인지는 확인하지 못했어요.</p>
+
+<h3>page가 울려도 먼저 보낸 ticket 알림은 그대로 남아요</h3>
+
+<p>ticket 알림은 07:17:47에 벌써 도착했어요. 같은 SLO에서 page가 울리는 동안 ticket 알림을 막도록 설정했지만 page가 울린 건 07:18:42였어요. 이때부터 막을 수 있는 건 앞으로 보낼 알림이에요.</p>
 
 <div class="obsv-code">inhibit_rules:
   - source_matchers: [severity="page"]
@@ -243,13 +269,13 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 억제 규칙 (inhibit rule)</div>
-  어떤 경고가 울리는 동안 관련된 다른 경고의 알림을 막는 Alertmanager 규칙입니다. 경고는 계속 firing이고 알림만 나가지 않아요.
+  <a href="https://prometheus.io/docs/alerting/latest/configuration/#inhibit_rule">억제 규칙</a>에서 <code>equal</code>에 적은 레이블 값이 같아야 억제가 적용돼요. 여기서는 <code>sloth_slo</code>가 같은 page가 울리면 ticket은 계속 울려도 알림을 보내지 않아요.
 </div>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/slo-alerting/images/lab-01/alertmanager-inhibited.png" alt="Alertmanager 화면. page 묶음과 ticket 묶음에 경고가 하나씩 있고, ticket 경고 옆에 빨간 Inhibited 표시가 붙어 있다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 4. ticket은 살아 있지만 Inhibited. 이미 보낸 알림은 되돌리지 않는다</div>
+<div class="obsv-figcap">그림 4. ticket 알림을 막는 동안 Alertmanager에 Inhibited로 표시돼요</div>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -258,9 +284,9 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="26" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">에러율 1% 를 17분 40초 동안 넣었을 때 (실습 시간)</text>
+  <text x="350" y="26" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">실패 확률을 17분 40초 동안 1%로 설정한 실험</text>
   <path d="M50 52 C 120 50, 290 53, 398 51 L 398 64 C 290 66, 120 63, 50 65 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="1.8"/>
-  <text x="224" y="62" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#b3502f">에러 1.04% 주입 중</text>
+  <text x="224" y="62" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#b3502f">설정한 실패 확률 1% (실측 에러율 1.04%)</text>
   <text x="8" y="112" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">page</text>
   <path d="M174 98 C 250 96, 300 99, 346 97 L 346 118 C 300 120, 250 117, 174 119 Z" fill="#e5533c" fill-opacity="0.75" stroke="#b3502f" stroke-width="1.6"/>
   <path d="M351 98 C 370 97, 390 99, 407 97 L 407 118 C 390 120, 370 117, 351 119 Z" fill="#e5533c" fill-opacity="0.75" stroke="#b3502f" stroke-width="1.6"/>
@@ -268,7 +294,7 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
   <text x="8" y="182" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">ticket</text>
   <path d="M145 168 C 300 166, 480 169, 607 167 L 607 188 C 480 190, 300 187, 145 189 Z" fill="#e5a33c" fill-opacity="0.7" stroke="#c07f18" stroke-width="1.6"/>
   <path d="M174 192 C 260 191, 330 193, 407 192" fill="none" stroke="#8a8272" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round"/>
-  <text x="290" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">page 가 울리는 동안 억제됨</text>
+  <text x="290" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">page가 떠 있는 동안 ticket 알림 억제</text>
   <path d="M50 238 C 250 236, 450 239, 660 237" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrS2)"/>
   <text x="50" y="256" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">0</text>
   <text x="145" y="256" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#c07f18">4:48</text>
@@ -279,18 +305,22 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:30:04 중단</div>
   <text x="186" y="290" text-anchor="middle" font-size="15">📟</text>
   <text x="481" y="290" text-anchor="middle" font-size="15">✅</text>
   <text x="648" y="290" text-anchor="middle" font-size="15">✅</text>
-  <text x="172" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">울림 알림 +35초</text>
-  <text x="481" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">해제 알림 +3분 45초</text>
-  <text x="630" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">+2분 5초</text>
-  <text x="560" y="140" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">주입을 멈춘 뒤</text>
+  <text x="172" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">경고 발생 35초 뒤 알림 도착</text>
+  <text x="481" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">page 해제 알림 +3분 45초</text>
+  <text x="630" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">ticket +2분 5초</text>
+  <text x="560" y="140" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">오류 주입 중단 후 해제까지</text>
   <text x="560" y="160" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">page 28초, ticket 10분 38초</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 5. 울리는 데 6분, 꺼지는 데 28초. 알림은 그보다 늦게 왔다</div>
+<div class="obsv-figcap">그림 5. page는 6분 18초 만에 울렸고 에러를 멈추고 28초 뒤에 풀렸어요. 알림은 두 번 다 뒤늦게 왔어요</div>
 
-<h2>5. 에러율 10%: 24초 만에 울렸고, ticket은 장애가 끝난 뒤에 왔다</h2>
+<h2>5. 실패율 10%에서 page는 24초 만에 울리고 ticket 알림은 복구 뒤에 왔어요</h2>
 
-<p>12분 창이 비워진 뒤 실패율을 10%로 올렸어요. 3분을 계획했는데 중단을 늦게 쳐서 5분 16초 동안 1만 2,640건 중 1,257건이 실패했습니다(9.94%, burn rate 약 100).</p>
+<p>첫 번째 에러 주입을 멈추고 약 14분 뒤에 실패 확률을 10%로 올렸어요. 앞서 넣은 에러는 12분 창에서 빠졌지만 48분 창에는 남아 있었어요.</p>
+
+<p>이번에도 ticket이 14초 만에 먼저 울렸어요. 이때 48분 창의 burn rate는 4.0이었어요. 빠른 조건이 맞으려면 짝인 4분 창에서도 3을 넘어야 해요. 당시 기록에는 4분 창의 값도, 느린 조건에 쓰는 12분과 2시간 24분 창의 값도 없어서 어느 쪽 조건으로 울렸는지는 알 수 없어요.</p>
+
+<p>원래 3분 뒤에 멈출 계획이었는데 두 번째 명령을 늦게 실행해서 5분 16초 동안 에러를 넣었어요. 1만 2,640건 중 1,257건이 실패해 실제 에러율은 9.94%, burn rate는 약 100이었어요.</p>
 
 <div class="obsv-code">curl -X POST 'localhost:24080/chaos?errorRate=0.1'     # 07:44:08 주입
 curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:49:24 중단</div>
@@ -304,43 +334,53 @@ curl -X POST 'localhost:24080/chaos?errorRate=0'       # 07:49:24 중단</div>
 07:54:57  웹훅 /ticket firing        ← 장애가 끝나고 5분 33초 뒤
 07:55:09  웹훅 /page resolved        (해제 뒤 4분 42초)</div>
 
-<p>page까지 24초가 걸렸어요. 빠른 단의 2분 창이 1.44%를 넘으려면 이론상 0.0144 ÷ 0.0994 × 120초 ≈ 17.4초가 필요하고, 나머지는 고정 지연이에요. Sloth 규칙은 SLI 기록, 메타 기록, 경고의 세 그룹으로 나뉘고 그룹마다 따로 5초 간격으로 평가되니, 스크레이프(최대 2초), 기록 그룹 대기(최대 5초), 경고 그룹 대기(최대 5초)가 쌓여 최대 12초까지 더해질 수 있어요. 측정한 차이 6.6초는 그 범위 안이고, 이 몫은 창을 줄여도 줄지 않습니다. 운영 창(1시간)이었다면 같은 계산으로 약 8.7분입니다.</p>
+<p>이번에는 page가 울렸을 때 10초 창이 90.6, 2분 창이 16.5로 둘 다 14.4를 넘었어요. 2분 창의 에러율이 1.44%에 이르기까지 계산상 0.0144 ÷ 0.0994 × 120초 ≈ 17.4초가 걸려요. 30일 기본 설정의 1시간 창으로 계산하면 약 8.7분이에요.</p>
+
+<p>실제로 잰 24초와는 6.6초 차이가 나요. Sloth가 만든 규칙은 SLI 기록, 메타 정보 기록, 경고 세 그룹으로 나뉘고 Prometheus가 그룹마다 따로 5초 간격으로 평가해요. 앱에서 수치를 읽기까지 최대 2초, 에러율을 기록하고 경고를 평가하기까지 각각 최대 5초를 기다릴 수 있어요. 앞에서 구한 6.6초는 세 단계의 최대 대기 시간을 더한 12초보다 짧아요. 각 단계에서 실제로 얼마나 기다렸는지는 따로 재지 않았어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/slo-alerting/images/lab-01/burn-rate-10pct.png" alt="Grafana 대시보드. 10% 주입이 시작되자 10초 창 burn rate가 바로 100 근처로 뛰고 2분 창이 몇십 초 만에 14.4를 넘는다. 주입을 멈춘 뒤 1분 창이 먼저 0으로 내려가고 12분 창은 44에 머문다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 6. 빠른 장애는 짧은 창이 먼저 잡고, 끝난 뒤에도 짧은 창이 먼저 내려온다</div>
+<div class="obsv-figcap">그림 6. 에러를 넣을 때도 멈출 때도 짧은 창의 값이 먼저 바뀌었어요</div>
 
-<p>눈여겨볼 줄은 07:54:57의 ticket 알림이에요. 첫 알림 차례에는 page가 울리고 있어 억제됐고, page가 풀린 뒤 다음 <code>group_interval</code> 차례에 나갔어요. 에러가 멈춘 지 5분 33초 뒤입니다. ticket은 "예산을 썼으니 근무 시간에 보라"는 경고라 긴 창이 장애 뒤에도 그 사실을 기억하니, 설계대로의 동작이에요. <span class="obsv-mark">억제 규칙은 알림을 지우지 않고 page가 끝날 때까지 미룹니다.</span> ticket 알림 본문에 시작 시각(<code>startsAt</code>)을 넣어 두면 헷갈리지 않아요.</p>
+<p>ticket은 07:44:22에 울렸는데 첫 알림을 보내려고 30초를 기다리는 사이에 page도 울렸어요. 4절과 달리 첫 알림부터 막혔어요. page가 풀리고 나서도 ticket 조건은 여전히 맞았고 다음 전송 차례인 07:54:57에 알림이 왔어요. 에러를 멈춘 지 5분 33초 뒤였어요.</p>
 
-<p>k6 실행 시간을 compose로 넘기지 않은 실수로 부하가 07:52:51에 끝나서, 그 뒤의 ticket 해제 시각은 싣지 않았어요. 07:54:57과 07:55:09의 두 알림은 부하가 끝난 뒤에 나갔지만, 각각 07:44:22부터 이어진 ticket firing과 07:50:27의 page 해제를 group_interval 차례에 보낸 것입니다.</p>
+<p><span class="obsv-mark">억제가 풀린 뒤에도 ticket이 울리고 있으면 그때 알림이 올 수 있어요.</span> 에러 예산을 너무 빨리 쓰고 있으니 근무 시간에 확인하라는 경고를 뒤늦게 받은 셈이에요. 새로 장애가 난 건지 헷갈린다면 알림 본문에서 경고가 시작된 시각(<code>startsAt</code>)을 확인하세요.</p>
 
-<h2>6. 꺼지는 시간과 pending이 없다는 것</h2>
+<p>당시에는 k6 실행 시간을 Compose에 넘기지 않아 07:52:51에 부하가 끊겼어요. 그래서 그 뒤에 ticket이 언제 풀렸는지는 적지 않았어요. 부하가 끝난 뒤인 07:54:57과 07:55:09에 받은 알림은 각각 07:44:22부터 이어진 ticket과 07:50:27에 풀린 page에 관한 거예요. 지금 저장소의 Compose 설정에는 실행 시간을 180분으로 넣어 뒀어요.</p>
 
-<p>page 해제까지는 28초와 63초였어요. 1편 설명대로 짧은 창이 먼저 내려가 경고를 끕니다. 둘 다 느린 page 단이 마지막까지 참이었는데, 1% 실행에서는 1분 창이 10 안팎이라 6까지 내려오는 데 계산상 25초쯤, 10% 실행에서는 100 근처라 56초쯤 걸리고, 여기에 평가 지연이 더해져 28초와 63초가 됐어요. 해제 시간은 짧은 창 길이와 그 창에 쌓인 burn rate 크기가 같이 정합니다.</p>
+<h2>6. 두 실험 모두 1분 창의 burn rate가 6 이하로 내려가자 page가 풀렸어요</h2>
 
-<p>해제 <b>알림</b>은 그보다 3분 45초, 4분 42초 늦었어요. 첫 알림(07:19:17)에서 5분 배수가 되는 시각에만 다음 알림이 나가서, 07:30:32의 해제는 07:34:17에 실렸습니다.</p>
+<p>에러를 멈추고 page가 풀리기까지 1% 실험에서는 28초, 10% 실험에서는 63초가 걸렸어요. 2절에서 본 두 조건 중 하나라도 맞으면 page는 계속 울려요. 두 실험 모두 마지막에는 12분과 1분 창을 함께 보는 느린 조건만 남았어요. 1편에서 본 대로 짧은 쪽인 1분 창의 burn rate가 먼저 6 이하로 내려가면서 이 조건도 풀렸어요.</p>
+
+<p>같은 1분 창인데 왜 두 배 넘게 차이가 날까요? 처음에 burn rate가 10 안팎이면 6까지 내려오는 데 약 25초가 걸려요. 100에 가까우면 창에 남은 에러가 거의 다 빠져야 해서 약 56초가 걸리고요. 여기에 다음 평가까지 기다리는 시간도 더해져요.</p>
+
+<p>page가 풀렸다는 알림은 각각 3분 45초, 4분 42초 더 지나서 왔어요. 1% 실험에서 첫 알림을 받은 시각이 07:19:17이었어요. 그때부터 5분마다 Alertmanager가 보낼 알림이 있는지 확인해요. page는 07:30:32에 풀렸고 해제 알림은 다음 전송 시각인 07:34:17에 도착했어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: for 절과 pending</div>
-  Prometheus 경고 규칙에 <code>for: 5m</code>을 주면 조건이 5분 동안 계속 참이어야 firing이 되고, 그동안은 pending 상태로 기다립니다. <code>for</code>가 없으면 Prometheus 문서 표현대로 "Alerting rules without the <code>for</code> clause will become active on the first evaluation.", 곧 첫 평가에서 바로 활성이 돼요.
+  경고 규칙에 <code>for: 5m</code>을 넣으면 조건이 맞아도 일단 기다려요(pending). 5분 내내 조건이 맞아야 경고가 울려요(firing). <code>for</code>를 생략하면 처음 조건이 맞았을 때 바로 울려요. <a href="https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/">Prometheus 경고 규칙 문서</a>에도 이렇게 나와요. “Alerting rules without the <code>for</code> clause will become active on the first evaluation.”
 </div>
 
-<p>pending에서 firing으로 넘어가는 시각을 재려 했는데 pending은 한 번도 기록되지 않았어요. <code>count_over_time(ALERTS{alertstate="pending"}[2h])</code>는 빈 결과였고 firing 표본은 page 210개, ticket 486개였습니다. Sloth 경고에는 <code>for</code>가 없어 첫 평가에서 바로 firing이 돼요. 다중 창 AND가 이미 튀는 값을 거른다는 판단으로 보여요.</p>
+<p>처음에는 pending에서 firing으로 넘어가는 시각도 재려고 했어요. 그런데 <code>count_over_time( ALERTS{alertstate="pending"}[2h] )</code>로 조회하니 결과가 비었어요. firing 표본은 page 210개, ticket 486개였어요. 2절에서 확인했듯 이번에 만든 규칙에는 <code>for</code>가 없었어요.</p>
 
-<p>대신 그 대가가 그림 3 아래 상태 막대의 9초 끊김입니다. 07:27:33에 1분 창이 5.6으로 내려가자 page가 바로 풀렸고, 9초 뒤 6.0으로 돌아오자 다시 firing이 됐어요. Alertmanager는 그 사이 <code>group_interval</code> 차례가 없어서 알림을 보내지 않았지만, 경고의 시작 시각(<code>startsAt</code>)은 07:18:42에서 07:27:42로 바뀌었습니다. 해제 알림에 찍힌 시작 시각이 처음 울린 시각(07:18:42)보다 9분 늦은 이유예요.</p>
+<p>그림 3 아래쪽을 보면 page가 9초 동안 끊겼어요. 07:27:33에 1분 창의 burn rate가 5.6으로 내려가자 바로 풀렸고 07:27:42에 다시 울렸어요. 이때 표시된 값은 6.0이었어요. 그사이에 알림을 보낼 차례가 오지 않아 웹훅에는 아무 기록도 남지 않았어요.</p>
+
+<p>그런데 마지막 해제 알림을 열어 보니 <code>startsAt</code>이 처음 울린 07:18:42보다 9분 늦었어요. 잠깐 풀렸다 다시 울리면서 경고 시작 시각이 07:27:42로 바뀌었거든요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: Sloth 경고를 운영에 넣을 때</div>
-  &bull; 경고가 문턱 근처에서 끊겼다 붙었다 하면 <code>for</code>보다 <code>keep_firing_for</code>를 검토해요. 조건이 거짓이 된 뒤에도 정해진 시간 동안 firing을 유지해서, 시작 시각이 바뀌는 일을 줄여 줘요<br>
-  &bull; <code>group_interval</code>은 해제 알림을 최대 그만큼 늦춰요. "언제 끝났나"는 알림 도착 시각이 아니라 본문의 <code>endsAt</code>으로 보세요<br>
-  &bull; 새 서비스, Prometheus 데이터를 잃은 직후, 레이블이 바뀐 직후에는 긴 창이 덜 차서 ticket이 예민해요. 그 시기의 ticket은 그 점을 감안해서 읽어요
+  <div class="obsv-ct">💡 경고 기록과 알림 시각이 다르면 이렇게 확인해 보세요</div>
+  &bull; 기준 근처에서 자주 꺼졌다 켜지면 <code>keep_firing_for</code>를 검토하세요. <code>for</code>는 처음 울리기 전에 기다리고, <code>keep_firing_for</code>는 조건이 풀린 뒤에도 정해진 시간 동안 경고를 유지해요.<br>
+  &bull; 해제 알림은 다음 <code>group_interval</code>까지 기다릴 수 있어요. 경고가 언제 풀렸는지는 알림 본문의 <code>endsAt</code>을 보세요.<br>
+  &bull; 새 서비스를 띄웠거나 Prometheus 데이터를 잃었거나 레이블을 바꾼 직후라면 긴 창에 기록이 얼마나 쌓였는지 보세요. ticket이 예상보다 일찍 울릴 수 있어요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>SLO 파일 한 장에서 Sloth가 규칙 17개를 만들었고, 에러율 1%에서는 6분 18초, 10%에서는 24초 만에 page가 울렸다.</b> 시간은 30분의 1로 줄였지만 burn rate 계수는 그대로라 판정 기준은 같고, 고정 지연(평가 간격, group_wait, group_interval)과 창 안의 요청 수, 긴 창이 차는 데 걸리는 시간은 운영과 다르다.<br><br>
-  드러난 것은 판정 바깥의 일이었다. 덜 찬 긴 창 때문에 ticket이 먼저 왔고, 억제된 ticket은 장애가 끝난 뒤 도착했으며, for 없는 경고는 9초 끊기며 시작 시각을 잃었다. 경고는 식과 창과 알림 경로가 합쳐진 결과다.
+  <b>SLO 하나로 만든 규칙 17개를 적용했더니 page가 울리기까지 실패율 1%에서는 6분 18초, 10%에서는 24초가 걸렸어요.</b> 기간과 창 길이를 30분의 1로 줄여도 burn rate 기준은 같았어요. 다만 창 안에 쌓이는 요청 수가 달라지고 수집과 평가, 알림을 기다리는 시간은 그만큼 줄지 않았어요.<br><br>
+  두 번 다 ticket이 먼저 울렸지만 이유를 설명할 수 있는 건 첫 번째예요. 1% 때는 가장 긴 창에 정상 요청이 덜 쌓여 있었어요. 10% 때는 48분 창에 이전 에러가 남아 있었다는 기록만으로 어느 조건이 맞았는지 알 수 없어요.<br><br>두 번째 ticket 알림은 page에 막혔다가 에러가 멎은 뒤에야 왔어요. 첫 실험에서 page가 9초 동안 끊긴 일은 웹훅 로그에 아예 없어요. 경고가 언제 울리고 풀렸는지 보려면 Prometheus의 경고 기록도 함께 확인하세요.
 </div>
+
+<p>이번에는 앱 하나에 초당 40건씩 요청을 보내며 경고와 알림 시각을 쟀어요. 여러 자바 서비스에서 같은 지표를 한눈에 보는 방법은 <a href="https://dding-shark.tistory.com/599">실습-2의 공통 SLI 대시보드</a>에서, 동시에 처리할 요청을 늘리면 처리량이 어떻게 달라지는지는 <a href="https://dding-shark.tistory.com/618">실습-3의 부하 실험</a>에서 살펴봐요.</p>
 
 </div>
