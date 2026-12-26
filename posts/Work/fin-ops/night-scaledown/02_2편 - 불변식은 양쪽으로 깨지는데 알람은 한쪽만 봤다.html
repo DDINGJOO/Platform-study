@@ -1,5 +1,5 @@
 <!-- tags: CloudWatch, 축소 보호, GroupDesiredCapacity, GroupInServiceInstances -->
-<!-- lead: ECS 태스크와 서버의 야간 예약을 맞춰도 축소 보호가 풀리지 않으면 서버가 남을 수 있어요. 배치 실패 알람이 감지하지 못하는 이 상황을 ASG 목표 용량과 실제 인스턴스 수를 비교해 감지하도록 했어요. -->
+<!-- lead: 밤에 태스크를 2개로 줄여도 서버가 3대 남으면 비용은 그대로예요. 배치 실패 알람으로는 이 상황을 알 수 없어서 서버가 목표보다 많은 상태가 30분 이어지면 알림을 받도록 했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -26,13 +26,21 @@
   <b>2편. ECS 야간 축소 후 남는 서버를 ASG 지표로 감지하기</b> &larr; 지금 이 글
 </div>
 
-<p>서버에만 걸려 있던 야간 예약을 ECS 태스크에도 추가했어요. 자정에 태스크를 2개로 줄이고 아침에 3개로 되돌리되, 서버가 줄고 늘어나는 시각과 순서를 맞춰야 했어요.</p>
+<p>밤에 서버를 3대에서 2대로 줄이려는데 3대가 그대로 남았다고 해 볼게요. 이때 Amazon ECS에서 앱을 실행하는 단위인 태스크도 2개만 필요하다면 어떨까요? 서버 3대 중 두 대에 태스크를 하나씩 띄우면 나머지 한 대는 비어 있어요. 배치에는 문제가 없는데 줄이려던 서버 비용은 그대로인 거예요.</p>
 
-<p>태스크 예약, 서버 예약, 종료 보호의 세 가지를 적용했어요. 다만 종료 보호가 예상대로 해제되지 않으면 서버가 줄지 않을 수 있었어요. 기존 배치 실패 알람으로는 이 상황을 감지할 수 없어 별도 알람을 추가했어요.</p>
+<p><a href="https://dding-shark.tistory.com/491">1편</a>에서는 반대로 서버가 한 대 모자라서 태스크를 다 띄우지 못했어요. 당시에는 같은 서비스의 태스크를 서버 한 대에 하나씩만 띄울 수 있었어요. 그런데 서버를 2대로 줄인 뒤에도 ECS는 태스크 3개를 띄우려고 했어요.</p>
 
-<h2>1. 밤에는 태스크부터, 아침에는 서버부터 조절하기</h2>
+<p>그래서 서버 수를 조절하는 오토 스케일링 그룹(Auto Scaling Group, ASG)과 ECS 설정을 세 군데 바꿨어요.</p>
+<ul>
+  <li>서버에만 있던 야간 예약을 ECS에도 추가해 밤에는 태스크를 줄이고 아침에는 다시 늘려요.</li>
+  <li>밤에는 태스크가 끝날 수 있도록 서버를 줄이는 시각을 늦춰요. 아침에는 서버가 미리 준비되도록 서버를 늘리는 시각을 앞당겨요.</li>
+  <li>ASG가 서버 수를 줄일 때 태스크가 실행 중인 서버는 종료하지 않도록 설정해요.</li>
+</ul>
+<p>그런데 마지막 조치 때문에 빈 서버까지 남을 수 있었어요. 그래서 배치 실패 알람과 별개로 서버가 목표보다 많이 남았을 때 울리는 알람을 추가했어요.</p>
 
-<p>이 구성에서는 태스크 예약과 서버 예약 사이에 간격을 뒀어요. 밤에는 태스크를 먼저 줄이고 서버를 줄여요. 아침에는 서버를 먼저 늘려 태스크가 실행될 용량을 준비해요.</p>
+<h2>1. 밤에는 태스크를 10분 먼저 줄이고 아침에는 서버를 10분 먼저 늘리도록 예약했어요</h2>
+
+<p>원래는 자정에 서버부터 줄였어요. 그러면 그 위에서 돌던 태스크도 같이 멈춰요. 바꾼 일정에서는 00:00에 ECS의 목표 태스크 수를 3개에서 2개로 낮추고 00:10에 ASG의 목표 서버 수를 3대에서 2대로 낮춰요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -42,54 +50,56 @@
       </marker>
     </defs>
     <g stroke-linecap="round" stroke-linejoin="round">
-      <text x="38" y="38" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#8a8272">밤: 태스크를 먼저 줄인다</text>
+      <text x="38" y="38" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#8a8272">밤에는 태스크 목표부터 낮춰요</text>
 
       <path d="M52 52 C 122 49, 192 54, 258 50 C 261 74, 260 92, 259 112 C 192 115, 122 111, 54 113 C 51 92, 52 70, 52 52 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
-      <text x="155" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">00:00  태스크 3 → 2</text>
-      <text x="155" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">태스크 종료 후 서버 하나가 빈다</text>
+      <text x="155" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">00:00 목표 3개→2개</text>
+      <text x="155" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">태스크가 끝나기를 기다린다</text>
 
       <path d="M264 82 C 300 79, 330 84, 366 81" fill="none" stroke="#3d3a34" stroke-width="2.2" marker-end="url(#pb1)"/>
       <text x="315" y="70" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">10분</text>
 
       <path d="M372 52 C 442 49, 512 54, 578 50 C 581 74, 580 92, 579 112 C 512 115, 442 111, 374 113 C 371 92, 372 70, 372 52 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
-      <text x="475" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">00:10  서버 3 → 2</text>
-      <text x="475" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">빈 서버를 종료한다</text>
+      <text x="475" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">00:10 목표 3대→2대</text>
+      <text x="475" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">빈 서버도 보호가 풀려야 종료 가능</text>
 
       <path d="M40 144 C 240 140, 460 148, 664 143" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
-      <text x="38" y="182" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#8a8272">아침: 서버를 먼저 늘린다</text>
+      <text x="38" y="182" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#8a8272">아침에는 서버 목표부터 높여요</text>
 
       <path d="M52 196 C 122 193, 192 198, 258 194 C 261 218, 260 236, 259 256 C 192 259, 122 255, 54 257 C 51 236, 52 214, 52 196 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
-      <text x="155" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">05:50  서버 2 → 3</text>
-      <text x="155" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">서버 용량을 먼저 확보한다</text>
+      <text x="155" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">05:50 목표 2대→3대</text>
+      <text x="155" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">서버가 준비되기를 기다린다</text>
 
       <path d="M264 226 C 300 223, 330 228, 366 225" fill="none" stroke="#3d3a34" stroke-width="2.2" marker-end="url(#pb1)"/>
       <text x="315" y="214" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">10분</text>
 
       <path d="M372 196 C 442 193, 512 198, 578 194 C 581 218, 580 236, 579 256 C 512 259, 442 255, 374 257 C 371 236, 372 214, 372 196 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
-      <text x="475" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">06:00  태스크 2 → 3</text>
-      <text x="475" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">준비된 서버에서 실행한다</text>
+      <text x="475" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">06:00 목표 2개→3개</text>
+      <text x="475" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">새 서버에 태스크 배치 시도</text>
 
       <text x="350" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">밤에는 태스크 → 서버, 아침에는 서버 → 태스크</text>
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 1. 태스크 종료와 서버 준비에 필요한 시간을 예약 사이에 둬요</div>
+<div class="obsv-figcap">그림 1. 밤에는 태스크가 끝날 때까지, 아침에는 서버가 준비될 때까지 기다릴 수 있도록 두 작업을 10분 간격으로 예약했어요.</div>
 
-<p>밤에는 태스크가 종료된 뒤 빈 서버를 줄여야 실행 중인 태스크가 함께 종료되는 일을 피할 수 있어요. 아침에는 서버가 준비되기 전에 태스크를 늘리면 배치할 용량이 부족해 알람이 발생할 수 있고요. 두 예약 사이에 둔 간격은 각각 10분이에요.</p>
+<p>아침에는 순서를 뒤집었어요. 태스크부터 늘리면 새 서버가 뜰 때까지 또 배치에 실패할 수 있거든요. 그래서 05:50에 서버를 3대로 늘리도록 예약하고 06:00에 태스크 목표를 3개로 되돌려요. 밤에도 아침에도 두 예약 사이에 10분씩 뒀어요.</p>
 
-<h2>2. 태스크와 서버의 종료 대상이 다를 수 있어요</h2>
+<h2>2. 10분을 기다려도 ASG가 빈 서버를 고른다는 보장은 없어요</h2>
 
-<p>예약 시각을 맞춰도 종료 대상이 일치한다는 보장은 없었어요. 자정에 태스크가 줄어 서버 하나가 비더라도, ASG(Auto Scaling Group)가 그 서버를 종료 대상으로 고르는지는 별도 문제예요.</p>
+<p>자정에 태스크 하나가 끝나서 서버 한 대가 비었어요. 10분 뒤에 ASG가 그 서버를 골라서 종료할까요?</p>
 
-<p>처음에는 "1/3 확률로 맞고 2/3 확률로 틀리겠네"라고 생각했어요. 하지만 서버를 무작위로 고르는 구성이 아니어서 그런 확률을 적용할 근거가 없었어요.</p>
+<p>처음에는 "1/3 확률로 맞고 2/3 확률로 틀리겠네"라고 생각했어요. 그런데 ASG가 세 대 중 한 대를 무작위로 뽑는 게 아니니 이렇게 확률을 계산할 근거가 없었어요.</p>
 
-<p>ECS와 ASG는 서로 다른 기준으로 종료 대상을 골라요.</p>
+<p>AWS에서는 한 지역 안에서도 데이터센터를 물리적으로 떨어진 여러 구역으로 나눠요. 각 구역을 가용 영역(AZ)이라고 해요. 예를 들어 ECS 서비스의 <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-placement-strategies.html">기본 배치 전략인 <code>spread</code></a>를 쓰면 태스크를 줄일 때도 가용 영역마다 태스크가 고르게 남도록 종료할 태스크를 골라요.</p>
+
+<p>ASG는 먼저 가용 영역마다 서버 수가 비슷한지 살펴요. 그다음에 <a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html">종료 정책</a>에 따라 서버를 고르는데, 당시 기록에 따르면 후보 중 가장 최근에 띄운 서버를 우선했어요.</p>
 
 <div class="obsv-code">ECS   종료할 태스크를 고른다   AZ 균형 등 자체 판단
 ASG   종료할 서버를 고른다     종료 정책 — 가장 최근에 뜬 것</div>
 
-<p>아래는 아침 이후 서버 교체나 태스크 재배치가 없었다고 본 구성이에요. 가장 최근에 시작된 서버는 아침에 추가한 3번째 서버예요. 서버마다 같은 서비스의 태스크를 하나씩만 놓는 배치 제약 때문에, 기존 두 대에 태스크가 있는 상태라면 아침에 추가한 태스크는 새 서버에 배치돼요.</p>
+<p>아침에 기존 서버 두 대에서 태스크가 하나씩 돌고 있다면 3번째 태스크가 들어갈 자리는 새 서버밖에 없어요. 그 뒤로 서버를 교체하거나 태스크를 옮기지 않았다고 가정해 볼게요. 자정에도 가장 최근에 띄운 서버는 아침에 추가한 3번째 서버예요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -109,33 +119,35 @@ ASG   종료할 서버를 고른다     종료 정책 — 가장 최근에 뜬 �
 
       <path d="M466 62 C 522 59, 578 64, 640 60 C 643 84, 642 102, 641 122 C 578 125, 522 121, 468 123 C 465 102, 466 80, 466 62 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="3"/>
       <text x="553" y="90" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">서버 3</text>
-      <text x="553" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">05:50에 시작한 최신 서버</text>
+      <text x="553" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">아침에 추가한 서버</text>
 
       <path d="M300 186 C 380 180, 450 156, 496 130" fill="none" stroke="#4a7fb5" stroke-width="2.4" marker-end="url(#pb2)"/>
       <text x="288" y="186" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2f2c26">배치 제약</text>
       <text x="288" y="207" text-anchor="end" font-family="Menlo, monospace" font-size="11" fill="#8a8272">아침 태스크는 새 서버에 배치</text>
 
       <path d="M300 250 C 430 246, 540 200, 588 132" fill="none" stroke="#e5a33c" stroke-width="2.4" marker-end="url(#pb2)"/>
-      <text x="288" y="250" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">종료 정책</text>
-      <text x="288" y="271" text-anchor="end" font-family="Menlo, monospace" font-size="11" fill="#8a8272">ASG는 가장 최근 서버를 선택</text>
+      <text x="288" y="250" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">당시 종료 정책</text>
+      <text x="288" y="271" text-anchor="end" font-family="Menlo, monospace" font-size="11" fill="#8a8272">후보 중 가장 최근에 띄운 서버 우선</text>
 
-      <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">새 태스크가 있는 서버가 ASG 종료 후보가 돼요</text>
+      <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">새 태스크가 있는 서버도 종료 후보가 될 수 있어요</text>
     </g>
   </svg>
 </div>
 <div class="obsv-figcap">그림 2. 태스크를 추가한 서버와 ASG 종료 후보가 겹칠 수 있어요</div>
 
-<p>이 상태에서 ECS가 다른 서버의 태스크를 종료하면, ASG의 종료 후보에는 여전히 태스크가 있어요. 그대로 서버를 종료하면 불필요한 태스크 재시작이 발생하고 몇 분간 태스크가 하나 부족해질 수 있어요. 매일 같은 일이 발생한다고 단정할 수는 없지만, 두 종료 대상이 일치하도록 할 방법은 필요했어요.</p>
+<p>이때 ECS가 기존 서버에서 돌던 태스크를 하나 종료하면 그 서버가 비어요. 그런데 ASG가 가장 최근에 띄운 서버를 종료하면 아침에 추가한 태스크까지 멈춰요. 이 태스크를 다시 띄우는 몇 분 동안은 태스크가 하나만 남을 수 있어요.</p>
 
-<p>그래서 세 번째 조치로 종료 보호를 적용했어요. 태스크가 있는 서버를 ASG 축소 대상에서 제외하고, 태스크가 없는 서버의 보호는 ECS가 해제하도록 하는 구성이에요. 이 동작이 확인돼야 빈 서버만 종료 후보로 남길 수 있어요.</p>
+<p>그래서 태스크가 남은 서버는 ASG가 종료 후보에서 빼도록 했어요. 이때 쓴 기능이 인스턴스 축소 보호예요. 빈 서버만 후보로 남기려면 마지막 태스크가 끝난 서버에서 보호도 풀려야 해요.</p>
 
-<h2>3. 종료 보호가 해제되지 않으면 서버가 남아요</h2>
+<h2>3. 세 대가 다 보호되면 목표를 2대로 낮춰도 서버는 3대예요</h2>
 
-<p>적용 당시에는 ECS가 이 서비스의 태스크 상태에 따라 서버 보호를 관리하는지 확실하지 않았어요. 보호 설정을 켜는 것과 빈 서버의 보호가 자동으로 해제되는 것은 따로 확인해야 했어요.</p>
+<p>적용할 때는 서버 3대에 직접 축소 보호를 켰어요. 당시엔 이 서비스에서 태스크가 끝나면 ECS가 알아서 보호를 풀어 줄지 확신이 없었어요.</p>
 
-<p>보호 해제가 동작하지 않으면 서버 축소 자체가 막힐 수 있어요.</p>
+<p>ECS와 ASG를 연결하는 용량 공급자에서 <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cluster-auto-scaling.html">관리형 크기 조정</a>을 켜면 ECS가 태스크에 필요한 자원에 맞춰 ASG의 목표 서버 수를 조절해요. 이때 어떤 서버를 종료해도 될지 ECS가 관리하도록 설정할 수도 있어요.</p>
 
-<p>인스턴스 축소 보호는 ASG의 기능이에요. 조치할 때 서버 3대에 보호를 수동으로 설정했어요. ECS가 그 플래그를 관리하지 않으면 태스크가 사라진 뒤에도 보호가 남을 수 있어요.</p>
+<p>이렇게 ECS에 맡기려면 <a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-termination-protection.html">관리형 종료 보호</a>를 켜요. 그러면 한 서버에서 일반 태스크가 다 끝났을 때 ECS가 그 서버의 축소 보호를 풀어요. 서버마다 늘 떠 있는 데몬 태스크는 남아 있어도 돼요. 서버에 직접 보호를 켰다는 사실만으로는 ECS가 해제까지 맡고 있는지 알 수 없어요.</p>
+
+<p>만약 빈 서버의 보호가 그대로라면 어떻게 될까요? <a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html">ASG의 축소 보호 동작</a>을 당시 일정에 대입해 보면 다음과 같아요.</p>
 
 <div class="obsv-code">00:00   태스크 3 → 2                    ①  동작한다
 00:10   ASG 축소 시도 → 전부 보호됨      ②  차단된다
@@ -144,22 +156,22 @@ ASG   종료할 서버를 고른다     종료 정책 — 가장 최근에 뜬 �
 결과:   태스크 2 / 서버 3
         절감액 전액 소멸.  그리고 Slack 은 조용하다</div>
 
-<p>이 경우 태스크 예약은 실행돼도 서버 예약이 목표한 축소는 완료되지 않아요. 야간 서버 한 대를 줄여 얻으려던 절감 효과도 없어져요. 종료 보호를 추가한 뒤에는 서버 수가 실제로 줄었는지까지 확인해야 했어요.</p>
+<p>00:10에 예약대로 목표가 2대로 바뀌어도 ASG가 종료할 수 있는 서버는 한 대도 없어요. 밤새 이대로라면 서버 한 대를 줄여 아끼려던 비용을 그대로 내게 돼요.</p>
 
 <h2>4. 배치 실패 알람으로는 남는 서버를 감지하지 못해요</h2>
 
-<p>1편에서 문제를 감지한 알람은 태스크 배치 실패를 확인해요. 서버가 부족할 때는 알림이 오지만, 태스크보다 서버가 많이 남는 상황은 감지 대상이 아니에요.</p>
+<p>1편에서는 서버가 2대라서 3번째 태스크를 놓을 자리가 없었어요. ECS가 배치를 시도하다가 실패했을 때 Slack으로 알림을 받았죠.</p>
 
-<p>배치 실패가 없다는 이유만으로 조치 성공을 판단할 수는 없었어요. 조치 문서에 적었던 다음 문장도 그 구분이 부족했어요.</p>
+<p>그때 조치 문서에 이렇게 적어 뒀어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 알림이 없다는 것만으로는 부족해요</div>
+  <div class="obsv-ct">⚠️ 당시 문서에서 빠뜨린 조건</div>
   <b>"Slack 이 조용하면 알람도 해결된 것이다."</b><br><br>
-  알림이 없다는 것만으로 배치 실패가 없다고 확정하거나 서버 축소가 성공했다고 판단할 수는 없어요.<br>
-  목표한 서버 수와 실제 서버 수를 별도로 확인해야 해요.
+  태스크 2개를 서버 2대에 하나씩 띄워도, 서버 3대 중 두 대에만 띄워도 배치는 성공해요.<br>
+  두 경우를 구분하려면 서버가 몇 대 남았는지 봐야 해요.
 </div>
 
-<p>1편에서는 태스크에 비해 서버가 부족했어요. 이번에 추가한 종료 보호는 반대로 서버가 남는 상황을 만들 수 있었고, 당시 배치 실패 알람으로는 그 차이를 확인할 수 없었어요.</p>
+<p>Slack에 알림이 오지 않았다는 사실만으로는 배치 실패가 없었다고 확정하기도 어려워요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -170,67 +182,68 @@ ASG   종료할 서버를 고른다     종료 정책 — 가장 최근에 뜬 �
     </defs>
     <g stroke-linecap="round" stroke-linejoin="round">
       <path d="M244 34 C 322 31, 400 36, 458 32 C 461 54, 460 66, 459 82 C 400 85, 322 81, 246 83 C 243 66, 244 50, 244 34 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.8"/>
-      <text x="351" y="64" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#2f2c26">서버 수 == 태스크 수</text>
+      <text x="351" y="64" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#2f2c26">밤에 태스크 1개당 서버 1대</text>
 
       <path d="M290 88 C 250 108, 210 122, 176 140" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#pb3)"/>
       <path d="M412 88 C 452 108, 492 122, 526 140" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#pb3)"/>
 
       <path d="M44 150 C 108 147, 172 152, 232 148 C 235 174, 234 194, 233 214 C 172 217, 108 213, 46 215 C 43 194, 44 170, 44 150 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
-      <text x="138" y="176" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">부족한 쪽</text>
-      <text x="138" y="197" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">태스크 &gt; 서버 → 배치 실패</text>
+      <text x="138" y="176" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">서버가 부족할 때</text>
+      <text x="138" y="197" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">태스크 목표 3개, 서버 2대</text>
 
       <path d="M468 150 C 532 147, 596 152, 656 148 C 659 174, 658 194, 657 214 C 596 217, 532 213, 470 215 C 467 194, 468 170, 468 150 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
-      <text x="562" y="176" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">남는 쪽</text>
-      <text x="562" y="197" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">서버 &gt; 태스크 → 비용 증가</text>
+      <text x="562" y="176" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">밤새 서버가 남을 때</text>
+      <text x="562" y="197" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">태스크 목표 2개, 서버 3대</text>
 
-      <text x="138" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">알람 있음 ✅</text>
-      <text x="138" y="272" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">1편의 배치 실패 알람</text>
+      <text x="138" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">배치 실패 알림</text>
+      <text x="138" y="272" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">세 번째 태스크 배치 실패</text>
 
-      <text x="562" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">알람 없음 ❌</text>
-      <text x="562" y="272" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">서버가 남아도 알림 없음</text>
+      <text x="562" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">기존 알람은 놓쳐요</text>
+      <text x="562" y="272" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">배치는 성공해도 비용은 그대로</text>
     </g>
   </svg>
 </div>
 <div class="obsv-figcap">그림 3. 서버 부족과 서버 초과는 감지 조건이 달라요</div>
 
-<h2>5. ASG 목표 용량과 실제 인스턴스 수를 비교했어요</h2>
+<h2>5. 서비스 중인 서버 수가 30분 이상 목표치를 웃돌면 알림을 받아요</h2>
 
-<p>서버가 목표 수보다 많이 남는 상황을 감지하는 알람을 추가했어요.</p>
+<p>처음엔 실행 중인 태스크 수와 서버 수를 직접 비교하려고 했어요. 그래서 컨테이너별 지표를 볼 수 있는 유료 모니터링 기능을 쓸지 말지 정해질 때까지 기다렸어요. 그런데 3절에서 가정한 상황이라면 ASG에 이미 비교할 숫자가 둘 다 있었어요.</p>
 
-<p>처음에는 태스크 수와 서버 수를 비교하려고 컨테이너 단위 지표를 제공하는 유료 모니터링 기능의 도입 결정을 기다렸어요. 하지만 ASG가 목표 용량까지 줄지 못한 상황은 ASG 지표만으로 확인할 수 있었어요.</p>
+<p>AWS 모니터링 서비스인 CloudWatch에서 <a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-metrics.html">ASG 그룹 지표</a>를 볼 수 있어요. 당시 구성에서 <code>GroupDesiredCapacity</code>는 ASG가 유지하려는 서버 수예요. <code>GroupInServiceInstances</code>는 서비스 중인 서버를 세는데, 시작을 기다리거나 종료 중인 서버는 빠져요. 두 지표 모두 별도 요금 없이 쓸 수 있어요. 알람을 만들 당시엔 이미 며칠 전부터 두 지표를 수집하고 있었어요.</p>
 
 <div class="obsv-code">IF( 실제 서버 수 - 목표 서버 수 &gt; 0,  1,  0 )
    30분 이상 지속되면 알림</div>
 
-<p>ASG의 <code>GroupDesiredCapacity</code>는 목표 용량이고, <code>GroupInServiceInstances</code>는 서비스 중인 인스턴스 수예요. 두 값으로 목표보다 서버가 많이 남았는지 비교했어요. 사용한 그룹 지표는 별도 요금 없이 제공되며, 며칠 전에 이미 활성화해 둔 상태였어요.</p>
+<p>목표가 2대인데 서비스 중인 서버가 3대면 위 식의 결과는 1이에요. 정상적으로 서버를 줄이는 도중에도 잠깐은 이렇게 나올 수 있어서 30분 연속으로 1일 때 알리도록 했어요. 당시에는 서버 수를 줄이는 데 약 6분이 걸린다고 적어 뒀지만 실제로 얼마나 걸렸는지는 로그로 확인하지 못했어요.</p>
 
-<p>이 알람은 배치 실패 알람에 더해 서버 축소가 끝나지 않은 상황을 감지해요. 다만 태스크 수를 직접 비교하지 않으므로 서버 수와 태스크 수가 항상 같다는 보장은 아니에요. 종료나 시작을 기다리는 정상 전환 구간을 제외하려고 30분 동안 초과 상태가 이어질 때 알리도록 했어요. 당시 전환 시간은 약 6분으로 기록했지만, 이를 뒷받침할 실측 로그는 확인하지 못했어요.</p>
+<p>알람이 울리면 ASG의 활동 기록에서 보호 때문에 서버를 종료하지 못했다는 메시지가 있는지 확인할 수 있어요. 두 지표의 차이만으로는 원인을 알 수 없거든요. 반대로 서버 목표가 3대에 머물고 서비스 중인 서버도 3대라면 태스크가 2개로 줄어도 식의 결과는 0이에요. 그래서 이 알람으로는 서버 목표가 예약대로 바뀌었는지까지 알 수 없어요.</p>
 
-<h2>6. 첫날 관찰 결과와 남은 확인 범위</h2>
+<h2>6. 첫날 기록에는 축소 예약 시각 5분 전에 이미 서버가 2대였다고 적혀 있어요</h2>
 
-<p>당시에는 세 가지 조치를 모두 적용했고, 설정 변경에 따른 재시작은 0회, 다운타임은 0초였다고 기록했어요. 첫날 야간 축소와 아침 복귀 결과는 아래와 같이 남겼어요.</p>
+<p>세 가지 설정을 바꿀 때 재시작은 0회, 서비스를 이용할 수 없었던 시간(다운타임)은 0초였다고 적어 뒀어요. 첫날 밤과 다음 날 아침에 남긴 기록에는 제가 당시 성공으로 판단한 이유도 함께 적혀 있어요.</p>
 
 <div class="obsv-code">00:05   보호 플래그 하나가 False      ← ECS 가 빈 서버의 보호를 풀었다
         서버 2 / 태스크 2                    성공
 00:30   최종 상태 일치
 06:00   서버 3 / 태스크 3 · 알람 0건         아침 복귀도 정상</div>
 
-<p>이 기록에서는 빈 서버의 보호 플래그가 해제된 것을 ECS의 보호 관리가 동작한 근거로 봤어요. 다만 이 결과를 뒷받침할 시각별 실행 로그는 확인하지 못했어요. 특히 00:05에 서버 2대라고 적힌 결과와 00:10 서버 축소 예약 사이의 시점 차이는 추가 확인이 필요해요.</p>
+<p>00:05에 서버 한 대의 보호 설정이 <code>False</code>인 걸 보고 당시엔 ECS가 빈 서버의 보호를 풀었다고 판단했어요. 그런데 같은 기록에 나온 서버 수는 2대예요. 서버를 줄이기로 예약한 시각은 00:10이었어요.</p>
+
+<p>00:30에 목표와 일치했고 06:00에 서버 3대와 태스크 3개로 돌아왔다는 기록은 남아 있어요. 다만 시각별 실행 로그를 확인하지 못해서 누가 보호를 풀었는지, 언제 어떤 작업으로 서버가 줄었는지는 알 수 없어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🌙 보호 해제에 실패할 때의 롤백 준비</div>
-  보호 해제가 동작하지 않을 가능성에 대비해 수동으로 보호를 해제하는 롤백 절차를 적어뒀어요. ASG가 목표 용량으로 다시 조정할 수 있도록 하는 절차였어요. 당시 야간 태스크 2개는 처리량보다 이중화를 위한 구성으로 판단해, 롤백 시 몇 분간의 태스크 재시작도 함께 검토했어요.<br><br>
-  당시 기록에 따르면 이 절차는 쓰지 않았어요. 0시 5분 관찰 시점에 새로 판단하지 않도록 준비한 절차이며, 실패 시 5분 안에 끝난다는 실제 검증 결과는 아니에요.
+  <div class="obsv-ct">🌙 빈 서버의 보호가 풀리지 않을 때를 대비해 둔 절차</div>
+  0시 5분에도 빈 서버의 보호가 풀리지 않으면 바로 대응할 수 있도록 수동으로 보호를 푸는 절차를 미리 적어 뒀어요. 보호를 풀면 ASG가 목표에 맞춰 서버를 줄일 수 있어요.<br><br>
+  당시엔 밤에 태스크를 2개 두는 이유가 처리량보다는 이중화에 있다고 봤어요. 하나가 멈춰도 다른 하나로 서비스를 이어 가려는 거죠. 그래서 수동으로 보호를 풀었다가 태스크가 다시 뜨는 몇 분 동안 하나만 남을 가능성도 검토했어요.<br><br>
+  첫날에는 이 절차를 쓰지 않았어요. 실제로 문제가 생겼을 때 5분 안에 끝낼 수 있는지는 확인하지 못했어요.
 </div>
 
-<p>종료 보호가 동작했다는 관찰은 용량 공급자, 즉 ECS가 태스크에 필요한 서버 용량을 관리하는 연결도 살펴볼 이유가 됐어요. 다만 보호 해제 결과만으로 자동 용량 조절까지 정상 동작한다고 확정할 수는 없어요.</p>
-
-<p>예약으로 상한을 고정한 상태에서는 자동 조절 동작을 충분히 관찰하기 어려웠어요. 예약 없이 자동 조절에 맡기는 구성은 별도 관찰 대상으로 남겼고, 이번 야간 예약 조치로 그 검증까지 끝났다고 보지는 않았어요.</p>
+<p>이번에는 예약으로 서버 수의 상한까지 정해 둬서 용량 공급자가 태스크에 맞춰 서버 수를 어떻게 조절하는지 충분히 관찰하기 어려웠어요. 예약을 빼고 자동 조절에 맡겼을 때도 서버가 필요한 만큼만 남는지는 따로 확인할 과제로 남겨 뒀어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  태스크와 서버의 예약 순서를 맞추고, 실행 중인 태스크가 있는 서버에는 종료 보호를 적용했어요. 보호가 해제되지 않아 서버가 남는 상황은 ASG 목표 용량과 실제 인스턴스 수를 비교하는 알람으로 감지하도록 했어요.<br><br>
-  첫날 축소와 아침 복귀는 정상이라고 기록했지만, 시각별 실행 로그와 약 6분이라는 실측 시간의 근거는 확인하지 못했어요. 자동 용량 조절도 별도 검증 대상으로 남아 있어요.
+  밤에는 태스크를 먼저 줄이고 아침에는 서버를 먼저 늘리도록 예약을 10분씩 띄웠어요. 태스크가 실행 중인 서버에는 축소 보호를 걸었고요.<br><br>
+  빈 서버까지 계속 보호되면 배치는 잘돼도 서버 비용은 그대로예요. 그래서 서비스 중인 서버가 ASG 목표보다 많은 상태가 30분 이어지면 알림을 받도록 했어요. 알람이 울리면 왜 서버가 남았는지는 ASG 활동 기록에서 따로 확인해야 해요.
 </div>
 
 </div>
