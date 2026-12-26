@@ -1,4 +1,4 @@
-<!-- lead: 메트릭 태그에서 user_id를 막으면 특정 사용자의 요청이 왜 느렸는지 답할 곳이 사라져요. 카디널리티를 기준으로 Micrometer 메트릭 태그와 트레이스 span 속성의 역할을 나누고, user_id를 span으로 옮기는 태그 정책을 다뤄요. -->
+<!-- lead: “주문이 두 번 결제됐어요.” 메트릭 태그에서 user_id를 빼고도 이 주문을 어떻게 찾을까요? 실습에서 시계열이 얼마나 늘었는지 살펴보고, 주문 번호와 사용자 ID를 어디에 남길지 정해 봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -35,29 +35,53 @@
   8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
 </div>
 
-<p>1편에서 세 신호에 질문을 나눠 맡길 때 한 줄을 그냥 지나왔어요. "user_id 같은 고유 식별자는 메트릭 태그의 몫이 아니다"라는 줄이었죠. 이유는 단순합니다. 메트릭 태그에 user_id를 넣으면 시계열이 사용자 수만큼 늘어나니까요. 그래서 Micrometer를 쓴다면 MeterFilter.deny(태그 이름을 보고 미터를 아예 받지 않는 필터)로 원천 차단하라는 이야기까지 하게 됩니다. 그런데 그렇게 막아놓고 나면 이런 질문에 말문이 막혀요. <b>"그럼 '이 사용자의 요청이 왜 느렸죠?'라는 질문에는 뭘로 답하나요?"</b></p>
+<p>“주문이 두 번 결제됐어요.” 4편처럼 이런 문의가 들어왔다고 해 볼게요. 주문 번호는 1234인데 실제로 결제가 몇 번 됐는지는 아직 몰라요. 우선 이 주문을 처리하면서 결제를 몇 번 시도했는지 찾아보고 싶어요.</p>
 
-<p>금지만으로는 반쪽이에요. 그 정보가 필요 없는 게 아니라, <b>있어야 할 곳이 따로 있기 때문입니다.</b> 이번 편에서는 태그 정책의 나머지 반쪽, 무엇을 어디로 이사시킬 것인지를 다룹니다.</p>
+<p>그런데 1편에선 요청 건수 같은 수치를 기록할 때 메트릭 태그에 user_id를 넣지 말자고 했죠. <b>그럼 주문 번호나 사용자 ID로 이 주문을 찾으려면 어디를 봐야 할까요?</b></p>
 
-<h2>1. 두 시스템, 같은 생김새의 차원</h2>
+<p>요청이 어떤 작업을 거쳤는지 따라가려면 트레이스를 열어 봐요. 작업 하나를 기록한 <a href="https://opentelemetry.io/docs/specs/otel/trace/api/#span">스팬(span)</a>에 주문 번호를 남겨 두면 그 번호로 관련 트레이스를 찾을 수 있어요. 같은 번호를 메트릭에 붙이면 뭐가 달라지는지, URL에 번호가 들어 있을 땐 어떻게 할지도 살펴볼게요.</p>
 
-<p>메트릭의 태그와 트레이스의 span 속성은 생김새가 똑같아요. 둘 다 key-value로 사건을 설명하는 <b>차원(dimension)</b>이죠. 같은 HTTP 요청 하나가 양쪽에 이렇게 남습니다:</p>
+<h2>1. 오류율은 메트릭으로 보고 주문 한 건은 트레이스에서 찾아요</h2>
+
+<p>주문 1234를 접수할 때 /orders 요청에 서버가 500으로 응답했다고 해 볼게요. 요청 건수를 셀 때는 경로와 응답 코드를 기준으로 묶어요. 아래 예에서 uri는 이름이고 /orders는 그 값이에요. 이렇게 이름과 값을 한 쌍으로 묶어 메트릭에 붙인 걸 태그라고 해요. 스팬에도 이렇게 <a href="https://opentelemetry.io/docs/concepts/signals/traces/#attributes">속성</a>을 붙일 수 있는데 여기엔 주문 번호와 사용자 ID까지 남겼다고 가정할게요.</p>
 
 <div class="obsv-code">메트릭   http.server.requests{uri="/orders", status="500"}  +1
 span     { http.route: "/orders", http.status_code: 500,
            user.id: "u-88213", order.id: "1234", ... }</div>
 
-<p>uri와 status가 양쪽에 다 있죠? 이게 "중복"이고 아무 설계 없이 두면 같은 정보를 두 시스템에 두 번 저장하고 두 번 과금당합니다. 그래서 분업 기준이 필요합니다. 그 기준이 바로 <b>카디널리티</b>예요.</p>
+<p>예시의 http.status_code는 예전 속성 이름이에요. <a href="https://opentelemetry.io/docs/specs/semconv/non-normative/http-migration/">현재 OpenTelemetry 규약</a>에 맞춰 기록했다면 http.response.status_code를 찾아보세요.</p>
 
-<h2>2. 한쪽만 폭발하는 이유</h2>
+<p>메트릭을 보면 /orders 요청 중 500 오류가 난 비율을 계산할 수 있어요. 그런데 이 중 어느 게 주문 1234였는지는 알 수 없어요. 스팬 속성으로 검색할 수 있다면 <b>order.id가 1234인 기록</b>을 찾아보세요. 주문 번호를 모를 때는 user.id가 u-88213인 기록에서 해당 주문을 골라낼 수도 있어요.</p>
 
-<p>차이는 저장 구조에서 나와요. 메트릭은 태그 조합마다 시계열을 하나씩 만들고 그걸 <b>계속 유지</b>합니다. 조합 수 = 시계열 수 = 저장·인덱싱 비용이라, user_id처럼 값이 수백만 가지인 차원이 들어오면 청구서가 폭발하죠. 그것도 아무도 안 보는 시계열까지 전부요. 반면 트레이스는 <b>사건이 일어날 때 그 사건 하나를 적는</b> 기록이에요. 그래서 <span class="obsv-mark">span에 user.id를 붙이는 건 새 시계열을 여는 게 아니라 그 span에 필드 하나를 더 쓰는 겁니다.</span> 요청이 하나면 span도 하나고, 값이 몇 종류로 불어나도 span 개수는 그대로예요.</p>
+<p>같은 주문이 다시 들어오거나 별도 작업에서 결제를 재시도하면 트레이스가 여러 개일 수 있어요. 주문 번호로 찾은 트레이스를 함께 열어 보고 결제 요청을 보낸 기록이 몇 건인지 세어 보세요.</p>
 
-<p>물론 공짜라는 뜻은 아니에요. 트레이스 백엔드도 속성을 인덱싱하고 저장한 양만큼 돈을 받으니 아무거나 다 실으면 비용이 늘어납니다. 그리고 트레이스에도 카디널리티가 치명적인 자리가 딱 한 군데 있어요. <b>span의 이름</b>입니다. 이름은 "이 종류의 작업"을 가리키는 낮은 카디널리티 칸이라, 여기에 주문 번호를 넣어 process-order-1234 같은 이름을 만들면 이름 인덱스가 부풀고 "이 작업의 p99" 같은 집계가 아예 불가능해져요. 외워둘 문장은 하나예요. <span class="obsv-mark">고유 식별자는 span 이름이 아니라 span 속성에 넣습니다.</span></p>
+<p>여기서 알 수 있는 건 기록에 남은 시도 횟수예요. 주문 요청에 500 응답이 왔어도 결제까지 실패했다고 단정할 수는 없어요. 결제를 두 번 시도했다는 기록이 있어도 실제로 몇 번 결제됐는지는 결제 내역을 봐야 알아요.</p>
 
-<p>그래서 분업 원칙이 이렇게 나옵니다. <b>집계 질문의 차원("에러율이 몇 %지?")은 낮은 카디널리티로 접어서 메트릭 태그에 넣습니다.</b> <b>개별 여정의 차원("u-88213의 그 요청은 왜?")은 카디널리티 걱정 없이 span 속성에 넣습니다.</b> user_id 금지는 정보를 버리는 게 아니라, 집계가 답할 수 없는 질문을 개별 기록 시스템으로 <b>이사</b>시키는 거였던 거죠.</p>
+<p>그럼 메트릭에도 user_id를 붙여 두면 편하지 않을까요? 가령 사용자 100명이 똑같이 500 응답을 받았다면 status 값은 한 가지지만 user_id 값은 100가지예요. 이렇게 태그 하나에 서로 다른 값이 몇 가지나 있는지를 <b>카디널리티</b>라고 해요.</p>
 
-<p>이게 말로만 있는 원칙이 아니라는 증거도 있어요. Micrometer의 Observation API는 태그를 받을 때 아예 칸을 둘로 나눠서 받습니다. low cardinality 쪽과 high cardinality 쪽인데, <b>high cardinality로 넣은 값은 메트릭에 올라가지 않고 트레이스에만 실려 갑니다.</b> 이사 경로가 API 시그니처로 못 박혀 있는 셈이에요. 태그를 어디에 넣을지 헷갈릴 때는 "이 값으로 그래프를 그릴 건가, 아니면 요청 하나를 찾아낼 건가"를 물으면 칸이 정해집니다.</p>
+<h2>2. user_id를 메트릭 태그로 쓰면 사용자별로 시계열이 따로 생겨요</h2>
+
+<p>주문 건수처럼 시간 순서대로 쌓이는 측정값을 시계열이라고 해요. <a href="https://prometheus.io/docs/concepts/data_model/">Prometheus에서는 메트릭 이름과 태그 조합으로 시계열을 구분해요.</a> 그래서 경로와 응답 코드가 같아도 user_id가 다르면 따로 세요. 사용자가 수백만 명이라면 그만큼 많은 시계열을 저장해야 할 수도 있어요.</p>
+
+<p>얼마나 차이가 나는지 <a href="https://github.com/DDINGJOO/Platform-study/blob/5862089185ddaa0da3f32d43bb8a6e4c78297f67/labs/observability/metrics-01-cardinality/README.md#L52-L67">메트릭 수집 실습에서 잰 값</a>을 볼게요. Spring Boot 4.1.1과 Micrometer 1.17.1로 만든 앱에 Prometheus 3.15.0을 붙였어요. 주문 건수를 세는 카운터(shop.orders)에 user_id를 붙이기 전과 후에 앱이 시계열을 몇 개씩 내보내는지 비교한 거예요. 두 번 다 테스트용 사용자 1,000명이 /checkout으로 주문 요청을 한 번씩 보냈어요.</p>
+
+<p>앱 전체로 보면 user_id가 없을 때는 시계열이 108개였는데 카운터에만 붙여도 <b>1,106개</b>로 늘었어요. 왜 998개가 늘었을까요?</p>
+
+<p>처음에는 <a href="https://github.com/DDINGJOO/Platform-study/blob/5862089185ddaa0da3f32d43bb8a6e4c78297f67/labs/observability/metrics-01-cardinality/app/src/main/java/lab/card/CheckoutController.java">주문 결과(ok, declined)별로 건수를 세서</a> 카운터의 시계열이 두 개예요. 여기에 user_id를 붙이면 사용자와 주문 결과의 조합마다 시계열이 하나씩 생겨요. 이번엔 한 사람당 한 번씩만 주문했으니 각자 결과도 하나씩이죠. 그래서 두 개가 1,000개로 바뀐 거예요. 같은 사용자가 한 번은 ok, 다음엔 declined를 받았다면 그 사람의 주문 두 건만으로도 시계열이 두 개 생겨요.</p>
+
+<p>그럼 태그를 떼면 Prometheus에서도 시계열이 바로 줄어들까요? 같은 실습에서 주문 처리 시간을 재는 타이머에도 user_id를 붙였어요. 처리 시간에 따라 구간별로 주문 건수를 세는 히스토그램도 켰어요. 이때 앱이 내보낸 시계열은 73,100개, Prometheus가 최근 데이터를 보관하는 영역(head)에 있던 시계열은 74,275개예요.</p>
+
+<p>태그를 떼고 히스토그램도 꺼서 앱을 다시 띄우니 시계열이 처음처럼 108개만 나왔어요. 그런데 <a href="https://github.com/DDINGJOO/Platform-study/blob/5862089185ddaa0da3f32d43bb8a6e4c78297f67/labs/observability/metrics-01-cardinality/README.md#L61-L76">head에선 74,275개 그대로였어요.</a> 이전 시계열은 Prometheus가 나중에 head를 정리할 때 빠지거든요. 태그가 잘 빠졌는지 바로 확인하려면 앱이 지금 내보내는 메트릭부터 보세요.</p>
+
+<p>스팬에서는 어떨까요? 요청 하나를 처리하면서 여러 작업을 거치면 스팬도 여러 개 남을 수 있어요. 그중 주문을 처리한 <span class="obsv-mark">스팬에 user.id를 적으면 그 스팬에 속성이 하나 늘어요.</span> ID가 몇 종류든 속성을 붙인다고 스팬 수가 늘지는 않아요. 다만 속성을 많이 적을수록 저장할 데이터가 늘고 속성별로 검색할 수 있게 색인을 만들면 그만큼 비용도 들어요.</p>
+
+<p>그럼 주문 번호를 <a href="https://opentelemetry.io/docs/specs/otel/trace/api/#span">스팬 이름</a>에 넣으면 어떨까요? process-order-1234처럼 이름을 지으면 주문마다 스팬 이름이 달라져요. 이름이 같은 스팬을 모아서 주문 처리 시간의 p99를 구하기가 어려워지죠. p99는 처리 시간을 짧은 순서로 늘어놓았을 때 99% 지점의 값이에요. <span class="obsv-mark">이름은 process-order로 통일하고 주문 번호는 order.id 속성에 적어 두면 돼요.</span></p>
+
+<p>반대로 트레이스를 세서 전체 요청 건수를 구하면 어떨까요? <a href="https://opentelemetry.io/docs/concepts/sampling/">트레이스를 일부만 골라 저장하는 샘플링</a>을 쓰면 집계에서 빠지는 요청이 생겨요. 주문 1234가 빠졌다면 주문 번호로 검색해도 안 나와요. 그래서 검색 결과가 비어 있어도 결제 시도 여부는 여전히 알 수 없어요.</p>
+
+<p>Spring Boot에서 Micrometer의 <a href="https://docs.spring.io/spring-boot/reference/actuator/observability.html">Observation API로 메트릭과 트레이스를 함께 남길 때</a>는 이 구분을 코드에 그대로 옮길 수 있어요. 경로 패턴이나 응답 코드처럼 집계에 쓸 값은 lowCardinalityKeyValue로 넣으면 양쪽에 남아요. 사용자 ID처럼 값의 종류가 많은 정보는 highCardinalityKeyValue로 넣으면 트레이스에만 남고요.</p>
+
+<p>Micrometer에서는 카운터처럼 값을 측정하는 도구를 미터라고 불러요. <a href="https://docs.micrometer.io/micrometer/reference/concepts/meter-filters.html">MeterFilter.deny</a>에 user_id 태그가 있으면 거부하라는 조건을 걸면 어떻게 될까요? <b>그 태그가 붙은 미터는 아예 등록이 안 돼요.</b> 주문 카운터에 user_id를 붙였다면 주문 건수까지 빠지는 거예요. 필터는 그대로 두고 카운터를 등록할 때부터 user_id를 빼세요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -67,33 +91,35 @@ span     { http.route: "/orders", http.status_code: 500,
     </marker>
   </defs>
   <path d="M40 62 C 105 59, 180 63, 245 60 C 248 105, 247 148, 246 190 C 180 193, 105 189, 42 192 C 39 148, 40 104, 40 62 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="142" y="90" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">요청 하나의 차원들</text>
+  <text x="142" y="90" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">주문 요청에 남길 값</text>
   <text x="60" y="118" font-family="Menlo, monospace" font-size="12" fill="#4a7fb5">uri, status, method</text>
-  <text x="60" y="142" font-family="Menlo, monospace" font-size="12" fill="#8a8272">└ 조합 수백 개</text>
+  <text x="60" y="142" font-family="Menlo, monospace" font-size="12" fill="#8a8272">└ 여러 요청이 공유</text>
   <text x="60" y="168" font-family="Menlo, monospace" font-size="12" fill="#e5533c">user_id, order_id</text>
-  <text x="60" y="188" font-family="Menlo, monospace" font-size="12" fill="#8a8272">└ 조합 수백만 개</text>
+  <text x="60" y="188" font-family="Menlo, monospace" font-size="12" fill="#8a8272">└ 사용자별·주문별</text>
 
   <path d="M250 105 C 320 85, 390 70, 455 62" fill="none" stroke="#4a7fb5" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG5)"/>
   <text x="345" y="70" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#4a7fb5">낮은 카디널리티</text>
   <path d="M250 160 C 320 180, 390 198, 455 208" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG5)"/>
-  <text x="345" y="203" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#e5533c">높은 카디널리티 → 이사!</text>
+  <text x="345" y="203" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#e5533c">높은 카디널리티</text>
 
   <path d="M462 40 C 525 37, 600 41, 665 38 C 668 65, 667 90, 666 113 C 600 116, 525 112, 464 115 C 461 90, 462 64, 462 40 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="564" y="70" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5">📊 메트릭 태그</text>
-  <text x="564" y="98" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">집계: "에러율 몇 %?"</text>
+  <text x="564" y="98" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">오류율 집계</text>
 
   <path d="M462 185 C 525 182, 600 186, 665 183 C 668 210, 667 235, 666 258 C 600 261, 525 257, 464 260 C 461 235, 462 209, 462 185 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="564" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">🧵 span 속성</text>
-  <text x="564" y="243" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">개별: "그 요청은 왜?"</text>
+  <text x="564" y="243" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">개별 요청 검색</text>
 
-  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 버리는 게 아니라 각자 답할 수 있는 집으로 보내는 것</text>
+  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 식별자는 수집이 허용되고 필요할 때만 스팬에 남겨요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 카디널리티가 이삿짐의 행선지를 정한다</div>
+<div class="obsv-figcap">그림 1. 경로와 응답 코드로 요청을 묶어 세고, 사용자 ID와 주문 번호로 개별 요청을 찾아요.</div>
 
-<h2>3. 같은 URL의 두 가지 모습</h2>
+<h2>3. 주문 번호가 다른 URL도 메트릭에선 같은 경로로 묶어요</h2>
 
-<p>이 분업이 가장 선명하게 보이는 게 URL이에요. 트레이스에는 <b>쿼리 파라미터까지 포함한 원본 URL</b>이 통째로 들어갑니다. 디버깅할 땐 "정확히 뭘 호출했는지"가 가장 중요하기 때문입니다. 하지만 메트릭 태그에 원본 URL을 넣으면 주문 번호 하나하나가 시계열이 됩니다. 그래서 메트릭 쪽은 <b>라우트 템플릿으로 접어서</b> 들어가요:</p>
+<p>카운터에서 user_id를 뺐는데도 주문마다 시계열이 따로 생긴다면 uri 태그를 보세요. /orders/1234와 /orders/5678을 그대로 적으면 주문 번호를 태그에 넣은 셈이거든요. 주문 번호가 들어갈 자리를 표시한 /orders/{orderId} 같은 <b>라우트 패턴</b>을 쓰면 같은 경로로 묶을 수 있어요. 같은 카운터에서 다른 태그 값까지 같다면 아래 두 요청은 한 시계열에 집계돼요.</p>
+
+<p>아래는 두 방식을 비교하려고 가상의 값으로 만든 예시예요. ‘수억 종류여도 OK’는 속성값의 종류가 늘어도 그만큼 스팬이 더 생기진 않는다는 얘기예요. 저장과 색인에는 비용이 들어요. 실제 요청에선 필요한 값만 고르고 민감한 정보는 가린 뒤 기록하세요.</p>
 
 <div class="obsv-code">span:        /orders/1234?coupon=SUMMER&amp;retry=2   ← 원본 그대로
              /orders/5678?coupon=WINTER            (수억 종류여도 OK)
@@ -101,30 +127,32 @@ span     { http.route: "/orders", http.status_code: 500,
 메트릭 태그:  /orders/{orderId}                     ← 전부 이거 하나로
              (수억 요청 → 시계열 1개로 수렴)</div>
 
-<p>Spring의 http.server.requests가 uri 태그에 실제 경로가 아닌 핸들러의 라우트 패턴을 넣는 이유가 이거예요. 접는 건 자동이지만, <b>못 접는 경우</b>를 조심해야 합니다. 봇이 /wp-admin/xxx 같은 경로를 수만 개 요청하면 매칭되는 핸들러가 없어서 접을 템플릿도 없어요. 그래서 <span class="obsv-mark">매칭에 실패한 경로는 전부 정해진 한 값(스프링이라면 NOT_FOUND나 UNKNOWN)으로 접는 게 관례입니다.</span> 404의 상세가 궁금하다면 그건 또 로그와 트레이스의 몫이고요.</p>
+<p>어떤 값을 가릴지 정할 때는 URL에서 물음표 앞뒤를 다 살펴보세요. 쿠폰은 쿼리에 있지만 주문 번호는 경로에 들어 있잖아요. <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server-span">OpenTelemetry(OTel)의 HTTP 서버 스팬 규약</a>에선 경로를 url.path에 적고 물음표 뒤에 쿼리 문자열이 있으면 url.query에 따로 적어요. 어느 쪽이든 민감한 값을 구분할 수 있으면 가리도록 권장해요. 실제로 어디까지 기록하는지는 계측 설정을 확인해 보세요.</p>
 
-<p>접기에 실패하면 어떻게 망가지는지도 알아둘 만해요. Spring Boot에는 uri 태그가 가질 수 있는 고유 값의 상한이 있어서, 그 수를 넘기면 그다음부터 새 값이 붙은 메트릭은 필터에 걸려 <b>아예 기록되지 않습니다.</b> 청구서가 터지는 대신 메트릭이 조용히 사라지는 쪽으로 망가지는 거죠. 2편에서 본 "초록불 뒤의 실패"가 이번엔 태그 때문에 재현되는 겁니다.</p>
+<p>그런데 봇이 /wp-admin/xxx처럼 서버에 없는 경로를 수만 개 요청하면 어떻게 묶을까요? <a href="https://docs.spring.io/spring-framework/reference/integration/observability.html#observability.http-server.servlet.default">Spring MVC의 기본 설정</a>에서는 요청을 처리한 핸들러의 경로 패턴을 알면 그 값을 http.server.requests의 uri 태그로 써요. 패턴을 모르면 404 응답은 NOT_FOUND로 묶고, 따로 분류할 수 없을 때는 UNKNOWN을 써요. 어떤 경로로 들어왔는지 궁금하면 로그나 트레이스에서 찾아봐요.</p>
 
-<h2>4. 그런데 OTel은 태그 이름을 표준화하지 않았나?</h2>
+<p>직접 태그를 붙였다면 새 경로의 요청 건수가 집계에서 빠지지 않는지도 확인해 보세요. Spring Boot에는 <a href="https://docs.spring.io/spring-boot/appendix/application-properties/index.html#application-properties.actuator.management.metrics.web.server.max-uri-tags">서버의 uri 태그에 쓸 수 있는 값의 개수를 제한하는 설정</a>이 있어요. uri 값의 개수가 상한에 이르면 기존 경로의 요청 건수는 계속 집계돼요. 하지만 새 uri 값으로 미터를 등록하려고 하면 필터가 거부해요. 2편에서처럼 대시보드에 별다른 이상이 없어 보여도 새 경로에서 난 오류가 통째로 빠질 수 있어요.</p>
 
-<p>여기서 예리한 반문이 가능해요. "Micrometer는 태그 표준을 안 만들었다더니, OpenTelemetry에는 http.route니 http.status_code니 하는 semantic conventions가 있잖아요?" 좋은 지적인데 자세히 보면 OTel이 표준화한 건 <b>표기법</b>이에요. "HTTP 라우트를 기록할 거면 이름은 http.route로 써라"는 것이죠. 이건 메커니즘 쪽 관례라서 표준화할수록 생태계에 이롭습니다(어느 백엔드로 보내든 같은 이름이니까요).</p>
+<h2>4. OTel 규약이 있어도 사용자 ID를 남길지는 따로 정해요</h2>
 
-<p>반면 <b>"어떤 태그를 붙이고 무엇을 막을 것인가"</b>, 즉 user_id를 허용할지와 카디널리티 예산을 얼마로 할지는 여전히 각 조직의 정책으로 남아 있습니다. 표기법의 표준화와 정책의 공백은 모순이 아니라, mechanism vs policy 원칙이 한 번 더 적용된 결과예요.</p>
+<p>OTel에 이미 속성을 기록하는 규칙이 있는데 팀에서 또 정할 게 있을까요? <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/#http-server-span">HTTP 서버 스팬 규약</a>에는 속성 이름뿐 아니라 어떤 값을 언제 써야 하는지도 나와요. 예를 들어 요청에 맞는 라우트 패턴을 알면 그 패턴을 http.route에 적어요. 패턴을 모를 때는 http.route에 실제 경로를 대신 적으면 안 돼요.</p>
+
+<p>그럼 주문 1234를 찾을 때도 사용자 ID가 필요할까요? 주문 번호로 찾을 수 있다면 사용자 ID까지 수집할 이유가 있는지 먼저 따져 보세요. 사용자 ID는 개인을 식별하는 단서가 될 수 있어요. 태그 값을 몇 종류까지 허용할지, <a href="https://opentelemetry.io/docs/security/handling-sensitive-data/">민감한 정보를 어떻게 가리거나 뺄지</a>는 팀에서 따로 정해야 해요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">📦 이사 체크리스트</div>
-  &bull; 메트릭 태그: 값의 종류를 셀 수 있는 것만 (uri 템플릿, status, method, env, region)<br>
-  &bull; span 속성: 요청을 특정하는 것들 (user.id, order.id, 쿼리까지 포함한 원본 URL, 세션/디바이스 정보)<br>
-  &bull; 매칭 실패 경로는 NOT_FOUND&middot;UNKNOWN 같은 한 값으로 접기(봇 트래픽이 태그 폭발의 가장 흔한 원인)<br>
-  &bull; deny 필터는 유지하되, 개발자 가이드에 "태그 대신 span 속성에 넣으세요"를 함께 안내
+  <div class="obsv-ct">📦 user_id를 옮길 때 확인할 것</div>
+  &bull; uri 패턴, status, method, env, region 가운데 어떤 기준으로 묶어 볼 건가요?<br>
+  &bull; user.id, order.id, 쿼리 값, 세션이나 기기 정보 중 검색에 꼭 필요한 값은 뭔가요? 스팬에 남겨도 되나요?<br>
+  &bull; 일치하는 경로 패턴이 없을 때도 uri 태그에 NOT_FOUND나 UNKNOWN처럼 정해 둔 값이 들어가나요?<br>
+  &bull; 개발자 가이드에 deny 필터가 어떤 미터의 등록을 거부하는지, 스팬 속성에는 값을 어떻게 남기는지 함께 적어 뒀나요?
 </div>
 
-<p>그런데 이 봉투 이야기는 여기서 끝이 아니에요. 요청 하나에 실어 보내는 값이 꼭 관측용일 이유는 없거든요. 마지막 편에서는 같은 봉투에 <b>실패를 주입하는 깃발</b>을 실어 보냅니다.</p>
+<p>주문 번호를 스팬에 적어 두면 나중에 그 주문을 찾아볼 수 있어요. 그럼 결제 응답이 늦어졌을 때 주문 서비스가 어떻게 반응하는지 미리 알아볼 수도 있을까요? 6편에서는 <b>실험할 요청에만 표시를 붙여서 결제 타임아웃을 일으키는 방법</b>을 살펴봐요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>user_id 금지의 완성형은 이사다. 집계 질문의 차원은 접어서 메트릭 태그에 넣고, 개별 여정의 차원은 그대로 span 속성에 넣는다.</b> 트레이스에는 메트릭 같은 시계열 폭발이 없으므로 메트릭이 감당 못 하는 상세를 받아줄 수 있다. 단, 샘플링에 걸려 사라진 요청은 남지 않으니 전수로 세어야 하는 숫자는 끝까지 메트릭의 몫이다.<br><br>
-  좋은 태그 정책은 정보를 없애지 않는다. 질문에 맞는 집으로 보낼 뿐이다.
+  <b>주문 요청의 오류율을 볼 땐 경로 패턴과 응답 코드로 묶어서 세고, 중복 결제 문의를 받으면 스팬에 남긴 주문 번호로 결제 시도를 찾아봐요.</b> 사용자 ID가 꼭 필요하다면 스팬 속성으로 남겨도 되는지 먼저 확인하세요.<br><br>
+  샘플링 때문에 트레이스가 빠질 수 있으니 전체 요청 건수는 메트릭으로 세요. user_id가 붙은 카운터를 deny 필터로 막으면 건수까지 빠져요. 카운터를 등록할 때부터 user_id를 빼 두세요.
 </div>
 
 </div>

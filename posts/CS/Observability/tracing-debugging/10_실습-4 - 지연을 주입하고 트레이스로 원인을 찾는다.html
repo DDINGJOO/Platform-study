@@ -1,4 +1,4 @@
-<!-- lead: Toxiproxy로 재고 DB 경로에 300ms 지연을 넣고 트레이스에서 원인 스팬을 찾았어요. W3C baggage 깃발로 특정 요청만 결제를 실패시키는 서블릿 필터를 만들고, 바깥에서 온 깃발도 통과한다는 것과 입구에서 막는 방법을 확인했어요. -->
+<!-- lead: Toxiproxy로 재고 DB 경로에 300ms 지연을 넣고 트레이스에서 원인 스팬을 찾았어요. W3C baggage에 실험용 표시가 있는 요청만 골라 결제가 실패하도록 서블릿 필터를 만들었어요. 외부에서 붙인 표시도 통하길래 주문 서비스에서 걸러 봤어요. -->
 <!-- tags: Toxiproxy, W3C baggage, 카오스 엔지니어링, HikariCP, TraceQL -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -36,25 +36,28 @@
   <b>실습-4. 지연을 주입하고 트레이스로 원인을 찾는다</b> &larr; 지금 이 글
 </div>
 
-<p>주문 API가 갑자기 300ms씩 느려졌습니다. 주문 서비스 코드는 바뀐 게 없고, CPU도 메모리도 평소와 같아요. 느려진 곳은 주문 서비스가 아니라 그 뒤 어딘가입니다. 이번 글은 그 "어딘가"를 일부러 만들어 놓고 트레이스로 찾아봅니다.</p>
+<p>“주문했는데 결제가 됐는지 모르겠어요.” 시리즈 첫머리에서 이런 문의를 예로 들었어요. 주문 서비스 코드는 그대로고 CPU와 메모리 사용량도 평소와 같은데 주문 응답만 300ms 늦어졌다고 해 볼게요. 주문 서비스는 어디서 300ms를 더 기다렸을까요? 결제 요청을 보내기도 전에 그만큼 걸렸을 수도 있어요.</p>
 
-<p>두 가지를 해요. 먼저 재고 서비스와 DB 사이에 네트워크 지연을 넣고 트레이스에서 원인 스팬을 찾습니다. 그다음 6편의 실험을 직접 만들어요. W3C baggage에 <code>chaos</code> 깃발을 실은 요청만 결제에서 실패시키는 서블릿 필터를 짜고, 다른 요청은 멀쩡한지 확인합니다. 6편이 경고한 "들어오는 baggage를 그대로 믿으면 안 된다"도 실제로 확인했어요. 바깥에서 헤더 한 줄만 붙이면 결제가 실패했습니다.</p>
+<p>실습 앱에서 재고 DB의 응답을 300ms 늦춰 봤어요. 재고 조회나 결제 요청처럼 작업 하나를 하면서 남긴 기록을 <b>스팬</b>이라고 해요. 같은 추적 ID가 붙은 스팬을 모으면 주문 한 건의 <b>트레이스</b>가 돼요. 여기서 재고 조회와 결제 요청에 각각 얼마나 걸렸는지 볼 수 있어요.</p>
+
+<p>6편에서는 특정 주문을 골라 결제를 실패시킬 수 있다고 가정했어요. 이번엔 실습 앱에서 직접 해 보고 다른 주문 중 몇 건이 결제에 실패했는지 세어 봤어요. 외부에서 실험 대상이라는 표시를 붙여 보내도 통하는지 확인했고요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; DB 경로에 300ms를 넣으면 트레이스의 어느 스팬이 늘어나나?<br>
-  &bull; 같은 300ms가 어떤 요청에서는 왜 600ms가 되나?<br>
-  &bull; baggage 깃발로 특정 요청만 실패시키면, 나머지 요청은 정말 멀쩡한가?<br>
-  &bull; 바깥에서 온 baggage를 믿으면 무슨 일이 생기고, 어떻게 막나?
+  &bull; 재고 DB 응답을 300ms 늦추면 어느 스팬이 길어질까요?<br>
+  &bull; DB 응답을 300ms 늦추고 주문을 띄엄띄엄 넣었어요. 마지막 주문에서는 왜 DB 응답을 약 600ms나 기다렸을까요?<br>
+  &bull; 실험 대상으로 표시한 주문만 결제에 실패했을까요?<br>
+  &bull; 외부에서 붙인 실험용 표시를 주문 서비스에서 어떻게 거르는지도 살펴봐요.
 </div>
 
-<h2>1. 실습 환경: 재고 DB 앞에 Toxiproxy를 세웠다</h2>
+<h2>1. 재고 DB 응답을 늦추려고 중간에 Toxiproxy를 뒀어요</h2>
 
-<p>실습-1의 세 서비스를 그대로 쓰되, 재고 서비스의 DB를 H2에서 Postgres로 바꿨어요. H2는 같은 JVM 안의 메모리 DB라서 네트워크가 없고, 지연을 끼울 자리도 없습니다. 재고 서비스는 Postgres에 직접 붙지 않고 Toxiproxy를 거쳐요.</p>
+<p>실습-1에서 주문, 재고, 결제 서비스를 띄웠을 때는 재고 서비스와 같은 자바 가상 머신(JVM) 안에서 H2를 메모리 DB로 썼어요. 재고를 조회할 때 네트워크를 거치지 않으니 중간에 지연을 넣을 데가 없었어요. 그래서 재고 DB를 Postgres로 바꾸고 재고 서비스가 Toxiproxy를 거쳐 접속하게 했어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: Toxiproxy</div>
-  두 프로그램 사이에 끼워 넣는 TCP 프록시입니다. HTTP API로 "toxic"을 걸면 지연, 대역폭 제한, 연결 끊기 같은 장애를 그 경로에만 만들어요. 앱은 Postgres 대신 Toxiproxy 주소로 접속할 뿐이라 코드는 그대로입니다.
+  먼저 연결을 맺고 그 연결로 데이터를 순서대로 주고받을 때 쓰는 통신 규약이 TCP예요. 이번에는 재고 서비스가 Toxiproxy에 연결하고 Toxiproxy가 다시 Postgres에 연결해요. 이렇게 중간에서 양쪽의 데이터를 대신 전달하는 프로그램을 프록시라고 해요. 앱에서는 DB 접속 주소만 프록시 주소로 바꾸면 돼요.<br><br>
+  프록시 설정을 바꿀 때는 관리용 주소로 HTTP 요청을 보내요. 이렇게 요청으로 설정을 추가하거나 지울 수 있게 해 둔 게 HTTP API예요. 응답을 늦추거나 대역폭을 줄이거나 연결을 끊는 규칙을 <code>toxic</code>이라고 불러요.
 </div>
 
 <div class="obsv-fig">
@@ -79,20 +82,29 @@
   <text x="542" y="54" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">☠️ Toxiproxy</text>
   <text x="542" y="72" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#b3502f">latency 300ms</text>
   <path d="M590 55 C 606 54, 616 56, 628 55" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrC1)"/>
-  <text x="660" y="60" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">🐘 PG</text>
+  <text x="660" y="60" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">재고 DB</text>
 
   <path d="M272 140 C 300 170, 320 188, 348 194" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrC1)"/>
   <path d="M356 170 C 400 168, 440 171, 470 169 C 472 190, 471 210, 470 230 C 440 232, 398 229, 357 231 C 355 210, 356 190, 356 170 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
   <text x="413" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">💳 payment</text>
   <text x="413" y="218" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#b3502f">ChaosFilter</text>
   <text x="590" y="190" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">baggage: chaos=payment-fail</text>
-  <text x="590" y="210" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">이 깃발이 있으면 503</text>
+  <text x="590" y="210" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">결제 서비스가 503 응답</text>
   <text x="350" y="268" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">장애 주입 지점 둘: 네트워크(Toxiproxy)와 요청 깃발(baggage)</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 하나는 경로 전체를 느리게 하고, 하나는 깃발 꽂힌 요청만 실패시킨다</div>
+<div class="obsv-figcap">그림 1. 재고 DB 경로에는 지연을 걸고 결제 서비스에서는 표시한 요청만 골라 실패시켰어요.</div>
 
-<p>버전은 실습-1에 아래를 더했어요. 실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/tracing-04-chaos">GitHub 저장소의 labs/observability/tracing-04-chaos</a>에 있습니다.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/tracing-04-chaos">실습 코드와 실행 방법</a>을 정리해 뒀어요. 자바 21과 스프링 부트 4.1.1로 만든 앱에 OpenTelemetry(OTel) 자바 에이전트 2.32.0을 붙여서 스팬을 자동으로 남겼어요. 요청이 들어오면 주문이나 결제 로직보다 먼저 실행할 코드는 서블릿 필터에 넣을 수 있어요. 이번에는 주문과 결제 서비스에 이 필터를 하나씩 넣었어요.</p>
+
+<p>자바 앱에서 DB에 접속하고 쿼리를 보낼 때 쓰는 표준 인터페이스가 JDBC예요. 이번에는 Postgres용 JDBC 드라이버인 pgjdbc를 썼어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 커넥션 풀 (HikariCP)</div>
+  요청이 올 때마다 DB에 새로 접속하는 대신 미리 열어 둔 연결을 빌려 쓰고 반납해요. 이 연결을 모아서 관리하는 게 커넥션 풀이고, 스프링 부트에서 기본으로 쓰는 풀이 HikariCP예요.
+</div>
+
+<p>실습-1과 비교해 이번에 바꾸거나 새로 쓴 도구와 라이브러리의 버전은 다음과 같아요.</p>
 
 <div class="obsv-code">Toxiproxy             2.12.0
 PostgreSQL            18.6 (alpine)   JDBC 드라이버 pgjdbc 42.7.13, 커넥션 풀 HikariCP 7.0.2
@@ -102,9 +114,11 @@ cd Platform-study/labs/observability/tracing-04-chaos
 docker compose up -d --build
 # Grafana http://localhost:25000, Toxiproxy API http://localhost:25005</div>
 
-<h2>2. 300ms를 넣고 원인 스팬을 찾는다</h2>
+<h2>2. 주문이 늦어진 만큼 재고 조회 스팬도 길어졌어요</h2>
 
-<p>Toxiproxy의 <code>inventory-db</code> 경로에 latency toxic을 걸었어요. Postgres에서 재고 서비스로 돌아오는 데이터(downstream)를 300ms씩 늦춥니다.</p>
+<p>먼저 아무 설정 없이 주문을 넣어 보고 나서 Toxiproxy의 <code>inventory-db</code> 경로에 지연 규칙(<code>latency</code>)을 걸었어요. Postgres에서 재고 서비스로 데이터가 돌아오는 방향(<code>downstream</code>)에만 300ms를 더했어요.</p>
+
+<p>이어서 실습하실 때는 아래 명령을 <b>②까지만 실행해 주세요.</b> 뒤에서 스팬별로 시간을 다시 재고 3절에서 주문 세 건을 보낼 때까지 지연을 그대로 둬야 해요. ③은 3절을 마친 뒤에 실행해요.</p>
 
 <div class="obsv-code"># ① 지연 없음: 부하를 주고 스팬별 시간 보기
 docker compose --profile load run --rm -e DURATION=30s load &amp;&amp; sleep 12 &amp;&amp; python3 breakdown.py 50
@@ -116,7 +130,11 @@ docker compose --profile load run --rm -e DURATION=30s load &amp;&amp; sleep 12 
 curl -XDELETE localhost:25005/proxies/inventory-db/toxics/db-latency
 # breakdown.py 50 은 최근 50초 주문 트레이스의 스팬별 중앙값, p90 을 낸다</div>
 
-<p>지연이 없을 때와 있을 때 k6로 30초씩 이어서 주문을 넣었어요(VU 5개, 요청 사이 0.2초). k6가 잰 주문 응답 시간과, 같은 구간의 트레이스를 모아 스팬별로 걸린 시간을 낸 결과(<code>breakdown.py</code>)입니다.</p>
+<p>Docker Desktop에서 다른 실습을 함께 돌리다가 JVM이 뜨는 데 몇 분씩 걸린 적이 있어요. 아래 수치는 부하가 가라앉은 뒤에 두 조건을 연달아 비교한 결과예요. 부하 테스트 도구인 k6로 30초씩 주문을 넣었어요. 가상 사용자(VU) 5명이 각자 주문 응답을 받으면 0.2초 쉬었다가 다음 주문을 보냈어요.</p>
+
+<p>k6로는 주문 응답 시간과 초당 처리 건수를 쟀어요. 응답 시간을 짧은 순으로 늘어놓았을 때 가운데 값이 중앙값이고 90% 지점의 값이 p90이에요. <code>breakdown.py</code>로 트레이스 저장소인 Tempo에서 최근 50초 동안 들어온 주문의 트레이스를 찾았어요. 그런 다음 각 작업에 얼마나 걸렸는지 스팬별로 집계했어요.</p>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/k6/orders.js">k6 스크립트</a>에서는 재고가 없는 상품(<code>B-200</code>)도 섞어서 주문해요. 품절이면 재고 조회에서 끝나니까 아래 표에서 결제에 걸린 시간은 재고가 있던 주문만 모아 구했어요. 스팬별로 시간을 집계할 때는 해당 스팬이 있는 주문만 모아 소요 시간의 중앙값을 구했어요. 이 중앙값을 다 더해도 주문 한 건에 걸린 시간은 알 수 없어요.</p>
 
 <div class="obsv-code">                             지연 없음            300ms 지연
 k6 주문 응답 (중앙값 / p90)   36.9ms / 53.0ms      342.2ms / 358.1ms
@@ -131,9 +149,13 @@ order    POST (결제 호출)        36.3ms                37.7ms
 payment  POST /payments          35.4ms                36.1ms
 (스팬 집계에 쓴 트레이스: 지연 없음 558개, 300ms 지연 275개. Tempo 검색이 돌려준 만큼)</div>
 
-<p>트레이스를 위에서부터 따라 내려가면 늘어난 시간이 어디서 왔는지 보여요. 주문 전체가 305ms 늘었고, 재고 호출이 302ms, 재고 서버 스팬이 302ms, 그 안의 <code>SELECT shop.stock</code>이 301ms 늘었습니다. 결제 쪽은 그대로예요. <span class="obsv-mark">늘어난 시간이 사라지지 않고 내려가는 마지막 스팬이 원인 자리</span>입니다. 이번에는 JDBC 스팬이었고, 그 스팬의 <code>server.address</code> 속성이 <code>toxiproxy</code>였으니 DB 자체보다 그 앞 경로를 의심할 수 있어요.</p>
+<p>주문 처리 시간(<code>POST /orders</code>)의 중앙값이 약 305ms 늘었어요. <span class="obsv-mark">어떤 작업에서 비슷한 만큼 더 걸렸을까요?</span> 결제 호출은 36.3ms에서 37.7ms로 별 차이가 없는데 재고 호출은 약 302ms 늘었어요. 재고 서비스가 요청을 처리하는 데도 약 302ms가 더 걸렸는데 그중 약 301ms는 재고 조회(<code>SELECT shop.stock</code>)에서 늘어난 시간이에요.</p>
 
-<p>스팬 하나하나를 열지 않고 TraceQL 메트릭으로 한 번에 좁히는 방법도 있어요. 별도로 30초 돌린 지연 구간에서 CLIENT 스팬의 중앙값을 서비스와 이름별로 냈습니다.</p>
+<p>재고 호출에 걸린 시간에는 DB 응답을 기다린 시간도 들어 있어요. 그래서 302ms와 301ms를 더하면 같은 시간을 두 번 세게 돼요.</p>
+
+<p>이번에는 지연이 생긴 구간을 JDBC 스팬까지 좁힐 수 있었어요. 자바 앱에서 DB를 호출할 때 남긴 기록이에요. 여기에 찍힌 접속 주소(<code>server.address</code>)는 <code>toxiproxy</code>였어요. 이번엔 제가 그 경로에 지연을 걸었으니 원인을 알지만, JDBC 스팬이 길다는 사실만으로는 DB 안에서 쿼리가 오래 걸렸는지 응답이 늦게 돌아왔는지 구분하기 어려워요.</p>
+
+<p>트레이스가 많을 때는 Tempo에서 스팬을 검색하는 언어인 TraceQL로 느린 호출부터 골라낼 수 있어요. 지연을 건 채로 따로 30초간 부하를 주고 호출을 보낸 쪽의 스팬(<code>CLIENT</code>)을 골라 봤어요.</p>
 
 <div class="obsv-code">{ kind = client } | quantile_over_time(duration, .5) by (resource.service.name, name)
 
@@ -142,30 +164,29 @@ inventory  shop                0.380s
 order      GET                 0.383s
 order      POST                0.041s</div>
 
-<p>어느 서비스의 어느 호출이 느린지는 바로 보이지만 값은 0.380초예요. 스팬을 직접 모아 낸 중앙값은 0.30초 남짓이었습니다. 실습-1에서 본 것과 같은 일로 보여요. 이 함수는 원래 값이 아니라 버킷으로 근사한 분포에서 백분위를 냅니다. <b>어디가 느린지 고르는 데 쓰고, 얼마나 느린지는 스팬에서 확인</b>하는 게 안전해요.</p>
+<p>여기서도 재고 조회와 재고 호출이 느렸어요. 다만 <code>SELECT shop.stock</code>은 0.380초로 나왔는데 앞에서 스팬을 직접 모아 구한 중앙값은 0.30초 남짓이었어요. 두 번의 실행에서 모은 스팬이 서로 다르고, 실습-1에서 봤듯이 이 함수는 시간을 구간별로 묶은 뒤 백분위를 어림해요. 그래서 <b>느린 호출을 찾을 때는 집계 결과를 봐요. 주문 한 건에 얼마나 걸렸는지 알고 싶을 때는 그 주문의 트레이스를 열어 봐요.</b></p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: TraceQL 메트릭</div>
-  TraceQL로 고른 스팬에서 개수, 비율, 백분위 같은 시계열을 바로 계산하는 Tempo 기능입니다. <code>| quantile_over_time(duration, .5) by (...)</code>는 고른 스팬의 길이 중앙값을 묶음별로 냅니다. 이 실습은 Tempo의 local-blocks 설정을 켜 둬서 쓸 수 있었어요.
+  Tempo에서 검색한 스팬으로 시간대별 건수나 비율, 백분위를 계산할 수 있어요. 위 쿼리에서는 서비스와 스팬 이름이 같은 작업끼리 묶고 <a href="https://grafana.com/docs/tempo/latest/metrics-from-traces/metrics-queries/functions/"><code style="overflow-wrap:anywhere;white-space:normal">quantile_over_time(duration, .5)</code></a>로 소요 시간의 중앙값을 구해요. 실습에서는 Tempo 2.10.8의 <code>local-blocks</code>를 켜 뒀어요.
 </div>
 
-<h2>3. 300ms를 넣었는데 600ms가 걸렸다</h2>
+<h2>3. DB 연결을 확인하느라 300ms를 한 번 더 기다렸어요</h2>
 
-<p>부하를 끄고 지연을 건 채 주문을 2초 간격으로 세 건 넣었더니 1.22초, 0.72초, 0.68초가 걸렸어요. 첫 건은 트레이스를 열어 보지 않아 이 글에서는 설명하지 않습니다. 나머지 두 건도 300ms를 넣었는데 두 배가 넘어요. 마지막 건(0.68초)을 열어 봤어요.</p>
+<p>이번엔 k6를 끄고 DB 응답만 계속 300ms씩 늦췄어요. 2초 간격으로 주문을 세 건 넣었더니 차례로 1.22초, 0.72초, 0.68초가 걸렸어요. 첫 주문은 트레이스를 열어 보지 않아서 여기서는 원인을 따로 다루지 않을게요. 가장 빨랐던 마지막 주문도 600ms가 넘어서 그 트레이스를 열어 봤어요.</p>
+
+<p>마지막 주문을 찾으려면 다른 주문을 보내지 말고 마지막 요청이 Tempo에 들어올 때까지 기다려 주세요. 실습 폴더에서 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/show-trace.py"><code>python3 show-trace.py</code></a>를 실행하면 검색 결과에서 시작 시각이 가장 늦은 주문의 <code>traceID</code>가 첫 줄에 나와요. 이 스크립트는 스팬마다 얼마나 걸렸는지 보여 주지만 실행한 SQL 문은 출력하지 않아요.</p>
+
+<p>Grafana의 Explore에서 Tempo를 선택하고 그 ID로 트레이스를 열어 보세요. <code>inventory</code> 아래에 있는 <code>shop</code> 스팬을 펼치면 <code>db.statement</code>에서 어떤 SQL 문을 보냈는지 확인할 수 있어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-04/trace-db-latency.png" alt="676ms 걸린 주문 트레이스. inventory GET /stock/{sku} 아래에 shop 스팬 302ms와 SELECT shop.stock 스팬 304ms가 차례로 있다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. SELECT 앞에 이름이 "shop"뿐인 스팬이 하나 더 있고, 그것도 300ms다</div>
+<div class="obsv-figcap">그림 2. 재고를 조회하기 전에 <code>shop</code>이라는 스팬에서 이미 302ms가 걸렸어요.</div>
 
-<p>재고 서버 스팬 아래에 JDBC 스팬이 두 개 있었어요. <code>SELECT shop.stock</code>(304ms) 앞에 이름이 <code>shop</code>뿐인 스팬(302ms)이 하나 더 있습니다. 속성을 보니 <code>db.statement</code>가 빈 문자열이었어요. 빈 SQL을 누가 보냈을까요.</p>
+<p>재고 조회(<code>SELECT shop.stock</code>)에 304ms가 걸렸어요. 그 직전에도 <code>shop</code>이라는 JDBC 스팬이 302ms나 이어졌는데 <code>db.statement</code>에는 빈 문자열이 들어 있었어요. 누가 빈 쿼리를 보냈을까요?</p>
 
-<p>원인은 커넥션 풀의 검증이었습니다. HikariCP는 풀에서 커넥션을 꺼낼 때, 그 커넥션이 마지막으로 쓰인 지 500ms(<code>aliveBypassWindowMs</code> 기본값)가 넘었으면 살아 있는지 확인해요. 확인 방법은 JDBC의 <code>Connection.isValid()</code>이고, Postgres 드라이버는 이 호출에서 <b>빈 쿼리</b>를 서버에 보냅니다. 두 소스를 실습에 쓴 버전으로 확인했어요.</p>
-
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 커넥션 풀 (HikariCP)</div>
-  DB 연결을 미리 몇 개 열어 두고 요청마다 빌려 쓰고 돌려받는 장치입니다. 스프링 부트의 기본 풀이 HikariCP예요. 빌려줄 때 그 연결이 아직 살아 있는지 확인하는 단계가 있습니다.
-</div>
+<p>실습에 쓴 버전의 소스를 찾아봤어요. DB 연결을 빌려주는 <a href="https://github.com/brettwooldridge/HikariCP/blob/HikariCP-7.0.2/src/main/java/com/zaxxer/hikari/pool/HikariPool.java">HikariCP</a>에서는 연결을 마지막으로 쓴 지 500ms가 넘으면 빌려주기 전에 아직 쓸 수 있는지 확인해요. 이 기준은 <code>aliveBypassWindowMs</code>의 기본값이에요. 이번 설정에서는 JDBC의 <code>Connection.isValid()</code>를 호출하는데 <a href="https://github.com/pgjdbc/pgjdbc/blob/REL42.7.13/pgjdbc/src/main/java/org/postgresql/jdbc/PgConnection.java">Postgres 드라이버</a>가 여기서 <b>빈 쿼리</b>를 보내요.</p>
 
 <div class="obsv-code">// HikariCP 7.0.2  HikariPool.java
 aliveBypassWindowMs = Long.getLong("com.zaxxer.hikari.aliveBypassWindowMs", MILLISECONDS.toMillis(500));
@@ -174,25 +195,32 @@ aliveBypassWindowMs = Long.getLong("com.zaxxer.hikari.aliveBypassWindowMs", MILL
 // pgjdbc 42.7.13  PgConnection.isValid()
 ((PgStatement)checkConnectionQuery).executeWithFlags("", QueryExecutor.QUERY_EXECUTE_AS_SIMPLE);</div>
 
-<p>빈 쿼리도 DB까지 다녀오는 왕복이라 300ms가 한 번 더 붙었어요. 에이전트는 이걸 SQL이 비어 있는 JDBC 스팬으로 남겼고, SQL에서 연산과 테이블을 뽑을 수 없으니 이름이 DB 이름 <code>shop</code>만 남은 겁니다.</p>
+<p>빈 쿼리를 보내도 DB 응답을 기다려야 해요. 그래서 <span class="obsv-mark">연결을 확인할 때 300ms, 재고를 조회할 때 다시 300ms</span>가 붙었어요. 빈 쿼리에는 <code>SELECT</code> 같은 연산도 테이블 이름도 없어서 에이전트가 남긴 스팬에는 DB 이름인 <code>shop</code>만 보였어요.</p>
 
-<p>그래서 같은 지연이 트래픽에 따라 다르게 보였어요. 2절의 지연 구간(부하 30초)에서는 이 스팬이 275개 트레이스 중 13개에만 있었습니다. 요청이 0.2초마다 들어오니 커넥션이 500ms 안에 다시 쓰여서 검증을 건너뛴 거예요. 한가할 때 띄엄띄엄 오는 요청은 매번 검증을 거쳐 <span class="obsv-mark">DB 왕복 지연을 두 번</span> 냅니다. "새벽에만 API가 느리다"는 현상이 이런 모양일 수 있어요.</p>
+<p>그런데 2절에서 지연을 걸고 30초 동안 부하를 줬을 때는 트레이스 275개 중 13개에서만 <code>shop</code> 스팬이 보였어요. 차이를 이해하려면 주문이 들어온 간격보다 <b>빌려 온 연결이 얼마나 오래 쉬었는지</b>를 봐야 해요. 같은 연결을 500ms 안에 다시 빌리면 검증을 건너뛰니까요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: DB 경로가 느릴 때 트레이스에서 볼 것</div>
-  &bull; 이름이 DB 이름뿐인 JDBC 스팬이 있으면 <code>db.statement</code>를 확인해요. 비어 있으면 커넥션 검증일 가능성이 커요<br>
-  &bull; 한가한 시간대 지연이 바쁜 시간대보다 크면 풀의 검증을 의심해요. <code>keepaliveTime</code>(HikariCP 7.0.2 기본 2분)으로 쉬는 커넥션을 미리 확인해도 꺼낼 때의 500ms 검증은 그대로예요. 소스상 keepalive 확인은 마지막 사용 시각을 갱신하지 않거든요. 검증 간격은 JVM 시스템 속성 <code>com.zaxxer.hikari.aliveBypassWindowMs</code>로 바꿀 수 있지만, 늘리면 죽은 커넥션을 늦게 알아채요(이번 실습에서는 바꿔 보지 않았어요)<br>
-  &bull; 지연 실험은 부하가 있을 때와 없을 때 둘 다 해요. 이번처럼 결과가 두 배 차이 날 수 있어요
+  <div class="obsv-ct">💡 한가한 시간대에 주문이 더 느리다면</div>
+  &bull; DB 이름만 보이는 JDBC 스팬이 재고 조회 앞에 있는지 찾아보세요. <code>db.statement</code>까지 비어 있다면 풀에서 연결을 확인할 때 어떤 쿼리를 보내는지 살펴봐요.<br>
+  &bull; 부하를 줄 때와 주문을 띄엄띄엄 보낼 때를 비교해 보세요. 이번처럼 검증 한 번에 지연이 두 배가 될 수도 있어요.<br>
+  &bull; HikariCP 7.0.2에서 쉬는 연결을 주기적으로 확인하는 <code>keepaliveTime</code>의 기본값은 2분이에요. 이때는 마지막 사용 시각을 갱신하지 않아서 연결을 빌릴 때 적용하는 500ms 기준은 그대로예요.<br>
+  &bull; JVM 시스템 속성 <code style="overflow-wrap:anywhere;white-space:normal">com.zaxxer.hikari.aliveBypassWindowMs</code>로 검증을 건너뛰는 시간을 늘릴 수 있어요. 다만 끊어진 연결을 뒤늦게 발견할 수 있어요. 이번 실습에서는 이 값을 바꾸지 않았어요.
 </div>
 
-<h2>4. baggage 깃발로 요청 하나만 실패시킨다</h2>
+<h2>4. 표시한 주문 10건만 결제에 실패했어요</h2>
 
-<p>6편은 결제 서버를 통째로 죽이는 대신, baggage에 <code>chaos=payment-timeout</code> 같은 깃발을 실은 요청에만 장애를 일으키면 폭발 반경이 요청 하나가 된다고 했어요. 그 미들웨어를 결제 서비스에 서블릿 필터로 만들었습니다. 6편의 타임아웃 대신, 결과를 세기 쉬운 503 실패(<code>chaos=payment-fail</code>)로 바꿨어요.</p>
+<p>앞에서는 같은 DB 경로를 거치는 요청이 함께 느려졌어요. 이번에는 2절의 ③을 실행해 DB 지연을 뺐어요. 다른 주문에 영향을 주지 않고 특정 주문의 결제만 실패하게 할 수 있을까요?</p>
+
+<p>6편에서는 요청에 <code>chaos=payment-timeout</code>이라는 표시를 붙이면 그 요청에서만 결제 타임아웃을 일으킬 수 있다고 가정했어요. 이번에는 결과를 세기 쉽게 결제 서비스가 곧바로 503을 돌려주게 했어요. 이때 실험 대상으로 삼을 요청에 붙인 표시를 ‘깃발’이라고 할게요. 깃발 값은 <code>chaos=payment-fail</code>로 정했어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: W3C baggage</div>
-  요청에 임의의 키-값을 실어 하위 서비스까지 전달하는 HTTP 헤더 규격입니다. <code>baggage: chaos=payment-fail,tier=gold</code>처럼 씁니다. traceparent와 별개의 규격이지만, OTel 에이전트는 기본 전파 방식(<code>tracecontext,baggage</code>)에 둘 다 넣어 같이 실어 나릅니다.
+  주문 서비스에 보낸 깃발을 결제 서비스에서도 읽으려면 HTTP 헤더에 <code style="overflow-wrap:anywhere;white-space:normal">baggage: chaos=payment-fail,tier=gold</code>처럼 키와 값을 담아 보낼 수 있어요. 이 형식을 정한 게 <a href="https://www.w3.org/TR/baggage/">W3C baggage 규격</a>이에요. 추적 정보를 넘기는 <code>traceparent</code>와는 별개인데 OTel 자바 에이전트의 기본 설정(<code>tracecontext,baggage</code>)에서는 두 헤더를 함께 전달해요.
 </div>
+
+<p>주문 서비스에는 깃발을 넘기는 코드를 따로 쓰지 않았어요. 주문 쪽 에이전트가 받은 baggage를 결제 요청에 실어 보냈어요. 결제 쪽 에이전트는 헤더를 읽고 그 값을 현재 요청의 추적 정보와 함께 보관해요. 이렇게 요청을 처리하는 동안 여러 곳에서 꺼내 쓸 수 있도록 정보를 묶어 둔 게 컨텍스트예요.</p>
+
+<p>결제 서비스에선 서블릿 필터가 결제 로직보다 먼저 실행돼요. 여기서 <code>Baggage.current()</code>로 현재 요청의 baggage를 읽고 <code>chaos</code> 값을 꺼내요. 아래는 그 값에 따라 결제를 실패시키는 부분이에요.</p>
 
 <div class="obsv-code">// payment 서비스 ChaosFilter (요약)
 String flag = Baggage.current().getEntryValue("chaos");   // 에이전트가 헤더를 풀어 둔 컨텍스트에서 꺼낸다
@@ -204,7 +232,7 @@ if ("payment-fail".equals(flag)) {
 }
 chain.doFilter(req, res);</div>
 
-<p>결제 서비스는 헤더를 직접 파싱하지 않아요. 에이전트가 들어온 <code>baggage</code> 헤더를 풀어 현재 컨텍스트에 넣어 두고, 필터는 <code>Baggage.current()</code>로 꺼내기만 합니다. 주문 서비스는 아무것도 하지 않았어요. 주문의 에이전트가 받은 baggage를 결제 호출에 다시 실어 보냈습니다. 깃발을 단 주문과 안 단 주문을 하나씩 넣었어요.</p>
+<p>같은 상품을 두 번 주문했어요. 한 번은 깃발을 붙이고 한 번은 뺐어요. 깃발을 붙였을 때 결제 서비스는 503을 보냈는데 주문 응답에는 502가 찍혔어요. 이 앱에서는 결제 서비스가 HTTP 오류 응답을 보내면 주문 서비스가 <code>payment_failed</code>와 함께 502를 돌려주거든요. 깃발을 빼니 200이 왔어요. 아래 결과에는 응답 본문 옆에 상태 코드도 적어 뒀어요. 직접 확인하려면 <code>curl</code>에 <code>-i</code>를 붙여 응답 헤더도 함께 보세요.</p>
 
 <div class="obsv-code">curl -XPOST localhost:25003/orders -H 'Content-Type: application/json' \
      -H 'baggage: chaos=payment-fail' -d '{"sku":"C-300","qty":1}'
@@ -216,9 +244,11 @@ curl -XPOST localhost:25003/orders -H 'Content-Type: application/json' -d '{"sku
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-04/trace-chaos-flag.png" alt="깃발을 단 주문의 트레이스. payment POST /payments 스팬이 503 에러이고 속성에 chaos.flag payment-fail, chaos.injected true가 있다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 3. 실패를 주입한 스팬에 깃발 값을 남겨 두면, 진짜 장애와 실험을 트레이스에서 구분할 수 있다</div>
+<div class="obsv-figcap">그림 3. 결제 스팬에 503과 함께 깃발 값(<code>chaos.flag</code>)과 실패를 일으켰다는 표시(<code>chaos.injected</code>)가 남았어요.</div>
 
-<p>"나머지 요청은 정말 멀쩡한가"를 보려고, k6로 30초 동안 평범한 주문을 넣는 사이에 깃발 단 주문 10건을 2초 간격으로 섞었어요. 그 1분 구간을 TraceQL로 셌습니다.</p>
+<p>다른 주문도 함께 실패하는지 보려고 k6로 30초 동안 평소처럼 주문을 넣으면서 깃발을 붙인 주문 10건을 2초 간격으로 섞었어요.</p>
+
+<p>실험 시간대를 포함해 1분 동안 결제 서비스가 받은 요청을 TraceQL로 찾아봤어요. 각 요청을 기록한 서버 스팬 중 오류가 난 스팬도 따로 골랐어요. 아래 결과에서 마지막 세 줄이 검색 조건과 그때 기록한 건수예요. 마지막 줄에서는 깃발 값이 <code>payment-fail</code>인 결제 스팬을 찾았어요.</p>
 
 <div class="obsv-code">깃발 단 curl 10건                          → 10건 모두 502
 k6 642건                                    → 실패 129건, 전부 재고 없는 상품(B-200)의 409. 502 는 0건
@@ -227,18 +257,24 @@ k6 642건                                    → 실패 129건, 전부 재고 �
 { resource.service.name="payment" && kind=server && status=error }     10
 { resource.service.name="payment" && span.chaos.flag="payment-fail" }  10</div>
 
-<p>결제까지 간 523건(k6 513건 + 깃발 10건) 중 에러는 깃발 단 10건뿐이었어요. 6편이 말한 대로 폭발 반경이 요청 단위로 줄었습니다.</p>
+<p>k6 기본 요약에는 주문 642건 중 129건이 실패했다고 나와요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/k6/orders.js"><code>orders.js</code></a>에서는 409와 502를 따로 세지 않아요. 실습 폴더에는 상태 코드별 건수를 어디서 확인했는지, TraceQL 조건에 맞는 스팬을 어떤 방식으로 셌는지까지는 적혀 있지 않아요.</p>
+
+<p>그럼 결제 요청 523건은 주문 건수와 어떻게 맞아떨어질까요? <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/app/src/main/java/lab/shop/OrderController.java">주문 서비스</a>에서는 품절이면 409를 돌려주고 재고가 있으면 결제를 한 번 요청해요. 위 기록대로 품절 129건을 빼면 k6 주문 중 513건이 결제까지 갔어요. 여기에 깃발을 붙인 주문 10건을 더하면 523건이에요. <b>이 중 결제에 실패한 건 깃발을 붙인 10건뿐이었어요.</b></p>
+
+<p>직접 확인할 때는 검색 화면에 나온 트레이스 수를 그대로 요청 수로 읽지 않도록 주의해요. 이 앱처럼 주문 한 건에서 결제를 한 번만 호출해도 검색 결과 수에 제한이 걸리면 일부만 보일 수 있어요. 주문 서비스의 서버 스팬에서 <code>http.response.status_code</code>를 보면 주문 응답이 409였는지 502였는지 알 수 있어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 폭발 반경 (blast radius)</div>
-  장애나 실험이 영향을 주는 범위입니다. 서버를 통째로 내리면 그 서버를 거치는 모든 요청이 반경 안에 들고, 깃발로 고른 요청에만 주입하면 그 요청들만 반경 안에 들어요.
+  장애를 일으켰을 때 어디까지 영향을 받는지를 폭발 반경이라고 해요. 결제 서버를 통째로 내리면 그 서버를 거치는 주문이 다 영향을 받겠지만 이번에는 6편에서 가정한 대로 요청을 골라 실패시킬 수 있었어요.
 </div>
 
-<p>실패한 스팬마다 <code>chaos.flag</code>가 남아 있으니, 대시보드의 에러가 실험 때문인지 진짜 장애인지 TraceQL 조건 하나로 가를 수 있어요.</p>
+<p>실험 중에 결제 오류 알람이 울리면 결제 스팬에서 <code>chaos.flag</code>와 <code>chaos.injected</code>를 같이 확인해요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/app/src/main/java/lab/shop/ChaosFilter.java">실습 코드</a>를 보면 결제를 늦추는 <code>payment-slow</code>에도 <code>chaos.injected=true</code>를 남겨요. 그래서 이번에 넣은 실패를 찾으려면 깃발 값이 <code>payment-fail</code>이고 결제 응답이 503인지까지 봐야 해요.</p>
 
-<h2>5. 바깥에서 온 깃발도 그대로 통과했다</h2>
+<h2>5. 주문 서비스에서 거르기 전에는 외부에서 붙인 깃발도 통했어요</h2>
 
-<p>4절의 첫 curl을 다시 보세요. 우리는 주문 서비스의 공개 주소에 헤더 한 줄을 붙였을 뿐이에요. <span class="obsv-mark">바깥의 누구든 같은 헤더로 결제를 실패시킬 수 있다는 뜻</span>입니다. 6편이 "들어오는 baggage는 남이 쓴 값"이라고 경고한 그대로였어요. 주문 서비스의 에이전트는 바깥에서 온 baggage를 우리 것과 구분하지 않고 하위로 넘겼습니다. 깃발 말고 다른 값도 마찬가지였어요.</p>
+<p>그런데 4절에서 깃발은 누가 붙였을까요? <span class="obsv-mark">실습 앱 밖에서 주문 API를 호출할 때 헤더 한 줄을 붙였어요.</span> 주문 서비스에서는 누가 붙인 깃발인지 확인하지 않았는데도 결제가 실패했어요.</p>
+
+<p>그래서 6편에서도 외부에서 받은 baggage를 그대로 믿으면 안 된다고 했어요. 다른 값도 결제까지 넘어가는지 보려고 주문 요청에 테스트용 이메일 주소를 넣어 봤어요. 값의 길이와 항목 수도 바꿔 가며 결제 서비스의 로그를 확인했어요.</p>
 
 <div class="obsv-code"># 결제 서비스가 받은 값은 ChaosFilter 가 찍은 로그로 본다
 docker compose logs payment | grep "받은 baggage"
@@ -251,11 +287,15 @@ pad=x...x (값 7,000바이트)                    → 1건, 7,004바이트 그�
 pad=x...x (값 9,000바이트)                    → 주문 서비스가 400 으로 거절
 k0=v,...,k99=v (100개)                        → 64건만 도착</div>
 
-<p>이메일 같은 값도, 7KB짜리 값도 결제까지 그대로 실려 갔어요. 이 값은 주문 서비스가 부르는 모든 하위 호출에 붙어 다닙니다. 9,000바이트에서 막힌 건 baggage 규칙이 아니라 톰캣의 요청 헤더 크기 제한(스프링 부트 기본 8KB)이었어요. 100개를 보냈는데 64개만 도착한 건 OTel 자바 SDK의 baggage 전파기가 W3C 권고 한도(항목 64개, 8,192바이트)로 잘랐기 때문입니다. 헤더 하나에 100개가 들었을 때는 파서가 64개째에서 멈추고 나머지를 로그 한 줄 없이 버려요(SDK 1.66.0 소스. FINE 로그는 헤더 여러 개를 합쳐 한도를 넘을 때만 남깁니다). 6편이 "넘치면 구현이 항목을 버릴 수 있다"고 한 부분이 이렇게 나타났습니다.</p>
+<p>결제 로그에 찍힌 이메일 주소를 보니 <code>%40</code>이 <code>@</code>로 바뀌어 있었어요. 7KB짜리 값도 결제 서비스까지 전달됐어요. 여기서 로그에 찍힌 길이는 필터에서 키와 값을 이어 붙인 뒤 자바의 <code>String.length()</code>로 센 값이에요. 이번처럼 영문자 <code>x</code>로 채웠을 때는 바이트 수와 같지만 이 방식으로는 임의의 문자열이 몇 바이트인지 알 수 없어요.</p>
 
-<h3>입구에서 깃발을 걸러 낸다</h3>
+<p>값을 9,000바이트로 늘렸을 때는 결제까지 가지도 못했어요. 주문 서비스의 톰캣에서 요청 헤더 크기 제한(스프링 부트 기본 8KB)에 걸려 400을 돌려줬어요. 반면 짧은 항목 100개를 보낸 요청은 결제까지 갔는데 거기서 보니 64개만 남았어요.</p>
 
-<p>그래서 입구인 주문 서비스에 필터를 하나 더 넣었어요. <code>X-Chaos-Token</code> 헤더가 정해 둔 값과 맞을 때만 chaos 깃발을 살려 두고, 아니면 깃발을 뺀 baggage를 현재 컨텍스트로 바꿔 끼운 채 다음으로 넘깁니다. 하위 호출은 에이전트가 현재 컨텍스트의 baggage를 싣고 나가니, 바꿔 끼운 쪽이 나가요.</p>
+<p><a href="https://www.w3.org/TR/baggage/#limits">W3C 규격</a>을 보면 항목이 64개 이하면서 전체가 8,192바이트 이내라면 다 전달해야 해요. 어느 한쪽이라도 넘으면 구현에 따라 일부를 버릴 수 있어요. 실습에 쓴 에이전트의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/v1.66.0/api/all/src/main/java/io/opentelemetry/api/baggage/propagation/W3CBaggagePropagator.java">OTel 자바 SDK 1.66.0 소스</a>도 확인했어요. 이번처럼 헤더 하나에 100개를 담으면 64개까지만 읽고 나머지를 버릴 때 로그도 남기지 않아요. 여러 헤더를 합치다가 한도에 걸리면 <code>FINE</code> 수준으로 로그를 남기는 코드가 따로 있어요.</p>
+
+<h3>토큰이 없으면 주문 서비스에서 깃발을 떼고 보냈어요</h3>
+
+<p>주문 서비스에도 필터를 하나 넣고 기본으로 꺼 둔 <code>BAGGAGE_GUARD</code>를 켰어요. 미리 정해 둔 토큰과 <code>X-Chaos-Token</code> 헤더 값이 같을 때만 깃발을 통과시켜요. 토큰이 없거나 다르면 <code>chaos</code>를 뺀 baggage로 현재 요청의 컨텍스트를 바꿔요. 그러면 에이전트가 결제 요청을 보낼 때도 깃발을 뺀 나머지 값만 실어요.</p>
 
 <div class="obsv-code">// order 서비스 BaggageGuard (요약)
 Baggage baggage = Baggage.current();
@@ -288,9 +328,9 @@ curl -XPOST localhost:25003/orders -H 'Content-Type: application/json' -H 'X-Cha
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="80" y="62" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">바깥 요청</text>
+  <text x="80" y="62" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">토큰 없음</text>
   <text x="80" y="82" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">chaos, tier</text>
-  <text x="80" y="172" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">토큰 단 실험 요청</text>
+  <text x="80" y="172" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">토큰 일치</text>
   <text x="80" y="192" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">chaos, tier + token</text>
   <path d="M140 70 C 170 80, 200 100, 228 112" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrC2)"/>
   <path d="M160 176 C 190 166, 210 150, 228 140" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrC2)"/>
@@ -305,24 +345,32 @@ curl -XPOST localhost:25003/orders -H 'Content-Type: application/json' -H 'X-Cha
   <text x="602" y="68" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">💳 결제 정상 200</text>
   <path d="M528 166 C 570 164, 610 167, 676 165 C 678 182, 677 196, 676 210 C 610 212, 568 209, 529 211 C 527 196, 528 182, 528 166 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
   <text x="602" y="194" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">💳 주입 503 → 502</text>
-  <text x="350" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">깃발을 꽂을 자격은 입구에서 한 번 확인한다</text>
+  <text x="350" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">토큰이 없거나 설정값과 다르면 주문 서비스가 chaos를 빼요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 4. 같은 헤더라도 토큰이 없으면 깃발만 떼고 나머지 baggage는 넘긴다</div>
+<div class="obsv-figcap">그림 4. 토큰 없이 보낸 주문에서는 <code>tier=gold</code>만 결제 서비스에 도착했어요.</div>
 
-<p>토큰 없이 온 깃발은 입구에서 떨어지고, 주문 스팬에는 <code>chaos.rejected</code>가 남았어요. 다만 이 필터는 <code>chaos</code> 키만 봅니다. <code>tier=gold</code>나 이메일 같은 다른 키는 여전히 하위로 흘러가요. 6편이 인용한 W3C 스펙의 프라이버시 절은 신뢰 경계에서 baggage를 벗겨 내라고 권합니다. 운영이라면 입구에서 허용 목록에 있는 키만 남기는 쪽이 맞아요.</p>
+<p>같은 baggage를 보내도 토큰이 없으면 세 번 다 주문에 성공했고 토큰을 붙이면 세 번 다 502가 왔어요. 주문 서비스에서 깃발을 걸러 내면 주문 스팬의 <code>chaos.rejected</code>에 거절한 값이 그대로 남았어요.</p>
+
+<p>결제 서비스로 넘어가지 않은 깃발 값도 주문 로그에는 그대로 찍혀요. 결제 서비스에서는 전달받은 baggage의 앞부분을 로그에 찍고요.</p>
+
+<p>토큰이 없어도 <code>tier=gold</code>는 그대로 넘어갔어요. 실습용 필터는 <code>chaos</code> 키만 빼기 때문에 이메일 주소까지 걸러 주진 않아요. 6편에서 인용한 <a href="https://www.w3.org/TR/baggage/#privacy">W3C의 개인정보 보호 지침</a>에서도 다른 시스템으로 넘어가면 안 되는 개인정보는 빼라고 권해요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: baggage로 분기하는 코드는 입구에서 키를 거르는 코드와 한 묶음이에요</div>
-  &bull; 서비스 안쪽에 baggage로 동작을 바꾸는 코드(실패 주입, 라우팅, 기능 플래그)를 넣는 순간, 입구에 그 키를 걸러 내는 코드가 같이 있어야 해요<br>
-  &bull; 게이트웨이나 입구 서비스에서 허용한 키만 남기고, 실험용 키는 서명이나 토큰으로 자격을 확인해요<br>
-  &bull; 주입한 스팬에는 깃발 값을 속성으로 남겨요. 실험 중에 에러율 알람이 울려도 바로 가를 수 있어요
+  <div class="obsv-ct">⚠️ 운영 환경에서 baggage를 쓴다면</div>
+  &bull; <a href="https://opentelemetry.io/docs/concepts/signals/baggage/#reading-incoming-baggage">OpenTelemetry의 권고</a>대로 게이트웨이나 처음 요청을 받는 서비스에서 허용한 키만 남기고 값도 검사해요.<br>
+  &bull; 외부에서 받은 값만 보고 요청을 실패시키거나 특정 기능을 켜지 않아요. 요청을 어디로 보낼지 정할 때도 그 값을 그대로 쓰지 않아요. 실험을 허용할지 판단할 때는 서명이나 토큰을 따로 확인해요.<br>
+  &bull; 로그와 스팬에는 검증한 실험 이름을 남기고 그 실험 때문에 요청이 실제로 실패했는지도 기록해요. 깃발을 거절했다면 입력값은 빼고 거절 여부나 사유만 기록해요.
 </div>
+
+<p>처음에 예로 든 “주문했는데 결제가 됐는지 모르겠어요”라는 문의로 돌아가 볼게요. 이 앱에서 주문 응답이 409이고 본문에 <code>out_of_stock</code>이 있다면 재고가 없어 결제를 요청하기 전에 끝났다고 답할 수 있어요. 그런데 트레이스에 결제 스팬이 안 보인다는 사실만으로는 요청을 안 보냈는지 기록이 빠졌는지 알 수 없어요.</p>
+
+<p>이번 실습에서는 깃발을 붙인 요청에 결제 서비스가 곧바로 503을 돌려줬어요. 6편에서 가정한 것처럼 결제 응답을 기다리다 타임아웃이 났다면 아직 <b>결제가 됐는지 알 수 없어요</b>. 실제 서비스라면 그 주문의 결제 원장이나 결제사 승인 내역과 대조한 뒤에야 결제가 됐는지 답할 수 있어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>DB 경로에 300ms를 넣자 트레이스의 늘어난 시간이 주문, 재고 호출, 재고 서버를 거쳐 JDBC 스팬에서 멈췄고, 거기가 원인 자리였다.</b> 한가할 때는 커넥션 풀의 검증용 빈 쿼리가 왕복을 하나 더 만들어 같은 지연이 두 배로 보였다. baggage 깃발로 만든 실패 주입은 깃발 단 10건만 실패시키고 나머지 513건은 건드리지 않았다.<br><br>
-  그런데 그 깃발은 바깥에서도 꽂혔다. 에이전트는 들어온 baggage를 가리지 않고 실어 나르니, baggage로 동작을 바꾸는 코드는 입구에서 그 키를 거르는 코드와 함께 들어가야 한다.
+  <b>주문 응답이 늦어졌을 때 재고와 결제 중 어디서 기다렸는지부터 봤어요.</b> 재고 DB 응답을 300ms 늦추자 재고 조회 스팬이 그만큼 길어졌어요. 2초 간격으로 넣은 주문 중 마지막 한 건은 연결 확인과 재고 조회에 각각 300ms씩 더 걸렸어요.<br><br>
+  결제까지 간 주문 중 깃발을 붙인 10건은 실패했고 나머지 513건은 성공했어요. 외부에서 보낸 깃발도 통했기 때문에 주문 서비스에서 토큰을 확인한 뒤 깃발을 넘기도록 바꿨어요.
 </div>
 
 </div>

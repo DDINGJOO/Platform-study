@@ -1,4 +1,4 @@
-<!-- lead: CPU·메모리·HTTP 5xx 대시보드가 모두 정상인데 주문은 실패하고 있었어요. 큐 기반 비동기 처리에서 200 응답이 성공을 증명하지 못하는 이유와, 성공 건수를 세는 애플리케이션 메트릭으로 실패를 잡는 방법을 다뤄요. -->
+<!-- lead: 주문 API가 HTTP 200을 돌려줬는데 고객은 결제가 안 됐다고 해요. 접수한 주문과 처리를 마친 주문을 따로 세어 봐요. 접수 건수가 더 많다면 주문이 큐에 밀렸는지 처리가 실패했는지 어떻게 구분할까요? -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -35,21 +35,32 @@
   8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
 </div>
 
-<p>고객사에서 문의가 옵니다. "주문이 가끔 안 돼요." 대시보드를 봅니다. CPU는 평온하고, 메모리도 여유가 있고, HTTP 5xx도 없고, 에러 로그도 없습니다. 트레이스를 몇 개 열어봐도 전 구간 정상 latency예요. 그래서 답장을 보냅니다. "저희 쪽은 이상 없습니다. 네트워크 문제 아닐까요?"</p>
+<p>“어제 오후 3시쯤 결제가 안 됐어요.” 1편에서 예로 든 문의예요. 고객이 알려 준 주문을 찾아보니 HTTP 응답 코드는 성공을 뜻하는 200이었어요. 이 응답을 보낸 곳은 주문 요청을 받는 창구인 주문 API예요. <b>이 고객에게 결제가 끝났다고 답해도 될까요?</b></p>
 
-<p>그리고 일주일 뒤, 같은 문의가 세 번째로 도착합니다. 이번엔 건수까지 붙어 있습니다. <b>모든 지표가 초록불인데 실제로는 실패하고 있습니다. 이게 어떻게 가능한 걸까요?</b></p>
+<p>그 시간대의 대시보드도 열어 볼게요. 서버의 CPU와 메모리에는 여유가 있고 주문 API도 빠르게 응답해요. 서버 오류를 뜻하는 HTTP 5xx 응답은 한 건도 없어요. 그런데 어디에도 이 주문의 결제 결과는 안 보여요.</p>
 
-<h2>1. 200은 성공의 증명이 아니었다</h2>
+<div class="obsv-callout">
+  <div class="obsv-ct">이번 편에서 다룰 것</div>
+  &bull; 주문 API가 성공을 알린 뒤에 결제가 실패할 수 있는 이유는 뭘까요?<br>
+  &bull; 주문 처리가 밀렸을 때와 실패했을 때를 어떻게 구분할까요?<br>
+  &bull; 최근 10분간의 접수·완료 건수를 비교하면 문제가 생긴 지 10분 안에 알림을 받을 수 있을까요?
+</div>
 
-<p>범인 찾기의 시작은 주문 API의 구조였어요. 이 API는 주문 요청을 받으면 검증만 하고 <b>메시지 큐에 넣은 다음 바로 200을 반환</b>합니다. 실제 주문 처리, 즉 재고 차감과 결제와 알림은 그 뒤 컨슈머가 큐에서 꺼내서 합니다. 장애가 클라이언트로 전파되지 않게 하고, 트래픽 스파이크를 큐가 흡수하게 하는 좋은 설계죠.</p>
+<h2>1. 이 주문 API에서 200은 주문을 접수했다는 뜻이에요</h2>
 
-<p>그런데 이 설계의 대가가 있어요. <span class="obsv-mark">동기 응답 코드는 비동기 처리의 성공을 증명하지 못합니다.</span> 200은 "접수했다"는 뜻이지 "처리했다"는 뜻이 아니에요. HTTP 5xx율이라는 지표는 접수 창구만 지켜보고 있었고, 실패는 창구 뒤편에서 나고 있었던 겁니다.</p>
+<p>주문이 한꺼번에 몰릴 때를 대비해 처리할 일을 메시지로 만들어 잠시 쌓아 둘 수 있어요. 이때 메시지를 쌓아 두는 곳이 <b>큐</b>예요. 여기서는 주문 API가 주문 내용을 확인하고 큐에 메시지를 넣자마자 200을 돌려준다고 해 볼게요.</p>
 
-<h2>2. 대시보드는 보고 있는 곳에만 불이 켜진다</h2>
+<p>그럼 결제는 누가 할까요? 큐에서 메시지를 꺼내 처리하는 프로그램을 <b>컨슈머</b>라고 해요. 이 주문은 컨슈머가 재고를 차감하고 결제를 처리한 뒤 알림까지 보내야 끝나요.</p>
 
-<p>그럼 왜 대시보드는 몰랐을까요? 그 대시보드에 있던 지표를 나열해보면 CPU, 메모리, 디스크, HTTP 응답 코드, 응답 시간이었어요. 전부 <b>시스템 메트릭</b>이에요. 인프라가 건강한지는 말해주지만, <b>비즈니스가 굴러가는지는 모르는</b> 지표들이죠. 서버는 아주 건강한 상태로 주문을 버리고 있었으니까요.</p>
+<p>이렇게 API가 처리 결과를 기다리지 않고 응답하는 방식을 비동기 처리라고 해요. 컨슈머가 결제하다가 실패해도 이미 고객에게 보낸 응답은 바뀌지 않아요. 그래서 <span class="obsv-mark">응답 코드를 볼 때는 서버가 어디까지 처리하고 답했는지</span>부터 짚어야 해요.</p>
 
-<p>그래서 메트릭 신호 중에 제일 쓸모 있는 건 잘 설계된 애플리케이션 메트릭이라는 말이 나와요. 애플리케이션 메트릭은 도메인의 언어로 세는 지표예요. 주문이 몇 건 접수됐고 몇 건 완료됐는가를 셉니다. 이 두 숫자만 있었어도 이 장애는 초록불 뒤에 숨지 못했을 겁니다.</p>
+<p>실습-2의 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/tracing-02-kafka">주문과 결제 코드</a>에서도 그 경계를 찾을 수 있어요. Spring Boot 4.1.1과 Kafka 4.3.1을 썼는데, <code>OrderController</code>는 Kafka가 메시지를 받았다는 답을 기다렸다가 주문 번호와 함께 HTTP 202를 돌려줘요. 결제 내역을 데이터베이스에 쓰는 코드는 결제 서비스의 <code>PaymentWorker</code>에 따로 있어요.</p>
+
+<h2>2. 주문을 몇 건 받았고 몇 건 끝냈는지 따로 세요</h2>
+
+<p>대시보드에 CPU 사용률과 메모리, 디스크 사용량을 띄워 두면 서버 자원이 부족한지 살펴볼 수 있어요. HTTP 응답 코드와 응답 시간까지 보면 주문을 받는 데 문제가 있었는지도 알 수 있죠. 그런데 이 중에 컨슈머가 결제까지 마친 주문을 세는 항목은 없어요.</p>
+
+<p>그래서 앱에서 직접 세는 지표, 즉 <b>애플리케이션 메트릭</b>을 두 개 더해 볼게요. 큐에 메시지를 넣었을 때 접수 건수를 올리고, 컨슈머가 알림까지 마쳤을 때 완료 건수를 올려요. 그런데 결제는 됐어도 알림을 못 보냈다면 완료 건수에선 빠지겠죠. 이때 고객에게 답하려면 주문 번호로 결제 내역을 따로 찾아봐야 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -57,26 +68,28 @@
   <text x="185" y="75" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">🖥️ 대시보드</text>
   <text x="70" y="105" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">CPU        ✓ 12%</text>
   <text x="70" y="127" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">HTTP 5xx   ✓ 0.0%</text>
-  <text x="70" y="149" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">에러 로그   ✓ 없음</text>
-  <text x="185" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">시스템 메트릭: 전부 초록</text>
+  <text x="70" y="149" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">응답 시간  ✓ 정상</text>
+  <text x="185" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">서버와 주문 API는 정상</text>
 
   <path d="M350 40 C 348 90, 352 150, 349 250" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="8 8" stroke-linecap="round"/>
 
   <path d="M380 45 C 470 42, 590 46, 662 43 C 665 90, 664 135, 663 178 C 590 181, 470 177, 382 180 C 379 135, 380 89, 380 45 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="522" y="75" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">😡 실제 세계</text>
+  <text x="522" y="75" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">고객 문의</text>
   <text x="408" y="105" font-family="Menlo, monospace" font-size="12" fill="#b3502f">"주문이 안 돼요"</text>
   <text x="408" y="127" font-family="Menlo, monospace" font-size="12" fill="#b3502f">"또 안 돼요"</text>
   <text x="408" y="149" font-family="Menlo, monospace" font-size="12" fill="#b3502f">"세 번째인데요..."</text>
-  <text x="522" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">비즈니스: 조용히 실패 중</text>
+  <text x="522" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">주문 처리 실패</text>
 
-  <text x="350" y="278" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 대시보드는 보고 있는 곳에만 불이 켜진다</text>
+  <text x="350" y="278" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 이 화면에선 주문이 몇 건 끝났는지 알 수 없어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 서버는 아주 건강한 상태로 주문을 버리고 있었다</div>
+<div class="obsv-figcap">그림 1. 주문 API가 정상인데도 이 주문의 결제 결과는 왜 알 수 없을까요?</div>
 
-<h2>3. 예외를 삼킨 컨슈머, 텅 빈 DLQ</h2>
+<h2>3. 결제가 실패해도 실패 메시지용 큐는 비어 있을 수 있어요</h2>
 
-<p>실패 지점은 컨슈머였습니다. 그런데 여기서 두 번째 반전이 있습니다. 실패한 메시지가 모이도록 만들어둔 DLQ(Dead Letter Queue)도 <b>끝까지 0이었어요.</b> 컨슈머 코드가 이렇게 생겼었거든요:</p>
+<p>컨슈머가 처리하지 못한 메시지를 별도 큐에 모아 두기도 해요. 이 큐를 DLQ(Dead Letter Queue)라고 불러요. 결제 도중 예외가 났는데도 DLQ에 쌓인 메시지는 0건이라고 해 볼게요.</p>
+
+<p>메시지를 맡아 두고 전달하는 서버를 브로커라고 해요. 여기서는 컨슈머가 브로커에 “이 메시지는 처리했어요”라고 직접 알린다고 가정할게요. 이때 보내는 응답을 <code>ack</code>라고 해요. <code>processOrder</code>에서 예외가 나면 어디까지 실행될까요?</p>
 
 <div class="obsv-code">try {
     processOrder(message);
@@ -85,11 +98,15 @@
 }
 // ack — 브로커에겐 "정상 처리 완료"로 보고됨</div>
 
-<p>예외를 잡아서 로그만 남기고 정상적으로 ack 해버리니 브로커 입장에선 실패한 메시지가 아니에요. DLQ는 같은 메시지가 정해진 횟수만큼 <b>다시 전달됐을 때</b> 옮겨지는 곳이라, 재전달 자체가 일어나지 않으면 영원히 0입니다. 재시도도 없고 DLQ로 갈 일도 없죠. 그럼 에러 로그에는 남지 않았냐고요? 남았습니다. 다만 <b>아무도 그 로그에 알람을 걸어두지 않았고</b> 초록불 대시보드를 믿는 동안 아무도 검색하지 않았을 뿐이에요. <span class="obsv-mark">장애는 요란한 에러가 아니라 조용한 증발로 옵니다.</span></p>
+<p><code>catch</code>에서 에러 로그를 남긴 다음 그대로 빠져나와요. 그러면 컨슈머는 결제에 실패하고도 <code>ack</code>를 보내요. 브로커가 이 응답을 받으면 메시지를 처리한 걸로 보고 다시 보내거나 DLQ로 옮기지 않아요. 로그에 따로 경보를 걸지 않았다면 대시보드가 조용한 동안에도 컨슈머 로그에는 ‘주문 처리 실패’가 남아 있을 수 있어요.</p>
 
-<h2>4. 성공을 세면, 실패는 뺄셈으로 잡힌다</h2>
+<p>어떤 메시지를 따로 모을지는 제품과 설정에 따라 달라요. 예를 들어 RabbitMQ에서는 <a href="https://www.rabbitmq.com/docs/confirms">컨슈머가 처리 완료를 알리면</a> 브로커가 해당 메시지를 지울 수 있어요. 반대로 컨슈머가 메시지를 거절하면서 큐에 다시 넣지 말라고 하면 <a href="https://www.rabbitmq.com/docs/dlx">설정에 따라 다른 큐로 보낼 수 있어요</a>. 여러 번 재시도해야만 옮길 수 있는 건 아니에요.</p>
 
-<p>이제 이 장애가 숨지 못하게 만드는 메트릭을 설계해보죠. 파이프라인을 공장 컨베이어 벨트라고 생각하면 답이 보여요. 벨트에 올린 상자 수와 포장 완료된 상자 수, 딱 두 군데만 세면 됩니다.</p>
+<h2>4. 접수와 완료가 588건 차이 나도 몇 건을 잃었는지는 몰라요</h2>
+
+<p>접수나 완료처럼 어떤 일이 일어날 때마다 횟수를 누적해서 세는 지표를 <b>카운터</b>라고 해요. 검증 코드에 버그가 있어서 예외를 던지지 않고 주문 처리를 중간에 끝내 버릴 수도 있어요. 예외만 세면 이런 실패는 놓치겠죠. 이렇게 중간에 처리가 끝난 주문은 접수 건수에만 들어가고 완료 건수에서는 빠져요.</p>
+
+<p>최근 10분 동안 주문을 1,000건 받았다고 해 볼게요. 평소엔 997건을 마치고 3건을 처리 중인데, 이번엔 412건밖에 못 마쳤어요. 나머지 588건을 처리하다가 예외가 났다고 가정할게요. 앞에서 본 코드처럼 컨슈머가 예외를 잡고도 처리 완료를 알렸어요. 그래서 브로커는 해당 메시지를 다시 보내지 않았어요.</p>
 
 <div class="obsv-code">orders.enqueued    큐에 넣는 순간 +1     "일이 시작됐다"
 orders.processed   처리 성공 마지막 줄 +1  "일이 끝났다"
@@ -98,7 +115,16 @@ orders.processed   처리 성공 마지막 줄 +1  "일이 끝났다"
 정상             1,000      997         3   (아직 벨트 위, 정상)
 그 장애          1,000      412         588 ← 어딘가에서 증발 중!</div>
 
-<p>중요한 건 <b>왜 실패 카운트가 아니라 성공 카운트냐</b>는 거예요. 예외 카운터는 실패 모드를 미리 예측한 곳에만 심을 수 있어요. catch 블록마다 넣어야 하고, 예외 없이 조용히 리턴해버리는 버그는 영원히 못 잡죠. 반면 성공 카운트는 어떻게 죽었는지 몰라도 "안 나왔다"는 걸 알려줍니다. <span class="obsv-mark">실패는 열거할 수 없지만, 성공은 정의할 수 있어요.</span> 그래서 성공을 세고 실패는 뺄셈으로 잡는 겁니다.</p>
+<p>그런데 컨슈머가 느려서 588건이 큐에 밀려 있다면 어떨까요? <b>한 건도 실패하지 않았는데 접수 1,000건에 완료 412건으로 숫자가 똑같아요.</b></p>
+
+<p>게다가 같은 10분을 골라도 양쪽에서 센 주문이 서로 다를 수 있어요. 오후 3시부터 10분간의 기록을 볼게요. 3시 직전에 접수해서 3시 직후에 끝낸 주문은 완료 쪽에만 잡혀요. 반대로 10분이 거의 다 지나서 들어온 주문은 아직 처리 중이라 접수 쪽에만 잡힐 수 있죠. 같은 주문을 두 번 처리해서 완료 횟수가 두 번 늘면 다른 주문이 빠져도 합계가 맞을 수 있고요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">접수 건수가 완료 건수보다 많거나 결제 문의가 들어오면 어디부터 볼까요?</div>
+  &bull; 접수 건수가 완료 건수보다 많다면 큐에 주문이 밀렸는지부터 봐요. 대기 중인 메시지 수가 늘면서 가장 오래된 메시지가 기다린 시간도 길어지면 <b>적체</b>를 의심해 볼 수 있어요.<br>
+  &bull; 결제 문의가 들어오면 전체 건수가 맞아도 주문 번호로 결제 내역부터 찾아요. 컨슈머 로그에 예외가 찍혔어도 결제 결과를 확인할 수 없다면 <b>실패</b>로 단정하지 말고 미확인으로 남겨 둬요.<br>
+  &bull; <b>중복 결제</b>가 의심되면 같은 주문 번호로 결제가 여러 번 승인됐는지 확인해요. 메시지를 다시 받은 횟수와 결제 승인 횟수는 다를 수 있어요.
+</div>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -108,48 +134,65 @@ orders.processed   처리 성공 마지막 줄 +1  "일이 끝났다"
     </marker>
   </defs>
   <path d="M35 70 C 90 67, 150 71, 200 68 C 203 105, 202 138, 201 172 C 150 175, 90 171, 37 174 C 34 138, 35 104, 35 70 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="118" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">📥 벨트에 올림</text>
+  <text x="118" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">📥 주문 접수</text>
   <text x="118" y="130" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#3d3a34">enqueued</text>
   <text x="118" y="156" text-anchor="middle" font-family="Menlo, monospace" font-size="16" fill="#2f2c26">1,000</text>
 
   <path d="M210 118 C 280 115, 350 120, 480 117" fill="none" stroke="#8a8272" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrB2)"/>
-  <text x="345" y="105" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">컨베이어 벨트 (큐 + 컨슈머)</text>
+  <text x="345" y="105" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">큐에 넣고 컨슈머가 처리</text>
 
   <path d="M300 130 C 308 155, 318 180, 326 208" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrB2)"/>
   <path d="M370 128 C 380 155, 392 182, 401 208" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrB2)"/>
-  <text x="365" y="245" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">💨 588개가 조용히 떨어짐</text>
+  <text x="365" y="245" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">588건 차이</text>
 
   <path d="M495 70 C 550 67, 610 71, 663 68 C 666 105, 665 138, 664 172 C 610 175, 550 171, 497 174 C 494 138, 495 104, 495 70 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="579" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">📦 포장 완료</text>
+  <text x="579" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">📦 처리 완료</text>
   <text x="579" y="130" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#3d3a34">processed</text>
   <text x="579" y="156" text-anchor="middle" font-family="Menlo, monospace" font-size="16" fill="#2f2c26">412</text>
 
-  <text x="350" y="292" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 들어간 수 − 나온 수, 뺄셈이 모든 실패를 잡는다</text>
+  <text x="350" y="292" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 처리가 밀려도 실패해도 같은 차이가 날 수 있어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 원인이 뭐든 "안 나왔다"는 것은 숨길 수 없다</div>
+<div class="obsv-figcap">그림 2. 최근 10분간 접수한 주문은 1,000건, 처리를 마친 주문은 412건이에요.</div>
 
-<h2>5. 알람 한 줄로 완성하기</h2>
+<h2>5. 최근 10분간의 접수·완료 건수를 비교해도 10분 안에 알림이 온다는 보장은 없어요</h2>
 
-<p>이 설계를 알람으로 완성하면 한 줄이에요:</p>
+<p>‘처리가 밀리기 시작한 뒤 10분 안에 알아차리자’고 목표를 잡아 볼게요. 평소에도 주문 몇 건은 아직 처리 중일 수 있어요. 그래서 우선 최근 10분간 접수 건수에서 완료 건수를 뺀 값이 50건을 넘으면 경보를 울리기로 해요. 50건은 계산 예시로 고른 값이에요. 실제로는 평소 주문량과 처리 시간을 보고 기준을 정해야 해요.</p>
+
+<p>Prometheus가 수집한 지표를 조회하고 계산하는 식을 쿼리라고 해요. 아래 쿼리에서는 접수 건수에서 완료 건수를 뺀 값이 50건을 넘는지 봐요. Prometheus에서는 지표에 서비스 이름 같은 정보를 라벨로 붙여서 구분해요. 여기서는 같은 종류의 주문을 대상으로 접수 건수와 완료 건수를 각각 하나의 카운터로 세요. 두 카운터에 붙인 라벨의 이름과 값도 같다고 가정할게요.</p>
 
 <div class="obsv-code">increase(orders_enqueued_total[10m])
   - increase(orders_processed_total[10m]) > 50</div>
 
-<p>두 가지 실무 세부 사항이 있어요. 첫째, 절대값이 아니라 <b>최근 N분 창의 증가량</b>으로 비교합니다. 카운터는 앱이 재시작하면 0으로 리셋되니까요. 둘째, 임계치가 0이 아닌 이유는 이렇습니다. 벨트 위를 아직 굴러가는 중인(in-flight) 상자가 항상 몇 개는 있어서 차이가 "조금 있는" 건 정상이고 "계속 벌어지는" 게 장애 신호이기 때문이에요.</p>
+<p><a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#increase"><code>increase</code></a>는 앱을 재시작하면서 카운터가 0으로 돌아간 경우를 감안해 구간 전체의 증가량을 추정해요. 한 건씩 세더라도 계산 결과에 소수점이 붙을 수 있어요. 주문 API와 컨슈머의 <code>job</code>이나 <code>instance</code> 라벨이 다르면 <a href="https://prometheus.io/docs/prometheus/latest/querying/operators/#one-to-one-vector-matches">서로 짝이 맞지 않아</a> 뺄셈 결과가 비어요. 이때는 같은 서비스 환경과 주문 종류를 골라 양쪽 증가량을 각각 합산한 뒤 비교해요.</p>
 
-<div class="obsv-callout">
-  <div class="obsv-ct">🧯 이 패턴이 잡아주는 장애들</div>
-  &bull; 예외를 삼키고 ack 하는 컨슈머 (이번 사건의 범인)<br>
-  &bull; 예외조차 없이 조용히 skip 하는 검증 로직 버그<br>
-  &bull; 컨슈머 프로세스가 통째로 죽어 있는 경우 (processed가 0이 됨)<br>
-  &bull; 공통점: 원인을 하나도 몰라도 전부 같은 알람 하나에 걸린다
-</div>
+<p>완료 지표 수집이 끊겨도 직전 10분 동안 모아 둔 값이 남아 있으면 한동안은 증가량을 계산할 수 있어요. 시간이 지나 <a href="https://github.com/prometheus/prometheus/blob/main/promql/functions.go">증가량을 구할 표본이 부족해지면</a> 뺄셈 결과도 사라져요. Prometheus가 빈자리에 0을 넣어 주지는 않으니 지표 수집이 끊겼는지도 따로 확인해야 해요.</p>
+
+<p><span class="obsv-mark"><code>[10m]</code>을 쓰면 경보 조건을 검사할 때마다 직전 10분치를 비교해요.</span> 위 식에선 차이가 3건이면 조건에 걸리지 않고 588건이면 걸려요. 차이가 계속 커지는지까지 검사하진 않아요. 주문이 드문 시간대라면 컨슈머가 멈춰도 10분간 접수가 50건을 넘지 않아 경보가 안 울릴 수도 있어요.</p>
+
+<p>조건을 만족하면 곧바로 알림이 올까요? Prometheus는 정해 둔 주기마다 조건을 검사해요. <a href="https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/">경보 규칙</a>에 <code>for</code>를 따로 두지 않으면 조건을 만족한다고 처음 판정한 시점에 경보가 발동해요. <code>for</code>를 두면 그 시간 동안 조건을 계속 만족해야 해요.</p>
+
+<p>별도로 진행한 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/slo-01-burn-rate">HTTP 오류율 경보 실습</a>에서는 Prometheus 3.15.0이 2초마다 지표를 수집하고 5초마다 조건을 검사했어요. 알림을 모아 보내는 Alertmanager 0.34.1에서는 새 그룹의 첫 알림을 보내기 전까지 기다리는 시간(<a href="https://prometheus.io/docs/alerting/latest/configuration/"><code>group_wait</code></a>)을 30초로 뒀어요.</p>
+
+<p>주문 예시에도 이 설정을 적용해 볼게요. Prometheus가 앞에서 정한 주기마다 접수 건수에서 완료 건수를 빼서 경보 조건을 확인해요. 주문이 밀리기 시작한 지 9분 40초가 지나서야 이 값이 처음으로 50건을 넘었다고 해 볼게요. <code>for</code>가 없으면 이때 바로 경보가 발동해요.</p>
+
+<p>Alertmanager가 곧장 경보를 받아 새 그룹을 만들어도 첫 알림을 보내려면 30초를 더 기다려야 해요. 아무리 빨리 보내도 주문이 밀리기 시작한 지 <b>10분 10초</b>가 지난 뒤라 이미 목표 시간을 넘겼죠.</p>
+
+<p>그럼 경보가 발동하고 30초만 더 기다리면 알림이 올까요? <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/ir-01-alert-noise/results/stale-group-n10-gap36-gi5m.txt">Alertmanager 0.34.1에 경보 10개를 한꺼번에 보낸 실습</a>에서는 첫 알림 대기 시간을 30초로 두고 같은 그룹에 보낼 알림이 더 있는지 5분마다 확인하도록 설정했어요.</p>
+
+<p>이 실습에서는 경보 해제 통지를 미리 보냈을 때와 보내지 않았을 때를 비교했어요. 두 경우 모두 Alertmanager를 새로 띄우고 10초마다 경보 10개를 한꺼번에 보냈어요. 알림은 미리 정해 둔 주소로 HTTP 요청을 보내는 웹훅 방식으로 받았어요. Alertmanager에 경보가 발동했다고 처음 알린 순간부터 첫 알림을 받기까지 얼마나 걸렸을까요?</p>
+
+<p>첫 번째 실험에서는 해제 통지를 미리 보내지 않았어요. 첫 알림을 받기까지 걸린 시간은 30.0초예요.</p>
+
+<p>두 번째 실험에서는 경보가 해제됐다는 통지를 1분 간격으로 여러 번 보냈어요. 마지막 통지를 보내고 36초 뒤부터 같은 라벨로 경보 10개를 보내기 시작했는데 이번엔 첫 알림을 받기까지 <b>144.0초</b>가 걸렸어요.</p>
+
+<p>위에서 예로 든 주문 경보는 직접 시간을 재지 않았어요. 10분 안에 알아차렸는지 확인하려면 주문이 밀리기 시작한 시각과 실제로 알림을 받은 시각을 비교해야 해요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>200은 "접수했다"지 "처리했다"가 아니다. 동기 응답은 비동기 처리의 성공을 증명하지 못한다.</b> 시스템 메트릭은 인프라의 건강만 말하므로 도메인의 언어로 세는 애플리케이션 메트릭이 있어야 비즈니스의 실패가 보인다.<br><br>
-  실패는 열거할 수 없지만 성공은 정의할 수 있다. 성공을 세고, 실패는 뺄셈으로 잡아라.
+  <b>주문을 큐에 넣자마자 200을 돌려주는 API라서 결제가 실패해도 HTTP 대시보드는 초록불일 수 있어요.</b> 접수 건수가 완료 건수보다 많다면 큐에 주문이 밀렸는지부터 살펴봐요. 합계가 맞아도 결제에 실패한 주문이나 두 번 결제된 주문이 있을 수 있어요.<br><br>
+  어제 오후 3시쯤 들어온 주문은 접수까지만 확인했어요. 주문 번호로 결제 내역을 찾아봐야 승인이 났는지 거절됐는지 알 수 있어요. 아직 고객에게 결제가 끝났다고 답할 수 없죠.<br><br>
+  그럼 이 주문은 어디까지 처리됐을까요? 요청 하나가 어디를 거쳤는지 기록한 트레이스를 열었는데 큐에 메시지를 넣은 데서 기록이 끝난다고 해 볼게요. 결제 쪽 기록은 어디서 찾을까요? 3편에서는 큐를 사이에 두고 주문 API와 컨슈머의 트레이스를 잇는 방법을 살펴봐요.
 </div>
 
 </div>

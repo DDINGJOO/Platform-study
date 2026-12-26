@@ -1,4 +1,4 @@
-<!-- lead: 분산추적 트레이스가 메시지 큐 앞에서 끊기고 컨슈머 쪽은 별개 트레이스로 남는 문제를 다뤄요. 컨텍스트 전파 원리, 메시지 헤더에 traceparent를 주입·추출하는 방법, 스레드풀에서 끊기는 함정까지 정리해요. -->
+<!-- lead: 주문 트레이스에 Kafka로 메시지를 보낸 기록까지만 보인다면 결제 쪽에서는 뭘 찾아야 할까요? 실습-2에서 확인한 부모 스팬과 링크를 비교하고, 같은 JVM 안에서 작업을 넘길 때 추적이 끊기는 이유도 살펴봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -35,13 +35,22 @@
   8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
 </div>
 
-<p>지난 편의 그 장애, 이제 알람은 울립니다. enqueued와 processed가 벌어지기 시작하면 10분 안에 알 수 있어요. 그래서 이번엔 사라진 주문 하나의 여정을 따라가 보려고 트레이스를 열었습니다. 그런데 화면에 뜬 폭포수가 이상합니다. <b>API 서버에서 트레이스가 끝나 있어요.</b> 큐에 넣은 것까지는 보이는데 그 뒤 컨슈머의 여정은 완전히 다른 세상입니다.</p>
+<p>2편에서처럼 큐에 넣은 주문 수(<code>enqueued</code>)와 처리를 마친 주문 수(<code>processed</code>)에 차이가 나기 시작했다고 해 볼게요. 10분 안에 알아챘어도 이 숫자만으로는 어떤 주문이 어디까지 갔는지 알 수 없어요.</p>
 
-<p><b>트레이스는 어떻게 큐를 건너는 걸까요? 그리고 왜 기본 상태에선 못 건널까요?</b> 이번 편은 "컨텍스트 전파"라는, 분산추적의 핵심을 뜯어봅니다.</p>
+<p>아직 결제 결과를 모르는 주문 한 건을 골라 처리 과정이 담긴 트레이스를 열어 봐요. 그런데 Kafka로 메시지를 보낸 기록까지만 보여요. <b>결제 서비스가 주문을 못 받은 걸까요? 받았다면 처리 기록은 어디서 찾아야 할까요?</b></p>
 
-<h2>1. HTTP 구간에서는 어떻게 이어졌나</h2>
+<p>실습-2에서는 설정을 바꾸니 결제 서비스가 메시지를 받은 기록이 별도 트레이스에 남았어요. 원래 주문과의 관계도 거기서 찾을 수 있었고요.</p>
 
-<p>서비스 A가 서비스 B를 HTTP로 호출할 때 트레이스가 이어지는 원리는 단순해요. A가 요청을 보낼 때 <b>요청 헤더에 트레이스의 신분증을 실어 보냅니다:</b></p>
+<div class="obsv-callout">
+  <div class="obsv-ct">이번 편에서 다룰 것</div>
+  HTTP 요청에 담긴 추적 정보가 왜 큐 앞에서 끊길까요? 로그에 메시지 ID를 남기면 어디까지 알 수 있을까요? 결제 서비스가 Kafka에서 메시지를 받아 다른 스레드에 처리를 맡기면 그 작업까지 어떻게 추적할까요?
+</div>
+
+<h2>1. HTTP 요청 헤더로 요청을 보낸 쪽의 스팬을 찾을 수 있어요</h2>
+
+<p>서비스 A가 B에 재고 조회를 요청한다고 해 볼게요. A에서 요청을 보낸 기록과 B에서 받아 처리한 기록을 각각 스팬(span)이라고 해요. 추적 ID(<code>trace-id</code>)가 같은 스팬을 모으면 트레이스가 돼요.</p>
+
+<p>호출 순서를 따라가려면 누가 누구를 불렀는지도 알아야겠죠. 그래서 A는 HTTP 요청을 보낼 때 <code>traceparent</code> 헤더에 <b>추적 ID와 요청 전송을 기록한 스팬의 ID</b>를 함께 적어요.</p>
 
 <div class="obsv-code">GET /inventory HTTP/1.1
 traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
@@ -53,17 +62,21 @@ traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
 
 tracestate: congo=t61rcWkgMzE      ← 벤더가 자기 형식으로 덧붙이는 선택 칸</div>
 
-<p>B는 이 헤더를 읽고 "나는 저 trace-id의 일부고, 내 부모는 저 parent-id구나" 하며 자식 span을 만들어요. 1편에서 본 parentSpanId가 이렇게 채워지는 거죠.</p>
+<p>B는 추적 ID를 그대로 쓰고 자기 스팬에는 새 ID를 붙여요. 그럼 헤더의 <code>parent-id</code>에 들어 있던 <code>b7ad6b7169203331</code>은 어디에 쓸까요? 1편에서 본 <code>parentSpanId</code>에 적어 둬요. B의 스팬에 적힌 이 ID로 부모 스팬을 찾으면 A가 요청을 보낸 기록이 나와요.</p>
 
-<p>형식을 조금만 더 들여다볼까요. 네 칸은 하이픈으로 이어지고 길이가 고정이에요. 버전 2자, trace-id 32자(16바이트), parent-id 16자(8바이트), 플래그 2자를 모두 소문자 16진수로 씁니다. 길이가 안 맞으면 받는 쪽이 통째로 무시하니 "적당히 짧게" 같은 건 안 통해요. 마지막 플래그의 끝 비트가 <b>이 트레이스는 샘플링 대상</b>이라는 표시고요. 옆자리에 tracestate라는 헤더가 하나 더 있는데, 이쪽은 벤더가 자기 형식의 정보를 덧붙이라고 비워둔 선택 칸이에요. <b>어느 벤더나 똑같이 읽을 수 있는 공통분모는 traceparent 쪽</b>이고, tracestate는 읽는 벤더만 읽습니다.</p>
+<p>이렇게 다음 작업을 이어 가는 데 필요한 정보를 <b>컨텍스트</b>라고 하고, 한쪽에서 다른 쪽으로 넘기는 일을 <b>컨텍스트 전파</b>라고 해요.</p>
 
-<p>핵심은 이겁니다. <span class="obsv-mark">컨텍스트는 저절로 흐르지 않고, 반드시 무언가에 실려서 이동합니다.</span> HTTP에서는 그 운반체가 요청 헤더였던 거예요.</p>
+<p>헤더가 있는데도 부모 스팬을 못 찾으면 <code>traceparent</code>의 각 항목이 <a href="https://www.w3.org/TR/trace-context/#traceparent-header">W3C Trace Context 규격</a>에서 정한 길이와 맞는지부터 확인해 보세요. 버전 <code>00</code>에서는 버전 2자, 추적 ID 32자(16바이트), 부모 ID 16자(8바이트), 플래그 2자를 소문자 16진수로 쓰고 하이픈으로 구분해요. 길이가 틀리면 받는 쪽에서 <code>traceparent</code>를 무시해요.</p>
 
-<h2>2. 큐 앞에서 끊기는 이유</h2>
+<p>어떤 요청의 추적 기록을 남길지 고르는 일을 샘플링이라고 해요. 위 예처럼 마지막 두 자리가 <code>01</code>이면 맨 끝 비트가 켜져 있죠. 보낸 쪽에서 이 요청을 샘플링 대상으로 표시한 거예요. 실제로 기록이 남았는지는 이 값만 보고 알 수 없어요. 규격을 따르는 도구라면 <code>traceparent</code>를 같은 방식으로 읽어요. 도구마다 따로 쓸 정보는 선택 사항인 <code>tracestate</code> 헤더에 덧붙일 수 있어요.</p>
 
-<p>그런데 주문 파이프라인의 중간에는 큐가 있어요. API가 메시지를 큐에 넣고 200을 반환하면 <b>HTTP 요청은 거기서 끝납니다.</b> 몇 초 뒤 컨슈머가 메시지를 집을 때, 그 컨슈머는 다른 스레드 정도가 아니라 <b>다른 JVM, 다른 머신</b>에서 돌고 있어요.</p>
+<h2>2. API 로그에 남긴 추적 ID는 Kafka 메시지에 옮겨지지 않아요</h2>
 
-<p>"로그에 MDC로 traceId를 심어뒀는데요?"라고 할 수 있어요. MDC(Mapped Diagnostic Context)는 로깅 라이브러리가 주는 작은 맵인데, 여기 값을 넣어두면 그 스레드가 찍는 모든 로그 줄에 자동으로 따라붙습니다. 그런데 MDC는 ThreadLocal, 즉 <b>한 프로세스 안, 한 스레드에 붙은 저장소</b>예요. 한 머신의 ThreadLocal이 네트워크 건너 다른 머신의 스레드로 순간이동할 수는 없죠. 운반체였던 HTTP 헤더는 사라졌고 새 운반체를 아무도 준비하지 않았으니, 트레이스는 큐 앞에서 끊깁니다.</p>
+<p>이번엔 주문 API가 결제 서비스를 직접 호출하는 대신 Kafka에 주문 메시지를 보내요. API가 200으로 응답하고 몇 초 뒤에 결제 서비스가 메시지를 읽는다고 해 봐요. 그때는 이미 HTTP 요청이 끝난 뒤예요. 메시지를 읽는 쪽을 컨슈머라고 하는데, <b>컨슈머가 받는 건 Kafka 메시지예요.</b> 주문 API가 받은 HTTP 헤더를 여기서 곧바로 읽을 수는 없어요.</p>
+
+<p>API 로그에는 주문마다 <code>traceId</code>가 잘 찍혀 있어도 마찬가지예요. 예를 들어 <a href="https://logback.qos.ch/manual/mdc.html">Logback의 MDC(Mapped Diagnostic Context)</a>에 추적 ID를 넣고 로그 출력 형식에 해당 키를 지정하면 로그를 남길 때마다 그 값이 붙어요.</p>
+
+<p>그런데 MDC는 스레드마다 값을 따로 보관해요. 자바에서 이렇게 스레드별로 값을 저장할 때 쓰는 게 <code>ThreadLocal</code>이에요. 결제 서비스가 다른 서버의 자바 가상 머신(JVM)에서 돈다면 주문 API 스레드의 MDC를 읽을 방법이 없어요. 컨슈머가 읽을 수 있도록 <span class="obsv-mark">주문을 보낼 때 메시지에 추적 정보도 함께 담아야 해요.</span></p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -72,7 +85,7 @@ tracestate: congo=t61rcWkgMzE      ← 벤더가 자기 형식으로 덧붙이�
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="60" y="45" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">HTTP 구간: 헤더가 나른다</text>
+  <text x="60" y="45" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">HTTP 헤더에 추적 정보를 넣었을 때</text>
   <path d="M40 62 C 90 60, 140 63, 185 61 C 188 85, 187 105, 186 126 C 140 129, 90 125, 42 128 C 39 105, 40 84, 40 62 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="113" y="100" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">서비스 A</text>
   <path d="M255 62 C 305 60, 355 63, 400 61 C 403 85, 402 105, 401 126 C 355 129, 305 125, 257 128 C 254 105, 255 84, 255 62 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -81,7 +94,7 @@ tracestate: congo=t61rcWkgMzE      ← 벤더가 자기 형식으로 덧붙이�
   <text x="220" y="82" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#2e6b41">traceparent</text>
   <text x="220" y="145" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">✓ 이어진다</text>
 
-  <text x="60" y="205" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">큐 구간: 운반체가 없다</text>
+  <text x="60" y="205" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">메시지에 추적 정보가 없을 때</text>
   <path d="M40 222 C 85 220, 130 223, 170 221 C 173 245, 172 265, 171 286 C 130 289, 85 285, 42 288 C 39 265, 40 244, 40 222 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="105" y="260" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5">API</text>
   <path d="M240 222 C 285 220, 330 223, 370 221 C 373 245, 372 265, 371 286 C 330 289, 285 285, 242 288 C 239 265, 240 244, 240 222 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -92,22 +105,30 @@ tracestate: congo=t61rcWkgMzE      ← 벤더가 자기 형식으로 덧붙이�
   <path d="M175 253 C 197 254, 215 253, 235 254" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrC3)"/>
   <path d="M375 253 C 397 254, 415 253, 435 254" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrC3)"/>
   <text x="405" y="240" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#e5533c">❓</text>
-  <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">= HTTP는 200에서 끝났고, MDC(ThreadLocal)는 머신을 못 건넌다</text>
+  <text x="350" y="312" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">= 주문 서비스의 MDC는 결제 서비스로 넘어가지 않아요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 운반체가 사라지는 지점에서 트레이스도 끊긴다</div>
+<div class="obsv-figcap">그림 1. 주문 API의 MDC에 넣은 값은 결제 서비스로 넘어가지 않아요</div>
 
-<h2>3. 우회로의 유혹: 메시지 ID로 이으면 안 되나?</h2>
+<h2>3. 메시지 ID로 양쪽 로그를 찾아도 부모 스팬은 알 수 없어요</h2>
 
-<p>여기서 흔히 나오는 아이디어가 있어요. "메시지에는 어차피 고유 ID가 있으니 그걸 양쪽 로그에 남겨서 이으면 되지 않나?" 실제로 동작하는 패턴입니다. correlation ID라고 부르고 로그를 grep으로 이어붙일 수 있게 해주죠. 하지만 트레이싱의 답으로는 두 군데서 어긋납니다.</p>
+<p>결제 서비스가 그 주문을 받았는지부터 찾아볼게요. 실습-2의 주문 API는 요청을 받으면 주문 ID(<code>orderId</code>)를 만들어 Kafka 메시지의 키와 본문에 넣어요. API가 돌려준 주문 ID로 결제 서비스의 <code>주문 수신</code> 로그를 검색하면 돼요. 이렇게 관련 기록을 찾는 데 쓰는 값을 <b>상관관계 ID(correlation ID)</b>라고 해요.</p>
 
-<p>첫째, <b>트레이스는 메시지가 태어나기 전에 이미 시작돼 있습니다.</b> 사용자의 HTTP 요청이 들어온 순간 traceId가 발급됐고 API의 span들이 그 아래 쌓이는 중이에요. 컨슈머가 메시지 ID를 트레이스 ID처럼 쓰는 순간, 컨슈머의 작업은 <b>부모가 없는 새 트레이스</b>가 됩니다. 잇고 싶었던 두 세계가 오히려 영영 분리되는 거죠. 둘째, 메시지 ID는 <b>메시지의 신원이지 요청의 여정이 아니에요.</b> 같은 메시지가 재전달되면 같은 ID로 두 번 처리되는데 그게 한 여정인가요 두 여정인가요?</p>
+<p>그런데 같은 주문 ID가 수신 로그에 두 번 찍혔다면요? API가 같은 주문으로 메시지를 두 개 만들었는지, 컨슈머가 한 메시지를 다시 읽었는지 주문 ID만 봐서는 구별하기 어려워요.</p>
 
-<h2>4. 정답: 메시지에도 헤더가 있다</h2>
+<p>두 경우를 구분하고 싶다면 새 메시지를 만들 때마다 별도의 <b>메시지 ID</b>를 붙여 보세요. 이 값을 본문이나 헤더에 넣어 보내고 양쪽 로그에 남겨요. 같은 주문이라도 메시지를 새로 만들어 보내면 ID가 달라지고, 컨슈머가 같은 메시지를 다시 읽으면 ID가 그대로예요. 실습-2의 <code>OrderController.java</code>에서는 메시지 ID를 따로 만들지 않았어요.</p>
 
-<p>답은 허무할 만큼 HTTP와 같습니다. <span class="obsv-mark">메시지에도 헤더가 있고, traceparent는 거기 실려서 큐를 건넙니다.</span> Kafka는 record headers(0.11부터 생겼어요), RabbitMQ는 AMQP 메시지 속성 안의 headers 테이블, SQS는 message attributes입니다. 이름만 다를 뿐 모두 본문 옆에 붙는 key-value 칸이에요.</p>
+<p>그럼 컨슈머에서 메시지 ID를 추적 ID로 쓰면 어떨까요? 주문 API는 메시지를 만들기 전에 이미 요청을 받아 추적 ID를 정했어요. 컨슈머가 메시지 ID로 새 트레이스를 시작하면 API가 요청을 받은 기록은 원래 트레이스에만 남아요.</p>
 
-<p>다만 봉투마다 사정이 조금씩 달라서, 쓰기 전에 그 큐의 규격을 한 번은 확인하는 게 좋아요. 예를 들어 SQS의 message attributes는 <b>메시지당 10개</b>까지라 이미 다른 용도로 꽉 차 있으면 traceparent를 넣을 자리가 없고, 계측 라이브러리가 경고만 남기고 전파를 포기하기도 합니다. SQS에는 AWSTraceHeader라는 시스템 속성이 따로 있지만 그쪽은 X-Ray 형식 전용이라 W3C 헤더를 그냥 넣는 칸은 아니고요. Kafka 헤더는 값이 바이트 배열이라, 중간 컴포넌트가 바이트를 문자열로 가정하면 헤더가 조용히 사라지는 사고도 있습니다.</p>
+<p>같은 메시지를 두 번 읽었다고 해 볼게요. 결제 내역을 저장하는 <code>INSERT</code> 문은 첫 번째와 두 번째 시도 중 언제 실행했을까요? 두 처리 스팬 중 어느 쪽에 <code>INSERT</code> 스팬이 달려 있는지 찾아보세요.</p>
+
+<p>그런데 <code>INSERT</code> 스팬이 있으면 결제 내역이 DB에 남았다고 봐도 될까요? 실습-2의 <code>schema.sql</code>을 보면 <code>payments</code> 테이블의 기본 키가 주문 ID(<code>order_id</code>)라서 같은 주문을 다시 넣으면 오류가 날 수 있어요. 실습용 스크립트 <code>show-trace.py</code>는 성공 여부를 보여 주지 않으니 결제 서비스에서 <b>해당 주문의 완료 로그와 오류 기록</b>을 확인해 보세요.</p>
+
+<h2>4. 주문 트레이스에 결제가 안 보이면 수신 스팬의 링크도 보세요</h2>
+
+<p>Kafka에서는 메시지 한 건을 레코드라고 해요. 메시지를 보내는 쪽인 프로듀서가 레코드 헤더에 <code>traceparent</code>를 써 넣는 일을 주입(inject), 컨슈머가 헤더를 읽어서 컨텍스트를 꺼내는 일을 추출(extract)이라고 해요.</p>
+
+<p>아래는 한 건씩 처리할 때 컨텍스트를 수동으로 전파하는 예예요. 컨슈머가 헤더에서 꺼낸 값으로 처리 스팬을 시작하면 이 스팬은 <b><code>abc123</code> 트레이스에 속하고 부모는 <code>s04</code> 스팬</b>이에요. 흐름을 보기 쉽게 헤더 값은 줄여 썼어요. 실제로 보낼 때는 1절의 형식을 지켜야 해요.</p>
 
 <div class="obsv-code">프로듀서 (주입)                     컨슈머 (추출)
 message.headers[                   ctx = extract(message.headers)
@@ -115,26 +136,77 @@ message.headers[                   ctx = extract(message.headers)
 ]                                             childOf = ctx)
 producer.send(message)             // abc123의 자식으로 이어짐!</div>
 
-<p>보내는 쪽이 헤더에 주입(inject)하고, 받는 쪽이 추출(extract)해서 그 트레이스에 이어 붙입니다. HTTP와 원리가 완전히 같고 <b>봉투만 다른 거예요.</b> OpenTelemetry나 Spring의 자동 계측이 해주는 일이 정확히 이거고요. 이제 폭포수에는 API의 span 아래로 "큐 대기 40초"와 컨슈머의 여정까지 한 줄기로 그려집니다.</p>
+<p>실습-2에서는 이 과정을 OpenTelemetry(OTel) 자바 에이전트에 맡겼어요. 주문 API와 결제 서비스가 Kafka로 메시지를 주고받을 때 에이전트가 컨텍스트를 넘기고 스팬도 남겨 줘요. 이런 방식을 <b>자동 계측</b>이라고 해요.</p>
 
-<p>이을 때 쓰는 고리가 하나가 아니라는 점은 알아두면 좋아요. 부모-자식으로 묶을 수도 있고, <b>span link</b>라는 별도의 고리로 묶을 수도 있습니다. OpenTelemetry의 메시징 규약 문서는 link를 기본 수단으로 두는데 이유가 그럴듯해요. 부모는 하나뿐인데 컨슈머가 서로 다른 요청에서 온 메시지 100건을 한 번에 집으면 부모 후보가 100개가 되고, 컨슈머가 이미 다른 작업(예: HTTP 서버 span) 안에서 돌고 있으면 부모 자리는 이미 차 있거든요. link는 그런 경우에도 여러 개를 한꺼번에 걸 수 있습니다. 그래서 규약은 처리한 메시지마다 그 메시지를 만든 컨텍스트에 link를 걸라고 권하고(SHOULD), 메시지를 한 건씩 처리할 때만 그 컨텍스트를 부모로 삼아도 된다고(MAY) 해요. 처리가 다른 span 안에서 일어나는 경우에는 부모로 삼는 걸 기본으로 하지 말라는 조건도 붙어 있고요. 다만 이건 규약 이야기이고, 도구의 기본값은 따로 확인해야 해요. OTel 자바 에이전트 2.32.0은 기본 설정에서 컨슈머의 process span을 프로듀서 span의 자식으로 붙이고 link는 하나도 걸지 않았어요. link가 생긴 건 receive 설정을 켰을 때, 배치 리스너로 받을 때, 새 메시징 규약을 opt-in 했을 때였어요(실습-2에서 직접 확인했어요). 어느 쪽이든 결론은 같아요. <b>헤더가 컨텍스트를 날라주기만 하면 양쪽은 한 화면에서 이어집니다.</b> 반대로 헤더가 비면 어떤 고리도 걸 수 없고요.</p>
+<h3>배치 스팬의 링크를 보면 어떤 주문이 배치에 들어갔는지 알 수 있어요</h3>
 
-<h2>5. 마지막 함정: 같은 JVM 안에서도 부러진다</h2>
+<p>서로 다른 주문 100건을 묶어서 한꺼번에 처리하는 배치를 생각해 보세요. 이 작업을 스팬 하나에 기록한다면 어떤 주문을 부모로 삼아야 할까요? 부모는 하나만 둘 수 있으니 나머지 주문과의 관계를 따로 남겨야 해요.</p>
 
-<p>큐를 건넜다고 끝이 아니에요. 컨슈머가 처리 속도를 높이려고 내부 스레드풀에 작업을 던지는 순간, <b>네트워크 없이도 같은 문제가 재발합니다:</b></p>
+<p>이럴 때 쓰는 게 <b>스팬 링크(span link)</b>예요. 관련 있는 스팬의 추적 ID와 스팬 ID를 한 쌍으로 적어 두는데, 한 스팬에 링크를 여러 개 남길 수 있어요. 덕분에 처리 스팬이 다른 트레이스에 있어도 찾던 주문이 이 배치에 들어갔는지 확인할 수 있죠.</p>
+
+<p>배치에 <code>INSERT</code> 스팬이 있어도 링크만 보고는 어느 주문의 결제 내역을 넣었는지 알 수 없어요. 실습-2의 <code>PaymentWorker.pay</code>에서는 <code>INSERT</code>가 끝나면 <code>결제 완료 order=</code> 뒤에 주문 ID를 남겨요. 그 ID로 완료 로그를 찾아보세요. 실습 앱은 결제 서비스 안에서 <a href="https://h2database.com/html/features.html#in_memory_databases">H2의 메모리 DB</a>를 써요. 기본 설정으로는 외부에서 <code>payments</code> 테이블을 바로 조회할 수 없고, 결제 서비스를 다시 띄우면 이전 결제 내역도 사라져요.</p>
+
+<p><a href="https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/#consumer-spans">OTel 메시징 규약</a>에서는 수신 스팬(<code>receive</code>)이나 처리 스팬(<code>process</code>)에 메시지별로 링크를 남기라고 권해요(SHOULD). 각 링크는 해당 메시지를 만들 때의 컨텍스트를 가리켜요. 한 건씩 처리할 때는 그 컨텍스트를 처리 스팬의 부모로 삼아도 돼요(MAY). 다만 HTTP 요청을 처리하는 도중에는 이미 다른 스팬이 활성화돼 있을 수 있어요. 이럴 때는 메시지를 만들 때의 컨텍스트를 처리 스팬의 부모로 삼는 방식을 기본값으로 두지 말라고 권해요.</p>
+
+<h3>실습-2에서 기본 설정으로 한 건씩 받았을 때는 링크가 없었어요</h3>
+
+<p>실습에서는 Kafka 4.3.1을 단일 노드로 띄우고 Spring Boot 4.1.1 앱에 OTel 자바 에이전트 2.32.0을 붙였어요. Kafka에서 <a href="https://kafka.apache.org/41/getting-started/introduction/">레코드를 모아 두는 곳을 토픽</a>이라고 해요. 이 실습의 토픽 이름은 <code>orders</code>예요. 주문 API는 여기에 메시지를 보내고 Kafka가 받았다는 응답이 오면 주문 ID와 함께 HTTP 202를 돌려줘요. 결제 서비스는 이 토픽에서 주문을 읽고 <code>payments</code> 테이블에 한 줄을 넣어요.</p>
+
+<p>실습용 설정을 하나씩 바꿔 가며 스팬의 부모 ID와 링크를 비교해 봤어요. 아래 변수명은 실습-2의 <code>labs/observability/tracing-02-kafka/compose.yaml</code>에서 쓰는 이름이에요. 같은 폴더의 <code>README.md</code>에서 설정별 실행 방법과 결과를 볼 수 있어요. 각 설정으로 몇 번씩 실행했는지는 기록에 남아 있지 않아요.</p>
+
+<ul>
+  <li><b>기본 설정</b>으로 한 건씩 받았을 때는 발행 스팬과 처리 스팬이 같은 트레이스에 있었어요. 처리 스팬의 부모가 발행 스팬이고 링크는 없었죠.</li>
+  <li><code>RECEIVE_TELEMETRY=true</code>로 수신 스팬을 따로 남기니 결제 쪽에서 새 트레이스가 시작됐어요. 이때 원래 주문을 가리키는 건 수신 스팬의 링크예요.</li>
+  <li><code>BATCH=true</code>로 여러 건을 모아 받았더니 처리 스팬 하나에 링크가 여러 개 붙었어요.</li>
+  <li><code>SEMCONV_OPT_IN=messaging</code>으로 새 메시징 규약을 선택했을 때는 처리 스팬에 부모와 링크가 둘 다 있었고요.</li>
+</ul>
+
+<h3>주문 ID로 수신 시각을 찾고 그때의 링크를 대조해요</h3>
+
+<p>처음에 열어 본 주문 트레이스는 발행 스팬에서 끝났죠. 수신 스팬을 따로 남긴 실습 설정이라면 링크는 결제 쪽에서 주문 쪽을 가리켜요. 어느 결제 트레이스를 열어야 할까요?</p>
+
+<p>우선 주문 API가 돌려준 <code>orderId</code>로 결제 서비스(<code>payment</code>)의 <code>주문 수신</code> 로그를 찾아보세요. 실습 앱은 <code>application.yml</code>에서 에이전트가 MDC에 넣어 주는 <code>trace_id</code>와 <code>span_id</code>를 로그에 찍도록 설정했어요. 수신 로그에 <code>trace_id</code>가 보이면 Grafana의 Explore에서 트레이스 저장소인 Tempo를 선택하고 그 ID로 바로 찾아보세요.</p>
+
+<p>로그에 추적 ID가 없다면 Tempo에서 로그가 찍힌 시각 전후로 범위를 좁히고 <code>{name="orders receive"}</code>로 수신 스팬을 검색하세요. 주문이 몰렸다면 후보가 여럿일 수 있어요.</p>
+
+<p>찾아낸 트레이스를 열어 <span class="obsv-mark">수신 스팬의 링크에 적힌 추적 ID와 스팬 ID가 메시지 헤더로 보낸 두 값과 일치하는지</span> 보세요. 이 실습처럼 발행 스팬의 컨텍스트를 헤더에 담았다면 처음 열어 본 주문의 추적 ID와 발행 스팬 ID를 찾으면 돼요. <a href="https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/#producer-spans">메시지를 만들 때 별도 스팬을 남겼다면</a> 헤더에 그 스팬의 ID가 들어갈 수도 있어요.</p>
+
+<p><code>README.md</code>의 예처럼 <code>show-trace.py</code>에 검색식을 넘기면 검색 결과 중 가장 최근에 시작한 트레이스 한 건만 나와요. 링크의 추적 ID도 앞부분만 보여 줘요. 주문이 여러 건이면 Tempo에서 후보를 각각 열어 전체 ID를 확인하세요. 수신·처리 스팬의 부모와 링크 어디에도 일치하는 값이 없다면 보낸 쪽에서 헤더를 넣었는지, 받는 쪽에서 읽었는지 확인해 보세요.</p>
+
+<p>수신 스팬에 소요 시간이 40초로 찍혔다면 주문이 큐에서 40초를 기다렸다는 뜻일까요? 실습에서 수신 스팬에 찍힌 건 컨슈머가 메시지를 가져오려고 <code>poll</code>을 호출해 기다린 시간이었어요. 메시지를 2초 간격으로 보내니 수신 스팬도 2초였어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">메시지에 추적 정보를 넣을 때 확인할 것</div>
+  Kafka는 0.11부터 <a href="https://kafka.apache.org/0110/javadoc/org/apache/kafka/common/header/Header.html">레코드 헤더</a>를 지원해요. 헤더 값은 바이트 배열인데, 중간에 문자열로 바꾸는 코드가 있다면 받는 쪽에서도 값이 같은지 확인하세요. <a href="https://www.rabbitmq.com/docs/consumers#message-properties">RabbitMQ</a>에서 메시지 속성에 <code>headers</code> 항목이 있는 AMQP 클라이언트를 쓴다면 여기에 <code>traceparent</code>를 넣어요.<br><br>
+  <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html">Amazon SQS의 메시지 속성</a>은 한 건에 10개까지예요. 이미 다 쓰고 있다면 <code>traceparent</code>를 추가할 자리가 없어요. 시스템 속성 <code>AWSTraceHeader</code>에는 AWS 추적 서비스 <a href="https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html#xray-concepts-tracingheader">X-Ray의 헤더 형식</a>을 써야 해요. 추적 ID는 <code>Root</code>에, 샘플링 여부는 <code>Sampled</code>에 적는 방식이에요.
+</div>
+
+<h2>5. 같은 JVM에서도 작업을 넘길 때마다 컨텍스트를 챙겨야 해요</h2>
+
+<p>결제 서비스의 수신 스팬은 찾았는데 결제 내역을 DB에 저장한 기록이 안 보이면 어디를 봐야 할까요? 컨슈머가 직접 처리했는지, 스레드풀에 맡겼는지부터 확인해 보세요. 스레드풀에서는 일을 맡아 처리하는 워커 스레드를 여러 작업에 돌려 써요.</p>
+
+<p>우선 에이전트 없이 컨슈머 스레드의 MDC에만 추적 ID를 넣었다고 해 볼게요. 아래처럼 <code>submit</code>으로 넘긴 코드는 다른 스레드에서 실행되니까 워커가 찍는 로그에는 그 ID가 안 나와요.</p>
 
 <div class="obsv-code">// 컨슈머 스레드: MDC에 traceId 세팅돼 있음
 executor.submit(() -&gt; {
     log.info("주문 검증 시작");   // traceId가 찍힐까? → 에이전트가 없으면 안 찍힌다!
 });                              // 람다는 워커 스레드에서 실행되니까</div>
 
-<p>MDC는 ThreadLocal이고 람다를 실행하는 풀의 워커 스레드는 다른 스레드니까요. 해법의 원리는 큐 때와 같아요. 컨텍스트를 <b>작업에 실어 보내는</b> 겁니다. 주의할 점은 시점이에요. 풀의 스레드는 한 번 만들어져 수만 개 작업에 재사용되므로 "스레드 생성 시"가 아니라 <b>작업 하나하나마다</b> 해야 합니다. submit 하는 쪽에서 캡처하고, 워커에서 실행 직전에 복원하고, 끝나면 반드시 원래 값으로 되돌립니다(바깥에 아무것도 없었으면 지우기).</p>
+<p>로그에 같은 ID를 남기려면 작업을 맡길 때마다 MDC 값을 복사해 뒀다가 워커가 일을 시작하기 직전에 넣어 줘야 해요. 스레드를 처음 만들 때 한 번만 복사하면 다음 주문을 처리할 때도 앞 주문의 ID가 남을 수 있어요.</p>
 
-<p>여기까지는 계측 에이전트 없이 MDC만 쓸 때 이야기예요. OTel 자바 에이전트를 붙이면 에이전트가 <code>java.util.concurrent</code>의 <code>execute</code>, <code>submit</code>, <code>schedule</code>을 계측해서, 작업을 넘기는 순간의 컨텍스트를 작업에 실어 줍니다. 워커 스레드에서 만든 span이 같은 트레이스로 이어지는 것은 실습-2에서 직접 확인했어요. 에이전트는 로그를 남기는 순간의 컨텍스트에서 traceId를 MDC에 넣으니, 위 예시의 워커 스레드 로그에도 찍히는 게 원리상 맞아요. 에이전트가 볼 수 없는 자리, 예를 들어 직접 만든 작업 큐로 넘길 때는 여전히 끊기니 원리는 그대로 알아 둬야 해요.</p>
+<p>그럼 <b>스팬도 같은 트레이스에 남기려면</b> 뭘 넘겨야 할까요? 실습-2에서는 결제 서비스에 에이전트를 붙여 둔 채 워커에게 DB 쓰기 작업을 여러 방식으로 맡겨 봤어요.</p>
+
+<p><code>HANDOFF=executor</code>로 설정하고 <code>Executors.newFixedThreadPool</code>로 만든 스레드풀에 <code>submit</code>으로 작업을 맡겼어요. 그랬더니 DB 스팬까지 같은 트레이스에 남았어요. <a href="https://opentelemetry.io/docs/zero-code/java/agent/supported-libraries/">에이전트가 자바의 Executor를 계측</a>해서 작업을 맡기는 시점의 OTel 컨텍스트를 워커에게 넘겨 줬거든요. 워커가 로그를 남길 때도 이 컨텍스트가 있으면 로그에 찍힌 <code>trace_id</code>로 같은 트레이스를 찾을 수 있어요.</p>
+
+<p>그런데 <code>HANDOFF=queue</code>로 바꿔서 직접 만든 작업 큐에 주문 내용만 넣었더니 <code>INSERT shop.payments</code>가 새 트레이스의 첫 스팬으로 찍혔어요. Kafka에서 메시지를 받아 온 뒤 <b>같은 JVM 안에서 일을 넘길 때</b> 끊긴 거예요.</p>
+
+<p>직접 만든 큐로 컨텍스트까지 넘기려면 어떻게 해야 할까요? <code>PaymentWorker.java</code>의 <code>queue-ctx</code>에서는 <code>Context.current()</code>로 현재 컨텍스트를 가져와 주문과 함께 큐에 넣어요. 워커는 주문을 꺼내면 <code>makeCurrent()</code>로 그 컨텍스트를 자기 스레드에 적용해요. 이 컨텍스트가 적용되는 구간을 <code>Scope</code>라고 하는데, 결제 처리가 끝나면 <code>Scope</code>를 닫아 이전 상태로 돌려놔요.</p>
+
+<p>제대로 넘어갔는지 확인하려면 <code>INSERT</code> 스팬과 메시지 처리 스팬의 추적 ID부터 비교해 보세요. 두 값이 같고 <code>INSERT</code> 스팬에서 부모를 따라 올라갔을 때 처리 스팬이 나오면 워커까지 이어진 거예요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧨 finally에서 안 지우면 생기는 일</div>
-  작업이 끝난 뒤 MDC를 지우지 않으면 그 풀 스레드가 다음에 집는 <b>남의 작업 로그에 내 traceId가 찍힙니다.</b> "결제 실패를 트레이스로 따라갔더니 엉뚱한 사용자의 주문이 나오더라"는 상황이죠. 온콜 담당자를 오래 헤매게 만드는 오염 버그예요. 다행히 이 캡처-복원-정리를 대신해주는 도구가 있습니다: Spring의 TaskDecorator, Brave의 currentTraceContext.executor(), Micrometer context-propagation. 단, <b>감싸지 않은 풀</b>(예: CompletableFuture의 기본 commonPool)로 새는 코드 하나면 그 구간의 traceId가 조용히 증발합니다. 원리를 알아야 증상을 보고 원인을 짚을 수 있어요.
+  <div class="obsv-ct">다음 주문의 로그에 앞 주문의 ID가 찍힌다면</div>
+  MDC를 직접 옮긴다면 워커가 주문을 처리하다가 예외가 났을 때도 MDC를 원래 상태로 돌려놓는지 확인하세요. <code>finally</code>에서 이전 값을 복원하고 원래 값이 없었다면 지워야 해요. 작업마다 컨텍스트를 옮길 때는 Spring의 <code>TaskDecorator</code>, Brave의 <code>currentTraceContext.executor()</code>, Micrometer의 <code>context-propagation</code>을 쓸 수 있어요. 특정 작업에서만 ID가 빠진다면 <code>CompletableFuture</code>의 기본 풀처럼 이 설정을 거치지 않는 곳에도 일을 맡기는지 확인해 보세요.
 </div>
 
 <div class="obsv-fig">
@@ -150,25 +222,27 @@ executor.submit(() -&gt; {
   <text x="120" y="136" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">submit() 시점</text>
 
   <path d="M212 100 C 250 98, 285 102, 320 99" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrD3)"/>
-  <text x="266" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">작업에 실어서 📦</text>
+  <text x="266" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">작업과 함께 전달</text>
 
   <path d="M330 55 C 400 52, 480 56, 545 53 C 548 90, 547 122, 546 155 C 480 158, 400 154, 332 157 C 329 122, 330 89, 330 55 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="438" y="82" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">워커 스레드</text>
-  <text x="438" y="109" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#3d3a34">② 실행 직전 복원 → 작업</text>
-  <text x="438" y="135" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">③ finally에서 clear!</text>
+  <text x="438" y="109" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#3d3a34">② 복사한 MDC로 실행</text>
+  <text x="438" y="135" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">③ 원래 MDC 복원</text>
 
   <path d="M552 130 C 590 140, 620 158, 645 180" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrD3)"/>
-  <text x="560" y="210" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#e5533c">안 지우면 다음 작업 오염 🧨</text>
+  <text x="560" y="210" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#e5533c">원래 값이 없으면 비워요</text>
 
-  <text x="350" y="245" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 컨텍스트는 스레드가 아니라 작업에 실려 다닌다</text>
+  <text x="350" y="245" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 작업이 끝나면 워커의 MDC를 원래대로 돌려놔요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 캡처 → 복원 → 정리, 세 박자가 다 있어야 한다</div>
+<div class="obsv-figcap">그림 2. 작업을 맡길 때 MDC를 복사하고 워커는 일이 끝나면 원래 값으로 돌려놔요</div>
 
 <div class="obsv-summary">
-  <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>컨텍스트는 저절로 흐르지 않는다. HTTP에서는 요청 헤더에, 큐에서는 메시지 헤더에, 스레드풀에서는 작업 객체에 실려서만 이동한다.</b> 메시지 ID로 잇는 건 부모-자식 관계를 끊는 우회로고, 정답은 봉투를 바꿔가며 traceparent를 주입/추출하는 것이다.<br><br>
-  트레이스가 끊긴 곳을 찾으면 된다. 거기가 운반체를 아무도 준비하지 않은 곳이다.
+  <div class="obsv-st2">✍️ 결제 결과를 모르는 주문 한 건을 따라가려면</div>
+  주문 트레이스가 Kafka 발행 스팬에서 끝났다면 주문 ID로 결제 서비스의 수신 로그부터 찾아보세요. 그 시각에 남은 <b>수신·처리 스팬의 링크</b>에서 메시지 헤더로 보낸 추적 ID와 스팬 ID를 찾으면 다른 트레이스에 남은 기록까지 따라갈 수 있어요.<br><br>
+  주문을 받은 기록은 찾았는데 <code>INSERT</code> 스팬이 다른 트레이스에 있다면 컨슈머가 워커에게 일을 맡길 때 컨텍스트도 함께 넘겼는지 확인하세요. 실습에서는 주문 ID로 결제 완료 로그와 오류 기록을 찾아보세요. DB를 조회할 수 있는 환경이라면 <code>payments</code> 테이블에 그 주문이 남았는지도 확인하세요.
 </div>
+
+<p>그런데 같은 주문을 따라가다 결제 처리 기록이 두 번 나온다면 어떨까요? 4편에서는 같은 주문을 다시 받았을 때 중복 결제를 어떻게 막을지 살펴볼게요.</p>
 
 </div>

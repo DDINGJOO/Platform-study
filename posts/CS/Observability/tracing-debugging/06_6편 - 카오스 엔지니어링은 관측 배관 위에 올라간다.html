@@ -1,4 +1,4 @@
-<!-- lead: 결제 서비스 장애에 주문 서비스가 어떻게 반응하는지는 스테이징에서 검증되지 않아요. 프로덕션 카오스 엔지니어링에서 W3C baggage로 실패 주입 값을 전파해 폭발 반경을 요청 하나로 줄이는 방법을 다뤄요. -->
+<!-- lead: 결제 응답을 기다리다 시간이 다 되면 주문 서비스는 결제 결과를 알 수 없어요. 테스트 주문 한 건에만 이런 상황을 만드는 방법을 살펴보고, 실습-4에서 재고 조회를 늦추고 결제를 실패시켰을 때 어떤 기록이 남았는지 짚어 봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -35,19 +35,31 @@
   8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
 </div>
 
-<p>"결제 서비스가 죽으면 주문 서비스는 우아하게 실패할까요?" 이 질문에 자신 있게 답할 수 있는 팀은 드뭅니다. 코드에는 폴백이 있고 테스트도 통과했지만, 진짜 트래픽과 진짜 데이터, 진짜 타이밍에서 검증된 적은 없기 때문입니다. 그래서 누군가 제안합니다. "프로덕션에서 결제 서버를 죽여봅시다."</p>
+<p>결제 서비스에선 이미 승인을 마쳤는데 주문 서비스가 기다리던 응답은 제때 오지 않았다고 해 볼게요. 정해 둔 시간이 지나 타임아웃이 나면 주문 서비스는 아직 결제 결과를 몰라요. <b>테스트 주문 한 건에만 이런 상황을 만들어 볼 수 있을까요?</b></p>
 
-<p>회의실이 조용해지죠. 폭발 반경이 전체 사용자이기 때문입니다. 그런데 Netflix는 이런 실험을 프로덕션에서 일상적으로 합니다. <b>어떻게 무모하지 않게 그게 가능할까요?</b> 답은 뜻밖에도, 이 시리즈 내내 깔아온 관측 배관에 있어요.</p>
+<p>결제 서버를 꺼 버리면 그 서버로 들어오는 다른 주문까지 영향을 받을 수 있어요. 그래서 실험할 주문에만 표시를 붙여 결제 서비스까지 보내요. 결제 쪽에서 그 표시를 보고 승인 응답을 늦추는 거예요.</p>
 
-<h2>1. 스테이징이 대답할 수 없는 질문</h2>
+<p>먼저 결제 타임아웃을 가정하고 실험을 설계해 볼게요. 실습-4에서 실제로 해 본 실험은 두 가지예요. 재고 조회를 늦췄을 때와 결제 서비스가 곧바로 오류를 돌려줬을 때 각각 어떤 일이 있었는지도 살펴볼게요.</p>
 
-<p>장애 대응 훈련을 스테이징에서 하면 되지 않냐고 할 수 있지만, 스테이징은 프로덕션의 축소 모형이지 복제가 아니에요. 트래픽 패턴이 다르고, 데이터 분포가 다르고, 캐시 적중률과 커넥션 풀 상태가 달라요. "재고 서비스가 느려질 때 주문이 어떻게 되는가"는 <b>그 시스템이 실제로 받는 부하 위에서만</b> 진짜 답이 나옵니다. 카오스 엔지니어링이 프로덕션을 고집하는 이유예요.</p>
+<h2>1. 실험할 주문을 고를 때 다른 주문에 미칠 영향도 따져 봐요</h2>
 
-<p>그럼 남는 문제는 하나입니다. <span class="obsv-mark">실험은 프로덕션에서 하되, 폭발 반경을 통제해야 한다는 것이죠.</span> 서버를 통째로 죽이는 건 이 조건을 만족하지 못합니다. 더 정밀한 수단이 필요해요.</p>
+<p>타임아웃이 나면 주문 상태를 ‘결제 확인 중’으로 저장하고 주문을 요청한 쪽에도 그렇게 알려 주기로 해요. 이렇게 평소대로 처리할 수 없을 때를 대비해 마련해 둔 절차를 폴백이라고 해요. 배포 전에 테스트하는 스테이징 환경에선 폴백이 잘 동작했다고 해 볼게요. 실제로 주문이 몰릴 때도 폴백이 잘 동작할까요?</p>
 
-<h2>2. baggage: 봉투에는 traceId만 실리는 게 아니다</h2>
+<p>운영 환경에선 주문이 몰리는 시간대나 자주 팔리는 상품이 다를 수 있어요. 가령 자주 조회하는 재고 정보를 캐시에 잠시 저장해 둔다고 해요. 어떤 상품에 주문이 몰리느냐에 따라 DB를 조회하지 않고 캐시만으로 답할 수 있는 요청의 비율도 달라지겠죠. 미리 열어 둔 DB 연결(커넥션)을 당장 몇 개나 쓸 수 있는지도 달라질 수 있어요.</p>
 
-<p>3편에서 트레이스 컨텍스트가 HTTP 헤더와 메시지 헤더에 실려 서비스와 큐를 건넌다고 했죠. 그 봉투에는 traceparent 말고도 <b>임의의 key-value를 싣는 칸</b>이 있습니다. <b>Baggage</b>라는 이름의 W3C 스펙이 그 칸을 정의합니다. 여기서 한 가지는 짚고 가야 해요. Baggage는 3편에서 본 Trace Context와 <b>별개의 스펙</b>입니다. 분산추적을 안 써도 baggage만 쓸 수 있고, 반대로 baggage 전파기를 켜두지 않으면 트레이스가 멀쩡히 이어져도 baggage는 안 흘러요. 전파기가 켜져 있으면 baggage에 넣은 값은 트레이스 컨텍스트와 <b>같은 길로 하위 호출을 따라 흐르고, 3편에서 깐 큐·스레드풀 배관이 멀쩡하면 큐 너머까지</b> 갑니다. 저절로 흐르는 게 아니라 우리가 깔아놓은 배관을 타고 흐르는 거죠.</p>
+<p>이런 조건에서 장애가 나도 서비스가 예상대로 동작하는지 확인하려고 일부러 장애를 일으켜 보는 게 카오스 엔지니어링이에요. <a href="https://principlesofchaos.org/#run-experiments-in-production">카오스 엔지니어링 원칙</a>에서도 실제 트래픽으로 실험하길 권하면서 <a href="https://principlesofchaos.org/#minimize-blast-radius">사용자가 받는 영향은 최소화하라</a>고 해요. 이때 장애가 영향을 미치는 범위를 ‘폭발 반경’이라고 불러요.</p>
+
+<p>테스트 주문 한 건만 골랐다고 폭발 반경도 그 한 건에 그칠까요? 가령 주문마다 결제 서비스에 새로 연결하는 대신 미리 열어 둔 연결을 돌려 쓴다고 해 봐요. 결제 응답을 기다리는 동안 연결 하나를 계속 쓰고 있으면 다른 주문이 빈 연결을 기다려야 할 수도 있어요.</p>
+
+<p>그래서 <span class="obsv-mark">실험을 시작하기 전에 어떤 경우에 멈출지도 정해 둬요.</span> 가령 실험 직전과 실험 중에 주문량이 비슷했다고 해 봐요. 두 시점에 실험 표시가 없는 주문을 골라 <a href="https://principlesofchaos.org/#chaos-in-practice">오류율과 응답 시간</a>을 비교해요. 응답 시간은 짧은 것부터 차례로 늘어놓았을 때 99% 지점에 있는 값(p99)을 기준으로 삼아요. 둘 중 하나라도 미리 정한 허용 범위를 벗어나면 더는 응답을 늦추지 않기로 해요.</p>
+
+<h2>2. 트레이스가 이어져도 실험 표시가 빠질 수 있어요</h2>
+
+<p>3편에서 살펴본 것처럼 주문부터 결제까지 요청 한 건이 거쳐 간 과정을 보려면 서비스마다 남긴 기록을 한데 모아야 해요. 재고 조회나 결제 호출처럼 작업 하나를 실행한 기록이 스팬이고, 추적 ID가 같은 스팬을 모으면 트레이스가 돼요.</p>
+
+<p>그럼 결제 서비스는 주문 서비스가 쓰던 추적 ID를 어떻게 알까요? 두 서비스가 HTTP로 통신한다고 해 볼게요. HTTP는 웹에서 요청과 응답을 주고받을 때 따르는 규약이에요. 요청 본문과 별도로 부가 정보를 실어 보낼 수 있는데 이때 쓰는 게 헤더예요. 주문 서비스가 그중 <a href="https://www.w3.org/TR/trace-context/#traceparent-header">traceparent 헤더</a>에 추적 ID를 담아 보내요.</p>
+
+<p>실험 표시는 <a href="https://www.w3.org/TR/baggage/">W3C Baggage</a>에서 정한 별도 헤더에 넣어요. 앱에서 키와 값을 정해 보낼 수 있으니 여기서는 <b>chaos=payment-timeout</b>을 ‘이 주문은 결제 응답을 늦춰 주세요’라는 표시로 쓰기로 해요. 아래 예시에서 깃발이라고 부른 게 이 값이에요. 중간에 메시지를 잠시 쌓아 두는 큐를 거친다면 메시지를 꺼내 처리하는 쪽(컨슈머)까지 표시가 가야 해요.</p>
 
 <div class="obsv-code">traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
 baggage:     chaos=payment-timeout
@@ -57,22 +69,51 @@ baggage:     chaos=payment-timeout
 
 → API → 큐 → 컨슈머 → 결제 서비스 ... 전파가 끊기지 않는 데까지 함께 이동</div>
 
+<p>3편에서 본 Trace Context와 Baggage는 서로 독립된 규격이라서 분산 추적을 쓰지 않아도 baggage를 보낼 수 있어요. 반대로 헤더를 읽고 다음 요청에 다시 넣어 주는 코드가 traceparent만 처리하면 트레이스는 이어져도 실험 표시는 사라져요. 3편처럼 큐를 거칠 때는 메시지에 baggage를 담았는지, 컨슈머가 그 값을 읽었는지 확인해요.</p>
+
 <div class="obsv-callout">
-  <div class="obsv-ct">🧳 baggage에 아무거나 싣기 전에</div>
-  &bull; <b>크기 제한이 있습니다.</b> 스펙 권고는 항목 64개, 전체 8192바이트 이하이고 넘치면 구현이 항목을 버릴 수 있어요. 요청마다 전 구간에 실려 다니니 네트워크 비용도 그만큼 따라붙습니다<br>
-  &bull; <b>넣은 값은 하위 전체가 봅니다.</b> 스펙의 프라이버시 절이 직접 경고해요. 신뢰 경계를 넘는 요청에는 기밀·개인 식별 정보를 싣지 말거나, 경계에서 baggage를 벗겨내라고요<br>
-  &bull; <b>들어오는 baggage는 남이 쓴 값입니다.</b> 길이와 내용을 검사하고 받아야 해요. 그대로 믿고 분기하면 아래에서 볼 "chaos 깃발"이 바깥에서 꽂히는 문이 됩니다
+  <div class="obsv-ct">🧳 baggage를 주고받을 때 확인할 것</div>
+  &bull; <b>누가 붙인 표시인가요?</b> 외부에서 보낸 chaos 값을 그대로 받아들이면 호출자가 마음대로 결제를 실패시킬 수 있어요. <a href="https://opentelemetry.io/docs/concepts/signals/baggage/#reading-incoming-baggage">키와 값의 형식, 길이를 검사</a>하고 실험을 허용할지는 별도로 확인해요.<br>
+  &bull; <b>누가 읽을 수 있나요?</b> 요청을 받은 서비스뿐 아니라 중간에서 요청을 대신 전달하는 서버(프록시)도 헤더를 읽을 수 있어요. 인증 정보나 개인 정보는 담지 말고 <a href="https://opentelemetry.io/docs/concepts/signals/baggage/#sending-baggage">외부로 요청을 보낼 때</a>는 넘겨선 안 될 항목을 빼요.<br>
+  &bull; <b>얼마나 보낼 수 있나요?</b> <a href="https://www.w3.org/TR/baggage/#limits">W3C 규격</a>에 따르면 baggage 헤더를 모두 합쳐 항목 수가 64개 이하이고 전체 길이가 8192바이트 이하면 크기 때문에 항목을 버려선 안 돼요. 항목 수나 전체 길이가 한도를 넘으면 구현에 따라 일부 항목이 빠질 수 있어요. 다음 서비스를 호출할 때마다 그만큼 전송량도 늘고요.
 </div>
 
-<h2>3. 폭발 반경이 요청 하나인 실험</h2>
+<div class="obsv-callout">
+  <div class="obsv-ct">🚰 실험 말고도 주문에 표시를 붙여 두면 어디에 쓸 수 있을까요?</div>
+  &bull; <a href="https://istio.io/latest/docs/tasks/traffic-management/request-routing/#route-based-on-user-identity">요청 헤더를 보고 목적지를 고르면</a> 일부 주문만 결제 서비스 v2로 보낼 수 있어요. 이렇게 일부 요청부터 새 버전으로 보내는 방식을 카나리 라우팅이라고 해요.<br>
+  &bull; 기능을 켜고 끄는 설정을 기능 플래그라고 해요. 주문에 붙인 표시를 보고 그 주문에 새 기능을 적용할지 정할 수도 있어요.<br>
+  &bull; 테스트 주문이면 실제 결제나 알림을 건너뛸 수도 있어요. 이때 결제 쪽에선 표시를 받았어도 알림을 보내는 쪽에선 놓쳤다면 테스트 주문에도 알림이 나갈 수 있어요.
+</div>
 
-<p>이제 실험을 다시 설계해봅시다. 결제 서버를 죽이는 대신:</p>
+<p>표시가 어디서 빠졌는지 찾을 땐 3편에서 살펴본 것처럼 작업을 다른 곳에 넘기는 지점부터 확인해 보세요. 작업을 나눠 처리하려고 미리 만들어 둔 스레드 묶음을 스레드 풀이라고 해요. 스레드 풀에 작업을 넘기기 직전과 담당 스레드가 작업을 시작할 때 실험 표시가 같은지 확인해요.</p>
 
-<p><b>① 깃발 꽂기</b>: 합성 테스트 요청(실제 사용자가 아니라 우리가 만들어 넣는 가짜 요청이에요) 하나, 또는 내부 직원 계정의 요청 하나에 baggage로 chaos=payment-timeout을 실어 들여보냅니다. <b>② 선택적 발화</b>: 결제 서비스의 미들웨어는 요청마다 baggage를 확인하고, <b>깃발이 꽂힌 요청에만</b> 타임아웃을 주입해요. 나머지 수만 개의 실제 요청은 아무 일 없이 지나갑니다. <b>③ 관찰</b>: 그 요청의 트레이스를 열어 주문 서비스가 폴백을 탔는지, 에러가 사용자에게 어떤 모습으로 전달됐는지 확인합니다. 주입도 관측도 같은 traceId 아래에서 이뤄집니다.</p>
+<h2>3. 결제 응답이 늦었을 때와 곧바로 오류가 왔을 때는 구분해요</h2>
 
-<p>결과적으로 <span class="obsv-mark">프로덕션에서, 실제 전체 경로로, 폭발 반경은 요청 딱 하나인 실험</span>이 됩니다. Netflix의 FIT(Failure Injection Testing)가 이 방식의 원조 격이에요. baggage가 표준이 되기 전이라 게이트웨이가 자기네 요청 컨텍스트에 실어 보냈지만 구조는 똑같습니다. RPC 경계나 캐시, 저장소처럼 실패가 날 법한 지점을 미리 "주입 지점"으로 정해두고, 각 지점이 요청마다 "나한테 주입하라는 실패가 있나"를 확인하는 거죠.</p>
+<h3>결제 타임아웃을 가정하면 폴백까지 확인해야 해요</h3>
 
-<p>그리고 FIT에는 한 가지가 더 있어요. 폭발 반경을 요청 하나에서 <b>멈추지 않습니다.</b> 사용자 한 명, 디바이스 한 종류, 전체 트래픽의 몇 %. 이렇게 단계를 올려가며 넓히고, 작은 반경에서 우아하게 실패하는 걸 확인한 만큼만 다음 칸으로 갑니다. 요청 하나는 끝이 아니라 <b>가장 작은 첫 칸</b>인 거예요. 무모해 보였던 카오스 엔지니어링의 실체는 이 반경 눈금을 쥐고 있는 기술입니다.</p>
+<p>테스트용으로 만든 주문이나 직원 계정으로 넣은 주문 중 한 건을 골라요. 주문 서비스는 실험을 허용한 주문에만 chaos=payment-timeout을 붙여 결제 서비스로 보내요. 결제 서비스에선 요청마다 baggage를 확인하고 표시가 없는 주문은 평소대로 처리해요. 표시가 있는 주문은 테스트 결제를 승인한 뒤 주문 서비스의 제한 시간이 지날 때까지 응답을 늦춰요.</p>
+
+<p>이제 그 주문의 추적 ID로 트레이스를 열어 볼게요. <a href="https://opentelemetry.io/docs/concepts/signals/baggage/#baggage-is-not-the-same-as-attributes">baggage 값은 스팬에 저절로 남지 않아요.</a> 결제 서비스가 어떤 표시를 받았는지, 승인 후 실제로 응답을 늦췄는지를 스팬에 따로 기록해요. 그래야 표시를 받고도 평소처럼 응답한 경우를 가려낼 수 있어요. 주문 서비스의 스팬에는 타임아웃이 났는지, 그때 폴백을 실행했는지 남겨요.</p>
+
+<p>폴백을 실행했다는 기록까지 찾았으면 주문에 어떤 상태가 저장됐는지 살펴봐요. 주문을 요청한 쪽이 어떤 응답을 받았는지도 확인하고요. <span class="obsv-mark">두 곳에 모두 ‘결제 확인 중’이라고 나와야 처음에 정한 대로 처리된 거예요.</span></p>
+
+<p><a href="https://netflixtechblog.com/fit-failure-injection-testing-35d8e2a9bb2">Netflix가 공개한 FIT(Failure Injection Testing) 사례</a>에서도 처음에는 주로 특정 테스트 계정이나 기기 한 대로 범위를 좁혔어요. 요청을 처음 받는 게이트웨이인 Zuul에서 실험할 요청에 자체 형식으로 장애 정보를 붙였어요. 다른 서비스를 호출하거나 캐시와 저장소에 접근할 때 그 정보를 읽고 어떤 장애를 일으킬지 정했죠. 이렇게 좁은 범위에서 예상대로 동작하는지 확인하고 나서 운영 트래픽의 일부로 실험 대상을 넓혔어요.</p>
+
+<h3>실습-4에서 늦춘 건 재고 조회이고, 결제는 바로 실패했어요</h3>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/tracing-04-chaos#readme">실습-4</a>에선 로컬에서 Docker Compose로 주문·재고·결제 서비스를 띄웠어요. Spring Boot 4.1.1로 만든 앱에 OpenTelemetry Java 에이전트 2.32.0을 붙이고 두 실험을 따로 했어요.</p>
+
+<p><b>먼저 재고 DB에서 돌아오는 응답을 늦췄어요.</b> 재고 서비스와 PostgreSQL 사이에서 통신을 중계하는 Toxiproxy 2.12.0으로 300ms씩 지연을 줬어요. 이 경로를 거치는 요청마다 응답이 늦어지는 셈이죠. 지연을 주기 전과 후에 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/k6/orders.js">가상 사용자 5명</a>이 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/README.md#돌리기">30초씩</a> 주문을 넣게 했어요. 지연을 줬을 때 재고 조회 스팬에서 잰 시간은 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/README.md#돌리다-만난-것">약 0.30초</a>였어요.</p>
+
+<p>그런데 <b>요청 간격이 500ms를 넘을 때는 같은 300ms 설정으로도 트레이스에서 잰 지연 시간이 총 600ms였어요.</b> 왜 두 배가 됐을까요? 이번 실습에선 HikariCP가 DB 커넥션을 관리했어요. 500ms 넘게 쓰지 않은 커넥션은 다시 쓰기 전에 연결이 여전히 유효한지 확인했어요. 이때 PostgreSQL 드라이버가 보내는 빈 쿼리도 재고 조회와 같은 경로를 거쳐요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/README.md#돌리다-만난-것">트레이스를 펼쳐 보니</a> 재고 조회 앞에 쿼리 내용(db.statement)이 비어 있는 shop 스팬이 하나 더 있었어요.</p>
+
+<p><b>그다음엔 재고 DB 쪽 지연을 걷어 내고 결제만 실패시켰어요.</b> 이번에 붙인 표시는 <b>chaos=payment-fail</b>이에요. 주문 서비스에선 미리 정해 둔 값(토큰)을 함께 보낸 요청에만 이 표시를 허용하도록 설정할 수 있어요.</p>
+
+<p>먼저 토큰 검사를 끄고 주문을 넣었더니 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/app/src/main/java/lab/shop/ChaosFilter.java">결제 서비스가 표시를 읽고 곧바로 503을 돌려줬어요.</a> 이 응답을 받은 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/app/src/main/java/lab/shop/OrderController.java">주문 서비스는 502로 답했죠.</a> 응답 본문에 담긴 값은 payment_failed예요. 결제 스팬의 chaos.flag에는 payment-fail이 남았어요. 결제 서비스가 이 표시를 받고 실제로 장애를 일으켜서 chaos.injected에는 true가 기록됐어요.</p>
+
+<p>주문 서비스에서 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/tracing-04-chaos/app/src/main/java/lab/shop/BaggageGuard.java">토큰 검사</a>를 켜니 같은 표시를 붙여도 토큰이 없을 때는 주문이 성공했어요(200). 주문 서비스가 chaos를 빼고 결제를 요청했거든요. X-Chaos-Token 헤더에 실습에서 설정한 토큰까지 넣어 보내자 다시 502가 돌아왔어요.</p>
+
+<p>이때 결제 서비스는 결제를 처리하기도 전에 오류를 돌려줬고, 주문 서비스는 그 오류를 받아서 502로 답했어요. 실습 앱에는 주문을 ‘결제 확인 중’으로 저장하는 코드도 없어요. 그러니 처음에 가정한 것처럼 승인 응답이 늦었을 때 폴백이 잘 동작하는지는 이 실습으로 알 수 없어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -81,49 +122,42 @@ baggage:     chaos=payment-timeout
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="175" y="40" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">서버를 죽이면</text>
+  <text x="175" y="40" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">결제 서버를 끄면</text>
   <path d="M175 155 C 133 152, 100 122, 102 88 C 104 55, 140 32, 177 34 C 215 36, 247 62, 246 95 C 245 128, 214 158, 175 155 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
-  <text x="174" y="90" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">💥 폭발 반경</text>
-  <text x="174" y="115" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#b3502f">= 전체 사용자 😱</text>
-  <text x="175" y="190" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">그래서 아무도 못 한다</text>
+  <text x="174" y="90" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">이 서버로 온</text>
+  <text x="174" y="115" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#b3502f">다른 주문도</text>
+  <text x="175" y="190" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">실패할 수 있어요</text>
 
   <path d="M350 45 C 348 100, 352 160, 349 215" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="8 8" stroke-linecap="round"/>
 
-  <text x="525" y="40" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">깃발 요청 하나면</text>
+  <text x="525" y="40" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">주문 하나를 고르면</text>
   <path d="M430 95 C 460 93, 490 96, 515 94" fill="none" stroke="#8a8272" stroke-width="3" stroke-linecap="round"/>
   <path d="M430 120 C 460 118, 490 121, 515 119" fill="none" stroke="#8a8272" stroke-width="3" stroke-linecap="round"/>
   <path d="M430 145 C 460 143, 490 146, 515 144" fill="none" stroke="#e5a33c" stroke-width="3.5" stroke-linecap="round"/>
-  <text x="418" y="149" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#c07f18">🚩 chaos 깃발</text>
+  <text x="418" y="149" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#c07f18">🚩 chaos 표시</text>
   <path d="M430 170 C 460 168, 490 171, 515 169" fill="none" stroke="#8a8272" stroke-width="3" stroke-linecap="round"/>
   <path d="M539 144 C 533 141, 540 136, 544 140 C 548 144, 542 148, 539 144 Z" fill="#ffd54d" stroke="#e5533c" stroke-width="2.6"/>
-  <text x="600" y="149" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#b3502f">여기만 💥</text>
-  <text x="560" y="195" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">나머지 요청은 무사통과</text>
+  <text x="600" y="149" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#b3502f">오류 주입</text>
+  <text x="560" y="195" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#8a8272">다른 주문도 확인해요</text>
 
-  <text x="350" y="255" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">같은 실험, 폭발 반경만 "전체"에서 "요청 하나"로</text>
-  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 카오스는 무모함이 아니라 정밀함이다</text>
+  <text x="350" y="255" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">오류를 주입한 주문과 다른 주문이 같은 자원을 쓸 수 있어요</text>
+  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 다른 주문까지 느려지지 않는지 살펴봐요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 프로덕션 실험의 자격은 반경 통제에서 나온다</div>
+<div class="obsv-figcap">그림 1. 결제 서버를 끄는 경우와 주문 한 건을 골라 결제를 실패시키는 경우</div>
 
-<h2>4. 배관의 재발견: 관측용으로 깔았는데 신경계가 됐다</h2>
+<h2>4. 한 건의 처리 과정은 트레이스로, 다른 주문에 미친 영향은 지표로 확인해요</h2>
 
-<p>한 걸음 물러나서 보면 재미있는 게 보여요. 컨텍스트 전파는 원래 <b>트레이스를 잇겠다는 관측 목적</b>으로 깐 배관이었죠. 그런데 깔고 나니 "요청 하나에 정보를 실어 전체 경로에 흘려보내는" 범용 능력이 생긴 거예요. 실패 주입이 그 위에 올라갔고 같은 원리로 더 올라갑니다. 특정 요청만 새 버전으로 보내는 <b>카나리 라우팅</b>, 테스트 트래픽임을 전 구간에 알리는 <b>테넌트/트래픽 구분</b>, 요청 단위 <b>기능 플래그</b>까지 같은 배관을 씁니다.</p>
+<p>실습에서 토큰 검사를 켠 뒤 토큰 없이 주문을 보내자 200이 돌아왔어요. 그럼 실험에 성공한 걸까요? 토큰이 없을 때 주문 서비스가 표시를 걸러 내는지 보려던 거라면 기대한 결과예요. 하지만 결제 서비스까지 표시가 가지 않았으니 결제가 실패했을 때 주문 서비스가 어떻게 대응하는지는 이 주문으로 알 수 없어요.</p>
 
-<div class="obsv-callout">
-  <div class="obsv-ct">🚰 배관 위에 올라가는 것들</div>
-  &bull; 분산추적: 원래 목적 (traceparent)<br>
-  &bull; 실패 주입: baggage의 chaos 깃발 (이번 편)<br>
-  &bull; 카나리/다크 트래픽 라우팅: "이 요청은 v2로"<br>
-  &bull; 합성 트래픽 구분: "이건 테스트니까 결제·알림은 흉내만"<br>
-  &bull; 공통 전제: <b>전 구간에 전파가 끊기지 않을 것</b>(3편에서 본 큐&middot;스레드풀 함정이 여기서도 급소)
-</div>
-
-<p>그래서 이 시리즈의 결론이 자연스럽게 나옵니다. 관찰 가능성 작업은 대시보드 예쁘게 만드는 일이 아니라, <span class="obsv-mark">요청의 컨텍스트가 시스템 전체를 끊김 없이 흐르게 만드는 플랫폼 공사</span>예요. 그 배관이 튼튼하면 트레이싱은 시작일 뿐입니다. 실험과 배포 전략, 트래픽 제어까지 같은 관 위에 올라갑니다.</p>
+<p>제목에 쓴 ‘관측 배관’은 여기서 두 가지 일을 해요. 주문과 결제의 트레이스를 이으려고 추적 ID를 주고받는 경로로 실험 표시도 함께 보낼 수 있어요. 또 실험 전부터 트레이스와 지표를 모아 두면 그 주문이 어떻게 끝났는지, 다른 주문까지 영향을 받았는지 확인할 수 있어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>카오스 엔지니어링이 프로덕션에서 가능한 건 실패 주입 깃발을 요청 하나에 실어 보낼 수 있기 때문이다.</b> W3C baggage가 그 칸을 표준으로 만들었고, 깃발은 트레이스 컨텍스트와 같은 봉투에 실려 전파가 닿는 데까지 흐른다. 깃발 꽂힌 요청에만 발화하니 폭발 반경이 요청 하나에서 시작해 확인한 만큼만 넓어진다.<br><br>
-  관측용으로 깐 배관은 깔고 나면 시스템의 신경계가 된다. 트레이싱은 그 첫 번째 용도였을 뿐이다.
+  <b>표시를 받았나요? 실제로 장애를 일으켰나요?</b> 실습-4에선 결제 스팬의 chaos.flag와 chaos.injected를 나눠서 기록했어요. 결제 서비스가 곧바로 503을 돌려주자 주문 서비스는 502로 답했죠.<br><br>
+  <b>주문은 어떻게 끝났나요? 다른 주문은 괜찮았나요?</b> 결제 타임아웃을 시험한다면 주문에 저장한 상태와 호출자가 받은 응답이 모두 ‘결제 확인 중’인지 확인해요. 표시가 없는 주문의 오류율과 응답 시간도 비슷한 부하에서 잰 값과 비교해야 해요. 이 두 가지는 이번 실습에선 확인하지 않았어요.
 </div>
+
+<p>그럼 주문 한 건에 딸린 재고 조회와 결제 호출은 어디서 같이 볼 수 있을까요? 다음 글인 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/tracing-01-zero-code">실습-1</a>에선 앱 코드를 고치지 않고 세 서비스에 OpenTelemetry Java 에이전트를 붙여요. 주문 한 건이 거친 과정을 트레이스 하나에서 따라가 볼게요.</p>
 
 </div>

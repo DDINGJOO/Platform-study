@@ -1,4 +1,4 @@
-<!-- lead: SQS visibility timeout이 만료되면서 같은 주문 메시지를 두 컨슈머가 처리해 결제가 두 번 됐어요. at-least-once 전달에서 중복은 전제라는 점과, 멱등성과 인박스 패턴으로 중복을 무해하게 만드는 방법을 정리해요. -->
+<!-- lead: 주문 한 건에 결제 요청이 두 번 찍혔어요. 실제로 두 번 승인됐을까요? Amazon SQS에서 같은 메시지를 두 컨슈머가 받는 과정을 따라가며 DB에서 막을 수 있는 중복과 결제사에 확인할 일을 구분해 봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -35,15 +35,27 @@
   8편. 느린 요청을 찾았는데 느린 코드는 어떻게 찾을까
 </div>
 
-<p>2편의 알람 덕에 이제 증발하는 주문은 10분 안에 잡힙니다. 그런데 몇 주 뒤, 이번엔 정반대의 이상 신호가 옵니다. <b>processed가 enqueued보다 커요.</b> 넣은 것보다 나온 게 많아요. 그리고 고객 문의가 도착합니다. "주문이 <b>두 번</b> 결제됐어요."</p>
+<p>“주문이 두 번 결제됐어요.” 고객이 주문 1234번을 두고 이렇게 문의했다고 해 볼게요. 우리 쪽에선 아직 결제 결과를 확인하지 못했어요.</p>
 
-<p>로그를 보니 같은 메시지를 서로 다른 컨슈머 두 개가 각각 처리했더군요. 코드는 안 바뀌었어요. 그저 <b>주문 처리 시간이 조금 길어졌을 뿐입니다.</b> 왜 큐는 같은 메시지를 두 번 나눠줬을까요?</p>
+<p>3편에서처럼 트레이스를 따라가며 주문이 어디까지 갔는지 살펴봐요. 주문 메시지를 잠시 보관하는 큐를 거쳐 결제 서비스에 도착할 때까지 기록이 쭉 이어져요. 그런데 주문은 한 건인데 결제 요청이 두 번 찍혀 있어요. <b>결제사에서도 두 번 승인했을까요?</b></p>
 
-<h2>1. 큐는 메시지를 지운 적이 없다</h2>
+<p>2편에서는 처리가 끝나지 않은 주문을 10분 안에 알아차리는 게 목표였어요. 그때처럼 같은 시간 동안 큐에 넣은 주문 건수(enqueued)와 처리에 성공한 건수(processed)를 비교해 볼게요. 이번엔 처리한 건수가 더 많아요. 앞서 밀린 주문을 처리해도 이런 차이가 나니 주문 1234번의 기록을 따로 봐야겠죠.</p>
 
-<p>범인은 SQS의 <b>visibility timeout</b>입니다(개념은 대부분의 브로커에 같은 형태로 있어요). 컨슈머가 메시지를 읽어가도 큐에서 <b>지워지지 않습니다.</b> 기본 30초 동안 <b>안 보이게만</b> 될 뿐이에요(큐 설정으로 0초에서 최대 12시간까지 잡을 수 있어요). 그 안에 처리를 끝내고 명시적으로 delete를 호출해야 진짜로 사라지죠. 왜 이렇게 만들었냐면, 컨슈머가 메시지를 집자마자 죽어버리면 지워버린 메시지는 영영 유실되기 때문입니다. "일단 숨겼다가 완료 보고가 없으면 다시 내놓는다"가 유실을 막는 안전장치인 겁니다.</p>
+<p>큐에서 메시지를 받아 처리하는 프로그램을 컨슈머라고 해요. 주문 1234번의 발송 로그는 한 줄인데 컨슈머 A와 B의 수신 로그에 같은 메시지 ID가 찍혀 있어요. 메시지는 한 번만 보냈는데 두 컨슈머가 어떻게 같은 메시지를 받았을까요?</p>
 
-<p>그런데 주문 처리가 40초 걸리면 어떻게 될까요? 30초 시점에 타임아웃이 만료되고 메시지가 도로 나타나서 두 번째 컨슈머가 집어갑니다. 첫 번째는 아직 열심히 처리 중인데요. <span class="obsv-mark">유실을 막는 안전장치가, 처리가 느려지는 순간 중복 처리의 원인으로 바뀝니다.</span></p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/594f861fd9105da527f593705fce892ede234af2/labs/observability/tracing-02-kafka/README.md">실습-2</a>에서는 Kafka 4.3.1 한 대를 띄우고 앱에 OpenTelemetry 자바 에이전트 2.32.0을 붙여 실행 기록을 자동으로 남겼어요. 기본 설정에서는 결제 서비스가 주문을 한 건씩 받았어요. 이때는 한 스레드에서 주문을 받고 곧바로 결제 내역을 데이터베이스(DB)에 저장했어요. 스레드는 프로그램 안에서 코드가 차례로 실행되는 흐름을 말해요.</p>
+
+<p>이렇게 처리하니 Kafka로 주문을 보낸 기록과 결제 서비스에서 처리한 기록이 한 트레이스에 남았어요. 그런데 <a href="https://github.com/DDINGJOO/Platform-study/blob/594f861fd9105da527f593705fce892ede234af2/labs/observability/tracing-02-kafka/app/src/main/java/lab/shop/PaymentWorker.java">앱 안에 따로 만든 큐에 주문 내용만 넣고 다른 스레드에서 꺼내 처리했더니</a> 결제 내역을 저장한 기록이 별도 트레이스로 찍혔어요. 실습 기록만으로는 두 설정을 각각 몇 번씩 시험했는지 알 수 없어요.</p>
+
+<p>실습에선 외부에 결제를 요청하지 않았어요. 여기서는 Amazon SQS를 큐로 쓰고 외부 결제사에 승인을 요청한다고 가정할게요. 같은 메시지를 다시 받는 이유와 DB에서 중복 처리를 막는 방법을 살펴보고, 실제 승인 건수는 어디서 확인할지 짚어 볼게요.</p>
+
+<h2>1. 주문 처리가 끝나기 전에 메시지가 다시 보일 수 있어요</h2>
+
+<p>컨슈머가 주문 메시지를 받자마자 멈췄다고 해 볼게요. 큐에서 이미 메시지를 지웠다면 다른 컨슈머가 그 주문을 이어서 처리할 수 없겠죠. 그래서 Amazon SQS에서는 메시지를 받아 가면 다른 컨슈머에게 잠시 보이지 않게 해요. 이렇게 메시지를 숨겨 두는 시간을 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html">visibility timeout</a>이라고 불러요.</p>
+
+<p><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_CreateQueue.html">기본값은 30초이고 큐에서 0초부터 최대 12시간까지 설정할 수 있어요.</a> 이 시간 안에 주문 처리를 끝내고 메시지를 지워야 해요. 직접 지울 때는 DeleteMessage를 호출해요. AWS가 배포하는 개발 도구 모음(SDK) 중에는 처리가 성공하면 메시지를 자동으로 지우도록 설정할 수 있는 것도 있어요.</p>
+
+<p>코드는 그대로인데 주문 처리 시간이 <b>40초</b>로 늘어났다고 해 볼게요. 기본 설정에선 A가 메시지를 받고 <b>30초</b>가 지나면 그 메시지가 다시 보여요. <span class="obsv-mark">A가 처리를 마치기까지 남은 10초 동안 B도 같은 메시지를 받아 결제를 요청할 수 있어요.</span></p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -63,7 +75,7 @@
 
   <path d="M90 105 C 240 103, 420 107, 553 104" fill="none" stroke="#4a7fb5" stroke-width="5" stroke-linecap="round"/>
   <text x="80" y="110" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">컨슈머 A</text>
-  <text x="230" y="94" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">메시지 집음 → 40초짜리 처리 중...</text>
+  <text x="230" y="94" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#8a8272">메시지를 받고 40초간 주문 처리</text>
   <text x="575" y="110" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#4a7fb5">완료 ✓</text>
 
   <text x="80" y="170" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">큐 (메시지)</text>
@@ -75,26 +87,32 @@
   <path d="M385 225 C 470 223, 555 227, 638 224" fill="none" stroke="#e5533c" stroke-width="5" stroke-linecap="round"/>
   <text x="80" y="230" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">컨슈머 B</text>
   <path d="M373 168 C 376 185, 380 202, 384 219" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrE4)"/>
-  <text x="500" y="213" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#b3502f">같은 메시지 또 처리 💥💳</text>
+  <text x="500" y="213" font-family="'Nanum Pen Script', cursive" font-size="14" fill="#b3502f">같은 메시지 수신</text>
 
-  <text x="350" y="282" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 처리 40초 &gt; 타임아웃 30초, 그 10초가 중복 결제를 만든다</text>
+  <text x="350" y="282" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= A가 처리하는 마지막 10초 동안 B도 같은 메시지를 받을 수 있어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 지워진 게 아니라 숨겨졌던 것뿐이다</div>
+<div class="obsv-figcap">그림 1. A가 주문을 처리하는 도중에 B도 같은 메시지를 받았어요.</div>
 
-<h2>2. at-least-once: 큐는 약속한 적이 없다</h2>
+<p>주문 1234번도 그랬을까요? A와 B가 각각 메시지를 받은 시각과 큐에서 메시지를 지운 시각을 대조해 보세요. 기본 설정이라면 A가 메시지를 받은 지 30초가 지나도 그 메시지가 큐에 남아 있었는지 보세요. 그때부터 메시지를 지우기 전까지 B가 같은 메시지를 받았다면 SQS가 메시지를 숨겨 두는 시간이 지나 B에게 다시 보였을 수 있어요.</p>
 
-<p>"그럼 타임아웃을 60초로 늘리면 되겠네요?" 확률은 줄어요. 하지만 이번엔 처리가 70초 걸리는 날이 오고, 타임아웃 안에 끝냈어도 <b>delete 호출이 네트워크 순단으로 실패</b>하면 메시지는 다시 큐에 나타납니다. 근본 원인은 설정값이 아니에요. <span class="obsv-mark">SQS 표준 큐의 전달 보장은 at-least-once, 즉 "최소 한 번"이지 "정확히 한 번"을 약속한 적이 없습니다.</span></p>
+<h2>2. FIFO 큐에서도 한 번 보낸 메시지를 두 번 받을 수 있어요</h2>
 
-<p>"FIFO 큐를 쓰면 되잖아요?"가 바로 나올 텐데, 반만 맞아요. FIFO 큐는 중복 제거 ID로 <b>같은 메시지가 큐에 두 번 들어가는 것</b>을 막아주는데 그 창이 5분입니다. 그러니까 FIFO가 막아주는 건 <b>큐가 만들어내는 중복</b>이고, 지금 우리 문제처럼 <b>한 번 들어간 메시지가 타임아웃 때문에 두 번 전달되는 것</b>은 그대로 남아요. AWS 문서조차 "큐가 만드는 중복은 FIFO로, 처리가 반복되는 효과는 애플리케이션 멱등성으로 막으라"고 나눠 적어둡니다. 결국 컨슈머 쪽 숙제는 큐 종류와 상관없이 그대로예요.</p>
+<p>메시지를 숨겨 두는 시간을 60초로 늘리면 어떨까요? 앞의 예처럼 40초 만에 주문을 처리하고 메시지까지 지우면 여유가 있어요. 하지만 처리가 70초 걸리면 다시 같은 문제가 생겨요. 제때 처리를 끝내도 네트워크가 끊겨 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html">삭제 요청이 SQS에 도착하지 않으면</a> 메시지가 다시 보이고요.</p>
 
-<p>이건 SQS의 결함이 아니라 분산 시스템의 정직한 선택이에요. "정확히 한 번 전달"을 네트워크 계층에서 완벽히 보장하는 건 이론적으로 불가능에 가깝고, 그래서 큐는 유실 방지(최소 한 번)를 책임지는 대신 <b>중복 제거를 소비자의 숙제로</b> 남긴 겁니다. 중복은 버그가 아니라 전제 조건이에요.</p>
+<p>SQS 표준 큐에서는 메시지를 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues-at-least-once-delivery.html">최소 한 번(at-least-once) 전달해요</a>. SQS는 여러 서버에 메시지 사본을 저장해요. 메시지를 지울 때 서버 한 곳에 연결하지 못하면 컨슈머가 나중에 그 서버에 남은 사본을 다시 받을 수도 있어요.</p>
 
-<h2>3. 멱등성: 두 번 와도 한 번인 것처럼</h2>
+<p>그럼 같은 그룹 안에서 메시지를 보낸 순서대로 받는 FIFO 큐는 어떨까요? AWS 문서에 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html">Exactly-once processing</a>이라고 적혀 있어요. 주문을 큐에 넣다가 응답을 못 받아서 다시 보낼 때를 생각해 보세요. 같은 메시지 그룹에 같은 중복 제거 ID로 5분 안에 다시 보내면 SQS는 메시지를 하나 더 넣지 않아요.</p>
 
-<p>그래서 컨슈머가 가져야 하는 성질이 <b>멱등성(idempotency)</b>입니다. 같은 메시지가 몇 번 오든 결과가 한 번 온 것과 같아야 한다는 뜻이죠. 구현의 뼈대는 처리 기록이에요. 주문 ID(멱등성 키)를 저장소에 "처리됨"으로 기록해두고 두 번째 메시지가 오면 걸러내는 거죠.</p>
+<p>지금은 한 번 보낸 메시지를 두 컨슈머가 받아 갔어요. <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/designing-for-outage-recovery-scenarios.html">FIFO 큐에서도 A가 메시지를 지우기 전에 시간이 다 되면</a> B가 그 메시지를 받을 수 있거든요. <span class="obsv-mark">그래서 받는 쪽에서도 이미 처리한 주문을 가려내야 해요.</span></p>
 
-<p>그런데 여기 마지막 함정이 있어요. "조회해서 없으면 → 처리하고 → 기록한다"로 짜면, <b>조회와 기록 사이의 틈</b>에 두 번째 컨슈머가 끼어듭니다. 둘 다 "조회했더니 없네?"를 통과하고 둘 다 결제하는 거죠. 검사와 기록은 <b>원자적</b>이어야 합니다. DB unique 제약에 insert 하고 중복 예외를 받거나, Redis SETNX처럼 "없을 때만 쓰기"가 한 동작인 연산을 써야 해요.</p>
+<h2>3. 주문 ID를 기록할 때 중복인지도 함께 확인해요</h2>
+
+<p>같은 메시지를 몇 번 받아도 한 번 처리했을 때와 결과가 같으면 <a href="https://microservices.io/patterns/communication-style/idempotent-consumer.html">멱등성(idempotency)</a>이 있다고 해요. 주문 한 건에 한 번씩 결제한다면 주문 ID로 같은 결제 요청인지 가려낼 수 있어요. 이렇게 중복을 가려내는 기준을 <b>멱등성 키</b>라고 불러요.</p>
+
+<p>주문 1234번을 처리한 적이 있는지 먼저 조회하고, 기록이 없으면 결제한 뒤에 처리 내역을 남긴다고 해 볼게요. A가 기록을 남기기 전에 B도 조회하면 둘 다 처리 내역을 찾지 못해요. 그러면 A와 B가 각각 결제를 요청하겠죠.</p>
+
+<p>이번에는 처리 내역을 저장하는 테이블에서 주문 ID가 겹치지 않도록 UNIQUE 제약을 걸고, 결제를 요청하기 전에 INSERT부터 해 볼게요. DB가 주문 ID를 넣으면서 중복인지도 검사하니까 다른 컨슈머가 검사와 기록 사이에 끼어들 수 없어요. 이렇게 두 작업을 쪼갤 수 없는 한 동작으로 묶을 때 <b>원자적으로 처리한다</b>고 해요.</p>
 
 <div class="obsv-code">-- 나쁜 순서: 틈이 있다
 SELECT ... WHERE order_id = 1234   -- A: 없음   B: 없음 (틈!)
@@ -104,11 +122,23 @@ SELECT ... WHERE order_id = 1234   -- A: 없음   B: 없음 (틈!)
 INSERT INTO processed (order_id) VALUES (1234)  -- A: 성공
                                                 -- B: unique 위반! → 스킵</div>
 
-<h2>4. 인박스 패턴: 기록과 처리를 한 몸으로</h2>
+<p><a href="https://www.postgresql.org/docs/17/index-unique-checks.html">PostgreSQL 17에서 중복을 바로 검사하도록 설정했다</a>고 해 볼게요. DB에서 여러 변경을 한꺼번에 확정하거나 취소하는 작업 단위를 트랜잭션이라고 해요. A가 주문 ID를 넣고 아직 변경을 확정하지 않았는데 B도 같은 ID를 넣으려 하면 어떻게 될까요? B는 A의 트랜잭션이 끝날 때까지 기다려요.</p>
 
-<p>Redis에 기록하는 방식에는 한 가지 잔여 위험이 있어요. 결제는 DB에 커밋됐는데 <b>Redis에 기록하기 직전에 프로세스가 죽으면 어떻게 될까요?</b> 재전달된 메시지는 "처리 기록 없음"을 통과하고 두 번째 결제가 나갑니다. 비즈니스 처리와 처리 기록이 <b>서로 다른 저장소</b>에 있어서 생기는 틈이죠.</p>
+<p>A가 방금 넣은 주문 ID를 지우지 않고 변경을 확정하면(커밋) B는 중복 오류를 받고 결제를 건너뛰어요. 반대로 A가 변경을 취소하면(롤백) B가 같은 ID를 넣고 처리를 이어 갈 수 있어요.</p>
 
-<p>그래서 완성형은 <b>인박스(Inbox) 패턴</b>입니다. 메시지 ID의 insert(unique 제약)와 주문 처리를 <b>같은 DB의 같은 로컬 트랜잭션</b>에 묶는 거예요. 둘 다 커밋되거나 둘 다 롤백되므로 "처리됐는데 기록 안 됨"이라는 상태 자체가 존재할 수 없게 됩니다. 그리고 이건 거울에 비친 낯익은 구조예요. 프로듀서 쪽에는 <b>아웃박스(Outbox) 패턴</b>이 있습니다. 메시지를 큐로 바로 쏘지 않고, 비즈니스 변경과 "보낼 메시지"를 같은 DB 같은 트랜잭션에 함께 적은 뒤, 별도 발행기가 그 테이블을 읽어 큐로 내보내는 방식이죠. <span class="obsv-mark">인박스는 그 거울상입니다.</span> 아웃박스는 프로듀서 쪽에서 "DB 커밋과 메시지 발행"을 원자로 묶고, 인박스는 컨슈머 쪽에서 "메시지 소비와 DB 커밋"을 원자로 묶어요. 양쪽에 모두 적용하면 at-least-once 큐 위에서 exactly-once <b>효과</b>가 완성됩니다.</p>
+<h2>4. 주문 상태와 처리 기록은 한 트랜잭션으로 묶어요</h2>
+
+<p>Redis의 <a href="https://redis.io/docs/latest/commands/setnx/">SETNX</a>로도 키가 없을 때만 값을 쓸 수 있어요. 그런데 처리 기록은 Redis에, 주문 상태는 DB에 따로 저장한다면 어느 쪽부터 써야 할까요?</p>
+
+<p>DB에서 주문 상태를 ‘결제 완료’로 바꾼 직후에 프로그램이 멈추면 Redis에는 처리 기록이 없어요. 같은 메시지를 다시 받으면 결제를 또 시도할 수 있죠. 반대로 Redis에 먼저 기록한 뒤 프로그램이 멈추면 DB에서 주문 상태를 ‘결제 완료’로 바꾸지 못해요. 그런데도 다음 컨슈머는 Redis에 처리 기록이 있으니 이 주문을 건너뛸 수 있어요.</p>
+
+<p>그래서 <a href="https://microservices.io/patterns/communication-style/idempotent-consumer.html">주문을 저장하는 DB에 처리한 메시지 ID도 기록해요</a>. 이때 처리 내역을 따로 적어 두는 테이블을 <b>인박스(Inbox)</b>라고 불러요. 인박스에 메시지 ID를 넣고 주문 상태를 바꾸는 일을 <a href="https://www.postgresql.org/docs/17/tutorial-transactions.html">한 트랜잭션으로 묶으면</a> 두 변경을 함께 확정하거나 함께 취소할 수 있어요.</p>
+
+<p>같은 메시지를 다시 처리하지 않으려면 인박스의 메시지 ID에 UNIQUE 제약을 걸어요. 그런데 같은 주문을 두고 서로 다른 메시지가 올 수도 있잖아요. 이때도 결제를 한 번만 해야 한다면 앞에서처럼 주문 ID가 겹치는지도 확인해야 해요.</p>
+
+<p>이제 주문 상태와 처리 내역을 함께 커밋한 직후에 프로그램이 멈췄다고 해 봐요. SQS에서 메시지를 지우기 전이라 다른 컨슈머가 다시 받을 수 있어요. 그래도 인박스에 이미 같은 ID가 있으니 주문 상태는 또 바꾸지 않아요.</p>
+
+<p>메시지를 보내는 쪽인 프로듀서가 주문 상태를 바꾼 뒤 메시지를 보내기 전에 멈추면 어떻게 될까요? 메시지를 빠뜨리지 않으려면 주문 상태를 바꾸는 트랜잭션 안에서 <b>보낼 메시지</b>도 기록해 둬요. 이게 <a href="https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html">아웃박스(Outbox) 패턴</a>이에요. 커밋이 끝나면 별도 프로그램이 아웃박스 테이블을 읽어 큐로 메시지를 보내요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 280" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -128,30 +158,43 @@ INSERT INTO processed (order_id) VALUES (1234)  -- A: 성공
 
   <path d="M400 55 C 470 52, 600 56, 668 53 C 671 105, 670 150, 669 195 C 600 198, 470 194, 402 197 C 399 150, 400 104, 400 55 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="534" y="85" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">📥 인박스 (컨슈머)</text>
-  <text x="534" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#3d3a34">메시지 ID insert (unique)</text>
-  <text x="534" y="145" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#3d3a34">+ 주문 처리</text>
+  <text x="534" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#3d3a34">메시지 ID 기록 (UNIQUE)</text>
+  <text x="534" y="145" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#3d3a34">+ 주문 상태 변경</text>
   <text x="534" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="15" fill="#2e6b41">= 한 트랜잭션 🔒</text>
 
-  <text x="350" y="240" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">"처리됐는데 기록 안 됨"이라는 상태가 존재할 수 없다</text>
-  <text x="350" y="268" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= at-least-once 위에 exactly-once 효과를 쌓는 거울상 한 쌍</text>
+  <text x="350" y="240" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">각 서비스의 DB에서 두 변경을 함께 확정해요</text>
+  <text x="350" y="268" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 외부 결제 승인은 이 트랜잭션에 포함되지 않아요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 아웃박스는 발행을, 인박스는 소비를 트랜잭션에 묶는다</div>
+<div class="obsv-figcap">그림 2. 주문 상태를 바꿀 때 보내는 쪽은 아웃박스에 보낼 메시지를, 받는 쪽은 인박스에 처리한 메시지 ID를 기록해요.</div>
+
+<h3>DB에서 주문 처리를 취소해도 결제사의 승인은 남을 수 있어요</h3>
+
+<p>그럼 결제사가 A의 요청을 승인한 뒤에 A가 응답을 받지 못했다면 어떨까요? A가 DB에서 작업을 롤백하면 인박스에도 기록이 남지 않아요. B가 같은 주문 ID를 넣고 결제를 다시 요청할 수 있죠. <span class="obsv-mark">우리 DB에서 주문 상태를 되돌려도 결제사가 이미 승인한 결제까지 취소되진 않아요.</span></p>
+
+<p>처음 문의로 돌아가 볼게요. 주문 1234번의 요청 두 건을 결제사의 승인 내역과 하나씩 맞춰 봐요. 두 요청에 <b>같은 승인 내역</b>이 연결돼 있다면 한 번만 승인된 거예요. 요청마다 별도의 승인 내역이 있다면 두 번 승인된 거고요. 결제 ID가 다르더라도 한쪽은 실패했을 수 있으니 ID만 세면 안 돼요.</p>
+
+<p>예를 들어 Stripe에서는 결제 한 건이 어디까지 진행됐는지 PaymentIntent에 기록해요. PaymentIntent의 ID로 <a href="https://docs.stripe.com/api/payment_intents/retrieve">결제 상태를 조회할 수 있어요</a>. 결제를 여러 번 시도했다면 한 PaymentIntent에 시도별 기록(Charge)이 여럿 남을 수 있어요. 같은 ID로 <a href="https://docs.stripe.com/api/charges/list">Charge 목록을 조회</a>해서 <a href="https://docs.stripe.com/payments/payment-intents#after-the-payment">각각의 승인 결과</a>까지 살펴보세요.</p>
+
+<p>한쪽 응답을 못 받아서 결제 ID도 모른다면 어떻게 할까요? 그 요청은 <b>결과 미확인</b>으로 남겨 둬요. Stripe에 <a href="https://docs.stripe.com/payments/payment-intents#storing-information-in-metadata">주문 번호를 함께 기록해 뒀다면</a> 그 번호로 결제 내역을 더 찾아봐요.</p>
+
+<p>응답을 못 받아 결제를 다시 요청할 때는 결제사도 이 요청이 재시도라는 걸 알아야 해요. <a href="https://docs.stripe.com/api/idempotent_requests">Stripe API v1</a>에서 POST 요청을 다시 보낼 때는 첫 요청에 쓴 멱등성 키와 매개변수를 그대로 써요. 다만 Stripe가 키를 지운 뒤에 다시 쓰면 새 요청으로 처리하니 키를 얼마나 오래 보관하는지도 확인하세요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧷 실무 체크리스트</div>
-  &bull; visibility timeout은 <b>최대 처리 시간보다 여유 있게</b>(기본 30초, 최대 12시간), 길이를 못 정하겠는 작업은 처리 도중 연장(ChangeMessageVisibility)을 고려합니다<br>
-  &bull; 멱등성 키는 "없을 때만 쓰기"가 원자인 연산으로 다룹니다 (unique 제약, SETNX)<br>
-  &bull; 처리 기록은 가능하면 비즈니스 데이터와 <b>같은 DB, 같은 트랜잭션</b>에 둡니다 (인박스)<br>
-  &bull; 2편의 enqueued−processed 알람에 <b>반대 방향 조건도</b> 추가합니다. 음수로 벌어지면 중복 소비 신호입니다
+  <div class="obsv-ct">🧷 중복 결제가 의심될 때 확인할 곳</div>
+  &bull; <b>enqueued−processed</b>가 음수일 때도 알람을 받도록 설정해 두세요. 알람이 울리면 앞서 밀린 주문이 있었는지부터 살펴보세요. 큐에 넣은 주문 두 건 중 한 건을 두 번 처리했다고 해 볼게요. 나머지 한 건을 놓쳐도 건수 차이는 0이에요. 건수 차이와 상관없이 문의가 들어온 주문의 요청 기록과 결제사 내역을 맞춰 봐요.<br>
+  &bull; 메시지를 받은 순간부터 처리를 마치고 지울 때까지 얼마나 걸리는지 재 보세요. 가장 오래 걸린 경우에도 시간이 남도록 visibility timeout을 설정해요. 기본값은 30초예요. 처리 시간이 들쭉날쭉하면 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html">ChangeMessageVisibility</a>로 메시지를 숨겨 두는 시간을 늘릴 수 있어요. 최대 <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/best-practices-processing-messages-timely-manner.html">12시간은 컨슈머가 보낸 메시지 수신 요청(ReceiveMessage)을 SQS가 받은 시점부터</a> 계산해요. 시간을 연장해도 이 한도는 그대로예요.<br>
+  &bull; 두 컨슈머가 같은 키를 동시에 넣으려고 할 때 하나만 성공하는지, 처리 기록과 주문 상태가 같은 트랜잭션에서 바뀌는지 확인해요.<br>
+  &bull; 결제를 다시 요청했다면 결제사가 멱등성 키를 지원하는지, 두 요청에 같은 키를 썼는지도 살펴보세요.
 </div>
 
-<p>여기까지가 큐를 사이에 둔 파이프라인을 끝까지 믿게 만드는 배관이에요. 신호를 나누고(1편), 성공을 세고(2편), 컨텍스트를 잇고(3편), 중복을 무해하게 만들었습니다. 남은 두 편은 그 배관을 <b>어떻게 쓰느냐</b>의 이야기예요. 5편은 어떤 정보를 어느 신호에 실을지 정하는 태그 정책을, 6편은 같은 배관 위에 관측 말고 무엇까지 태울 수 있는지를 봅니다.</p>
+<p>1편에서 살펴본 관측 신호 중 이번에 쓴 건 2편의 주문 건수와 3편의 트레이스, 그리고 로그예요. 이 주문의 기록을 다시 찾을 때는 주문 ID와 메시지 ID가 필요해요. 그렇다면 주문 건수를 집계하는 지표에도 주문 ID를 붙이면 어떨까요? 5편에서는 이런 식별자를 어디에 남길지, 6편에서는 일부러 장애를 일으켰을 때 어떤 신호로 알아차릴지 살펴볼게요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>at-least-once 세상에서 중복은 버그가 아니라 전제다.</b> visibility timeout은 유실을 막는 안전장치일 뿐 중복을 막아주지 않으므로 컨슈머는 멱등해야 한다. 검사와 기록은 원자로, 기록과 처리는 한 트랜잭션으로 묶는다(인박스).<br><br>
-  중복을 막으려 하지 말고, 중복이 와도 무해하게 만들어라. 그게 분산 시스템을 받아들이는 방법이다.
+  SQS가 메시지를 숨기는 시간은 기본 30초예요. 주문을 처리하는 데 40초가 걸리면 FIFO 큐에서도 다른 컨슈머가 같은 메시지를 받아 갈 수 있어요.<br><br>
+  DB에서는 중복을 가려낼 키에 UNIQUE 제약을 걸고 처리 기록과 주문 상태를 한 트랜잭션에 저장해요. 그래도 DB에서 변경을 취소할 때 결제사가 이미 승인한 결제까지 취소되진 않아요.<br><br>
+  <b>결제 요청이 두 번 찍혔다면 두 요청이 같은 승인을 가리키는지 결제사에서 확인해요.</b> 한쪽 결과를 모르면 승인 건수를 단정할 수 없어요. 같은 요청을 다시 보낼 때는 결제사가 정한 조건에 맞춰 처음 쓴 멱등성 키를 보내요.
 </div>
 
 </div>

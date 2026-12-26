@@ -36,21 +36,26 @@
   실습-4. 지연을 주입하고 트레이스로 원인을 찾는다
 </div>
 
-<p>분산 추적이 필요하다는 데는 다들 동의합니다. 그런데 막상 우리 서비스에 붙이려고 하면 첫 질문에서 멈춰요. "그래서 코드 어디를 고쳐야 하지?" 컨트롤러마다 스팬을 열고, HTTP 클라이언트마다 헤더를 넣고, DB 호출마다 감싸야 할 것 같아서요.</p>
+<p>1편에서 이야기한 주문 한 건을 다시 볼게요. 주문은 넣었는데 결제가 됐는지 모르는 상황이에요. 재고가 모자라서 결제를 시도조차 못 했을 수도 있는데, <b>이 주문이 결제 서비스까지 갔는지 어떻게 확인할까요?</b></p>
 
-<p>이번 글은 반대 방향에서 시작합니다. 스프링 부트 서비스 세 개를 띄우는데, <b>애플리케이션 코드에는 OpenTelemetry 의존성을 하나도 넣지 않아요.</b> 실행할 때 자바 에이전트만 붙이고, 그것만으로 트레이스가 어디까지 나오는지, 어디서부터는 안 나오는지를 직접 돌려서 확인합니다. 화면과 숫자는 전부 실제로 돌린 결과예요.</p>
+<p>주문 서비스가 재고를 조회하고 결제를 요청할 때마다 기록을 남기면 어디까지 갔는지 따라갈 수 있어요. 이때 HTTP 요청이나 DB 조회처럼 작업 하나를 기록한 게 <b>스팬(span)</b>이에요. 같은 추적 ID(trace ID)가 붙은 스팬을 모으면 요청 한 건의 <b>트레이스(trace)</b>가 돼요.</p>
+
+<p>그럼 컨트롤러마다 기록을 남기고 HTTP 요청마다 직접 ID를 넣어야 할까요? 스프링 부트 서비스 세 개에 <b>OpenTelemetry(OTel) 의존성을 하나도 추가하지 않고</b> 실행할 때 자바 에이전트만 붙여 봤어요. 결제까지 간 주문 한 건을 열어 보니 스팬이 여섯 개였어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; 코드를 안 고치면 트레이스에 무엇이 남는가?<br>
-  &bull; 서비스 사이에 trace ID는 누가 실어 보내는가?<br>
-  &bull; 결제가 실패하면 트레이스는 어떻게 보이고, 재고 부족은 왜 안 보이는가?<br>
-  &bull; 에이전트를 붙이는 값은 얼마인가?
+  &bull; 같은 이미지로 서비스 세 개를 띄우고 환경변수로 에이전트를 켜 봐요.<br>
+  &bull; 주문 한 건에 스팬이 왜 여섯 개나 생길까요? 요청 헤더를 열어 누가 trace ID를 넘겼는지도 확인해요.<br>
+  &bull; 결제 실패 한 건에 에러가 세 번 찍힌 이유와 재고 부족에는 한 번도 안 찍힌 이유를 살펴봐요.<br>
+  &bull; 어느 서비스가 어디를 호출했는지 보여 주는 서비스 그래프에서는 왜 결제가 주문 전체보다 느려 보였을까요?<br>
+  &bull; 에이전트를 끈 상태와 켠 상태에서 앱이 뜨는 데 얼마나 걸리는지 비교해 봐요. 어떤 정보가 자동으로 남지 않는지도 짚어 볼게요.
 </div>
 
-<h2>1. 실습 환경: 주문, 재고, 결제</h2>
+<h2>1. 같은 앱을 주문, 재고, 결제 서비스로 나눠 띄웠어요</h2>
 
-<p>주문 서비스가 주문을 받으면 재고 서비스에 재고를 묻고, 재고가 있으면 결제 서비스를 호출합니다. 재고 서비스는 H2 인메모리 DB에서 재고를 읽어요. 세 서비스는 같은 스프링 부트 코드에서 프로필만 바꿔 띄웁니다. 트레이스는 OTel Collector를 거쳐 Tempo에 쌓이고, Grafana로 봅니다.</p>
+<p>같은 스프링 부트 앱을 프로필만 바꿔서 세 번 띄웠어요. 주문 서비스(<code>order</code>)가 재고를 물어보면 재고 서비스(<code>inventory</code>)는 메모리에 띄운 H2 DB에서 수량을 읽어 와요. 주문한 수량만큼 재고가 있으면 그때 주문 서비스가 결제 서비스(<code>payment</code>)를 불러요.</p>
+
+<p>세 서비스에서 남긴 스팬은 OTel Collector에서 모아 Tempo에 저장해요. 이렇게 저장한 트레이스를 Grafana에서 열어 봤어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -97,19 +102,19 @@
   <text x="435" y="318" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">📊 Grafana가 둘 다 읽는다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 앱 세 개는 그대로, 관측 쪽 부품만 옆에 붙였다</div>
+<div class="obsv-figcap">그림 1. 주문 서비스는 재고를 먼저 확인하고, 재고가 충분할 때 결제를 요청해요.</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: OTel 자바 에이전트 (OpenTelemetry Java agent)</div>
-  JVM이 클래스를 읽어 들일 때 바이트코드를 고쳐 끼우는 jar 파일입니다. 톰캣, HTTP 클라이언트, JDBC 같은 라이브러리의 입구와 출구에 스팬을 여닫는 코드를 넣어서, 앱 코드를 고치지 않고도 트레이스가 나와요.
+  자바 코드를 컴파일하면 자바 가상 머신(JVM)이 실행할 명령인 바이트코드가 생겨요. JVM이 클래스를 읽을 때 에이전트가 이 바이트코드에 스팬을 시작하고 끝내는 코드를 넣어요. 덕분에 앱 코드를 고치지 않아도 톰캣에서 받은 요청이 기록돼요. 자바에서 DB를 다룰 때 쓰는 인터페이스인 JDBC로 쿼리를 실행하면 그 기록도 남아요. 이렇게 기록을 자동으로 남기는 방식을 자동 계측이라고 해요.
 </div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: OTel Collector</div>
-  앱이 보낸 텔레메트리를 받아 묶고, 거르고, 저장소로 보내는 중간 프로세스입니다. 앱은 Collector 주소만 알면 되고, 저장소를 Tempo에서 다른 것으로 바꿔도 앱 설정은 그대로예요.
+  앱에서 보낸 기록을 받아서 저장소로 넘기는 프로그램이에요. 이번에는 에이전트가 OTel의 전송 규약인 OTLP로 스팬을 보내면 Collector에서 여러 개씩 묶어 Tempo로 보냈어요. 저장소가 바뀌어도 앱에서는 같은 Collector 주소로 보내면 돼요.
 </div>
 
-<p>쓴 버전은 아래와 같아요. Tempo만 한 단계 이전 라인인 2.10을 골랐습니다. 3.x는 분산 배포에서 Kafka를 거치는 구조로 바뀌었고, 단일 컨테이너(monolithic) 모드는 Kafka 없이도 뜹니다. 다만 설정 예시와 자료가 2.x 쪽에 훨씬 많아서 실습은 2.10으로 맞췄어요.</p>
+<p>실습에 쓴 버전은 아래와 같아요. Tempo 3.x는 분산 배포할 때 Kafka를 거치지만 한 컨테이너에서 돌리는 모드(monolithic)라면 Kafka 없이도 뜨거든요. 이번에는 설정 예시를 찾기 쉬운 2.x 중에서 2.10을 골랐어요.</p>
 
 <div class="obsv-code">Spring Boot           4.1.1   (Java 21)
 OTel Java agent       2.32.0
@@ -120,7 +125,7 @@ Grafana               13.2.3
 k6                    2.3.0
 실행 환경             Docker Desktop, Apple M5 Pro</div>
 
-<p>앱의 <code>build.gradle</code> 의존성은 이게 전부입니다. OpenTelemetry라는 글자가 주석에만 있어요.</p>
+<p>앱의 <code>build.gradle</code>을 열어 보면 의존성은 아래 네 줄이 전부예요. OpenTelemetry라는 이름은 주석에만 나와요.</p>
 
 <div class="obsv-code">// OpenTelemetry 의존성은 하나도 없다. 트레이스는 실행할 때 붙이는 자바 에이전트가 만든다.
 dependencies {
@@ -130,7 +135,11 @@ dependencies {
     runtimeOnly 'com.h2database:h2'
 }</div>
 
-<p>실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability">GitHub 저장소(DDINGJOO/Platform-study)의 labs/observability</a>에 있습니다. 앱 빌드까지 이미지 안에서 하니 Docker만 있으면 돼요. 아래 명령은 실패도 지연도 없는 기본 상태를 띄웁니다. 3절과 4절의 지연과 실패는 4절의 명령으로 넣어요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability">실습 코드와 설정 파일</a>을 내려받고 아래 명령을 실행하면 돼요. Docker 이미지 안에서 앱까지 빌드하니 자바나 Gradle을 따로 설치할 필요는 없어요. 부하 테스트 도구인 k6로 가상 사용자 다섯 명이 60초 동안 주문을 보내게 했어요.</p>
+
+<p>기본 설정에서는 <b>결제 요청을 일부러 실패시키거나 응답을 더 늦추지는 않아요.</b> 그래도 주문은 실패할 수 있어요. k6가 무작위로 고르는 상품 중 <code>B-200</code>은 처음부터 재고가 없어서 주문 서비스가 결제를 요청하기 전에 409를 돌려주거든요. 3절과 4절의 실험을 따라 하려면 4절에 있는 명령으로 결제 응답을 늦추고 실패 확률도 바꿔 주세요.</p>
+
+<p>아래 명령은 한 줄씩 실행해 주세요. <code>docker compose up -d --build</code>가 끝나도 앱은 아직 뜨는 중일 수 있어요. <code style="overflow-wrap:anywhere;white-space:normal">docker compose logs order inventory payment</code>로 세 앱에 각각 <code>Started ShopApplication</code>이 찍혔는지 확인한 뒤 k6를 실행하세요. 그래야 앱이 뜨기 전에 연결에 실패한 요청이 섞이지 않아요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/observability/tracing-01-zero-code
@@ -138,9 +147,9 @@ docker compose up -d --build
 docker compose --profile load run --rm load      # k6로 60초 동안 주문
 # Grafana: http://localhost:3000 → Explore → Tempo</div>
 
-<h2>2. 에이전트는 환경변수로 붙는다</h2>
+<h2>2. 환경변수로 에이전트를 켜고 서비스 이름을 구분했어요</h2>
 
-<p>에이전트 jar는 이미지 안에 넣어 두기만 했어요. 켜는 건 compose 파일의 환경변수입니다. compose 파일에서는 세 서비스가 공통 값을 YAML 앵커로 나눠 쓰는데, order 서비스에 실제로 들어가는 값을 합쳐 보면 이렇습니다.</p>
+<p>에이전트는 자바 클래스와 관련 파일을 하나로 묶은 jar 파일로 배포돼요. Docker 이미지를 만들 때는 이 파일을 복사해 두기만 했어요. 에이전트를 켤지는 Compose에서 환경변수로 정해요. 세 서비스가 같은 설정을 쓰니까 <code>compose.yaml</code>에서 공통 환경변수에 <code>&amp;shop-env</code>라는 이름을 붙여 뒀어요. 이렇게 설정에 이름을 붙여 다른 곳에서 다시 쓸 수 있게 하는 게 YAML 앵커예요. 주문 서비스에 적용되는 값을 풀어 쓰면 이래요.</p>
 
 <div class="obsv-code">environment:
   SPRING_PROFILES_ACTIVE: order    # 앱 쪽 설정. 어떤 컨트롤러를 띄울지 정한다
@@ -152,19 +161,29 @@ docker compose --profile load run --rm load      # k6로 60초 동안 주문
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: JAVA_TOOL_OPTIONS</div>
-  JVM이 시작할 때 읽어서 명령줄 옵션에 덧붙이는 환경변수입니다. 이미지의 <code>ENTRYPOINT</code>를 고치지 않고 <code>-javaagent</code>를 넣을 수 있어서, 같은 이미지로 에이전트를 켜고 끌 수 있어요.
+  JVM이 시작할 때 이 환경변수에 적힌 옵션도 함께 읽어요. 컨테이너가 시작할 때 실행할 명령은 Dockerfile의 <code>ENTRYPOINT</code>에 적어 뒀어요. <code>JAVA_TOOL_OPTIONS</code>에 <code>-javaagent</code>를 넣으면 이 명령을 고치지 않고도 에이전트를 켤 수 있어요.
 </div>
 
-<p>Dockerfile의 실행 명령은 <code>java -jar /app/shop.jar</code> 그대로예요. 에이전트를 빼고 싶으면 <code>JAVA_TOOL_OPTIONS</code> 한 줄만 지우면 됩니다. 6절에서 기동 시간을 비교할 때도 같은 이미지를 <code>docker run</code>으로 띄우면서 이 값만 비워서 껐어요.</p>
+<p>그래서 실행 명령은 <code>java -jar /app/shop.jar</code> 그대로예요. 에이전트를 끄려면 <code>JAVA_TOOL_OPTIONS</code> 한 줄을 빼면 돼요. 6절에서 기동 시간을 잴 때도 같은 이미지를 <code>docker run</code>으로 띄우면서 이 값만 비워서 비교했어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 서비스 이름을 꼭 준다</div>
-  <code>OTEL_SERVICE_NAME</code>을 빼면 OpenTelemetry 규약상 서비스 이름이 <code>unknown_service:java</code>가 됩니다. 이 실습처럼 같은 이미지를 세 번 띄우면 세 서비스가 한 이름으로 섞여서, 트레이스에서 누가 누구를 불렀는지 구분할 수 없어요.
+  <div class="obsv-ct">⚠️ 같은 이미지라도 서비스 이름은 다르게 줘요</div>
+  <code>SPRING_PROFILES_ACTIVE</code>로 어떤 컨트롤러를 띄울지 정하고, <code>OTEL_SERVICE_NAME</code>에는 트레이스에서 구분할 이름을 적어요. <a href="https://opentelemetry.io/docs/specs/semconv/resource/service/">OTel 서비스 이름 규약</a>을 보면 이름을 따로 정하지 않았을 때는 <code>unknown_service:java</code>처럼 실행 파일 이름이 붙을 수 있어요. 세 서비스가 같은 이름으로 보이면 누가 누구를 불렀는지 알아보기 어려워요.
 </div>
 
-<h2>3. 주문 한 건이 스팬 여섯 개가 됐다</h2>
+<h2>3. 결제까지 간 주문 한 건에 스팬이 여섯 개 생겼어요</h2>
 
-<p>주문을 하나 넣고 Tempo에서 그 트레이스를 꺼냈습니다. 스팬을 시작 시각 순으로 찍는 작은 스크립트로 본 결과예요. 이때는 결제에 250ms 지연을 넣어 둔 상태였습니다(넣는 명령은 4절에 있어요).</p>
+<p>결제에 250ms 지연을 넣고 주문을 보냈어요. 지연을 넣는 명령은 4절에 있어요. 이제 결제까지 갔는지 모르는 주문 한 건을 골라 볼게요.</p>
+
+<p>이 앱에서는 <b>주문 번호로 트레이스를 찾을 수 없어요.</b> k6가 보내는 주문에는 상품 코드(<code>sku</code>)와 수량(<code>qty</code>)만 있고 응답에는 결과(<code>result</code>)만 들어 있어요. 주문 번호로 찾으려면 번호와 trace ID를 로그에 함께 남기거나 주문 번호를 스팬 속성으로 기록해 둬야 해요.</p>
+
+<p>Tempo에서 트레이스를 검색할 때는 TraceQL이라는 질의 언어로 조건을 적어요. Grafana의 Explore에서 Tempo를 고르고 TraceQL 입력란에 아래 조건을 넣어 검색해 보세요. 이 조건으로 찾는 건 주문 서비스가 <code>POST /orders</code> 요청을 받은 기록(SERVER 스팬)이에요. 그래서 재고가 모자라 결제 전에 거절한 주문도 나와요.</p>
+
+<p><code style="overflow-wrap:anywhere;white-space:normal">{ resource.service.name = "order" &amp;&amp; kind = server &amp;&amp; name = "POST /orders" }</code></p>
+
+<p>검색 결과에서 한 건을 열고 trace ID를 복사하세요. <code style="overflow-wrap:anywhere;white-space:normal">python3 ../scripts/show-trace.py</code> 뒤에 공백을 하나 두고 ID를 붙여 실행하면 스팬이 시작 시각 순으로 나와요. <b><code>payment</code>의 SERVER 스팬에 <code>POST /payments</code>가 있으면 결제 서비스까지 요청이 간 거예요.</b></p>
+
+<p>아래처럼 ID를 빼고 실행하면 스크립트가 처음부터 결제 서비스의 스팬이 있는 트레이스를 하나 골라 와요. 결제까지 간 주문 한 건에 어떤 스팬이 남는지 볼 때 썼어요.</p>
 
 <div class="obsv-code">python3 ../scripts/show-trace.py     # Python 3 필요. 인자가 없으면 결제까지 간 최근 트레이스</div>
 
@@ -179,26 +198,32 @@ docker compose --profile load run --rm load      # k6로 60초 동안 주문
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-01/trace-waterfall.png" alt="Grafana에서 본 주문 트레이스. order 아래로 inventory와 payment 호출이 이어지고 payment가 대부분의 시간을 차지한다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. Grafana에서 본 같은 트레이스. 300ms 중 290ms가 결제였다</div>
+<div class="obsv-figcap">그림 2. 주문을 처리한 약 300ms 중 결제 서비스에서 보낸 시간이 약 290ms였어요.</div>
 
-<p>오른쪽 열의 계측 모듈 이름을 보면 에이전트가 무엇을 했는지 보여요. <b>톰캣</b>이 요청을 받는 자리, <b>JDK HttpClient</b>가 요청을 보내는 자리, <b>JDBC</b>가 쿼리를 보내는 자리에 스팬이 생겼습니다. 우리가 쓴 컨트롤러 클래스 이름은 어디에도 없어요. 에이전트는 우리 코드가 아니라 <span class="obsv-mark">우리 코드가 쓰는 라이브러리를 계측</span>합니다.</p>
+<p>주문 서비스에서 <code>POST /orders</code>를 처리하는 데 297.9ms가 걸렸어요. 그 안에서 재고를 조회하는 데 2.7ms, 결제를 요청하고 응답을 받는 데 293.3ms를 썼어요. 결제 서비스가 요청을 처리한 291.8ms는 이미 293.3ms 안에 들어 있으니 두 시간을 더하면 안 돼요.</p>
+
+<p>맨 오른쪽 열을 보면 <span class="obsv-mark">어느 라이브러리에서 스팬을 남겼는지</span> 알 수 있어요. 요청을 받을 때는 톰캣, 보낼 때는 JDK HttpClient, 재고를 조회할 때는 JDBC에서 남겼어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 스팬 종류 (span kind)</div>
-  스팬이 요청을 받는 쪽인지(SERVER), 보내는 쪽인지(CLIENT)를 나타냅니다. 서비스 하나를 건널 때마다 보내는 쪽 CLIENT 스팬과 받는 쪽 SERVER 스팬이 한 쌍으로 생겨요.
+  HTTP 요청을 보낸 쪽에는 CLIENT, 받은 쪽에는 SERVER라고 찍혀요. 주문 서비스가 재고와 결제를 한 번씩 불렀으니 두 쌍이에요. 여기에 주문을 받은 SERVER 스팬과 DB를 조회한 CLIENT 스팬까지 더하면 여섯 개가 돼요.
 </div>
 
 <p>돌려 보기 전에는 예상하지 못한 점이 세 가지 있었어요.</p>
 
-<p><b>첫째, 클라이언트 스팬 이름이 그냥 <code>GET</code>, <code>POST</code>입니다.</b> 서버 스팬은 <code>GET /stock/{sku}</code>처럼 경로 템플릿이 붙는데 클라이언트 쪽은 메서드뿐이에요. 버그가 아니라 HTTP 시맨틱 규약이 정한 동작입니다. 규약은 카디널리티가 낮은 대상 이름을 쓸 수 없으면 스팬 이름을 <code>{method}</code>로 하라고 해요. 서버는 스프링이 라우트 템플릿을 알려 주지만, 클라이언트는 <code>/stock/A-100</code>처럼 값이 들어간 URL밖에 몰라서 그걸 이름에 넣으면 sku마다 이름이 달라집니다. 대상은 스팬 속성 <code>url.full</code>과 <code>server.address</code>에서 보면 돼요.</p>
+<p><b>첫째, HTTP 클라이언트 스팬 이름에는 <code>GET</code>, <code>POST</code>만 나왔어요.</b> 재고 서비스에서는 <code>GET /stock/{sku}</code>처럼 상품 코드 자리를 비워 둔 경로를 쓸 수 있어요. 그런데 요청을 보내는 쪽에서 <code>/stock/A-100</code> 같은 실제 경로를 그대로 쓰면 상품마다 스팬 이름이 달라져요.</p>
 
-<p><b>둘째, 컨트롤러 스팬이 없습니다.</b> 에이전트가 스프링 MVC를 지원하는데도 <code>OrderController.order</code> 같은 스팬이 안 생겼어요. 스프링 MVC 계측은 기본으로 서버 스팬에 라우트 정보만 채우고, 컨트롤러 스팬은 <code>otel.instrumentation.common.experimental.controller-telemetry.enabled</code>를 켜야 만듭니다. 이름에 experimental이 붙은 옵션이라 기본값이 꺼져 있어요.</p>
+<p><a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/">OTel의 HTTP 스팬 규약</a>에서는 여러 요청을 묶을 만한 경로 이름을 알 수 없을 때 <code>{method}</code>만 쓰도록 권해요. 이때 어디로 요청을 보냈는지 궁금하면 스팬의 <code>url.full</code>과 <code>server.address</code> 속성을 보면 돼요.</p>
 
-<p><b>셋째, RestClient가 JDK HttpClient로 나갔습니다.</b> 아파치 HttpClient 같은 라이브러리를 클래스패스에 넣지 않았기 때문이에요. 계측 모듈 이름이 <code>java-http-client</code>인 걸 보고 알았습니다. 운영 서비스에서 HTTP 클라이언트 라이브러리를 바꾸면 이 줄이 바뀌고, 에이전트가 그 라이브러리를 지원하지 않으면 CLIENT 스팬이 통째로 빠져요.</p>
+<p><b>둘째, 컨트롤러 스팬이 없었어요.</b> 스프링 MVC에서 알아낸 경로는 서버 스팬에 붙지만 기본 설정에서는 <code>OrderController.order</code> 같은 스팬을 따로 만들지 않아요. 컨트롤러 실행도 따로 보고 싶다면 <code style="overflow-wrap:anywhere;white-space:normal">otel.instrumentation.common.controller-telemetry.enabled</code>를 켜면 돼요. <a href="https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/tag/v2.32.0">이번에 쓴 에이전트 2.32.0부터</a> 예전 설정 이름인 <code style="overflow-wrap:anywhere;white-space:normal">otel.instrumentation.common.experimental.controller-telemetry.enabled</code>에서 <code>experimental</code>이 빠졌어요.</p>
 
-<h3>trace ID는 누가 실어 보냈나</h3>
+<p><b>셋째, RestClient가 실제로는 JDK HttpClient로 요청을 보냈어요.</b> 표에서 계측 모듈 이름이 <code>java-http-client</code>인 걸 보고 알았어요. 이 앱에는 아파치 HttpClient 같은 다른 라이브러리를 추가하지 않았거든요. HTTP 클라이언트를 바꾸면 새 라이브러리도 에이전트가 지원하는지, CLIENT 스팬이 여전히 찍히는지 확인해 보세요.</p>
 
-<p>재고 서비스 컨트롤러에는 들어온 <code>traceparent</code> 헤더를 로그로 찍는 줄을 하나 넣어 뒀어요. 앱은 이 헤더를 만들지 않았습니다. 주문 서비스의 에이전트가 JDK HttpClient의 요청에 붙여 보낸 거예요.</p>
+<h3>주문 서비스의 에이전트가 trace ID를 헤더에 넣어 보냈어요</h3>
+
+<p>주문과 재고 서비스에 같은 ID가 어떻게 남았을까요? 먼저 요청에 담긴 <code>traceparent</code> 헤더 값을 직접 확인해 봤어요. 재고 서비스의 컨트롤러에 그 값을 로그로 찍는 코드를 한 줄 넣었어요.</p>
+
+<p>주문 서비스 코드에서는 헤더를 만든 적이 없는데도 아래처럼 값이 왔어요. JDK HttpClient로 요청을 보낼 때 주문 쪽 에이전트가 헤더를 넣고 재고 쪽 에이전트가 그 값을 읽어 스팬을 연결해요. 그래서 로그를 찍는 줄을 빼도 추적은 그대로 이어져요.</p>
 
 <div class="obsv-code">INFO lab.shop.InventoryController : traceparent=00-913d35de3e0e379ccb3e647a0472b515-68965e053ce1d08f-03
 
@@ -207,25 +232,25 @@ docker compose --profile load run --rm load      # k6로 60초 동안 주문
   68965e053ce1d08f                   부모 스팬 ID (order 의 CLIENT 스팬)
   03                                 플래그</div>
 
-<p>3편에서 본 헤더와 끝자리가 달라요. 3편 예시는 <code>01</code>이었는데 여기는 <code>03</code>입니다. W3C Trace Context Level 2가 플래그의 두 번째 비트에 <b>random-trace-id</b>라는 이름을 붙였어요. trace ID의 오른쪽 7바이트 이상을 무작위로 만들었다는 표시입니다. <code>01</code>(샘플링됨)과 <code>02</code>(무작위 ID)가 둘 다 켜져서 <code>03</code>이 됐어요.</p>
+<p>3편에서 본 헤더는 끝이 <code>01</code>이었는데 여기서는 <code>03</code>이에요. <a href="https://www.w3.org/TR/trace-context-2/">W3C Trace Context Level 2</a>를 보면 오른쪽에서 두 번째 비트가 <b>random-trace-id</b>예요. trace ID의 오른쪽 7바이트 이상을 무작위로 만들었다는 표시예요. 이번에는 기록 대상으로 골랐다는 표시(<code>01</code>)와 무작위 ID 표시(<code>02</code>)가 둘 다 켜져서 <code>03</code>이 됐어요.</p>
 
-<h2>4. 결제를 일부러 망가뜨려 본다</h2>
+<h2>4. 결제 실패 한 건에는 에러가 세 번 찍혔고 재고 부족에는 안 찍혔어요</h2>
 
-<p>결제 서비스는 환경변수로 실패율과 지연을 받게 만들어 뒀어요. 결제의 20%를 500으로 실패시키고 250ms씩 늦춘 뒤 부하를 줬습니다.</p>
+<p>결제 실패 확률과 지연 시간은 환경변수로 바꿀 수 있게 해 뒀어요. 결제할 때마다 250ms를 더 기다리고 20% 확률로 500을 돌려주도록 설정한 뒤 k6로 주문을 보냈어요. 첫 번째 명령으로 결제 서비스를 다시 띄우세요. <code>docker compose logs payment</code>에서 <code>Started ShopApplication</code>이 새로 찍힌 걸 확인한 뒤 두 번째 명령을 실행하세요.</p>
 
 <div class="obsv-code">PAYMENT_FAIL_RATE=0.2 PAYMENT_SLOW_MS=250 docker compose up -d payment
 docker compose --profile load run --rm load</div>
 
-<p>실패한 주문 하나를 열면 이렇게 보입니다.</p>
+<p>이번에는 주문 서비스가 502를 돌려준 요청 하나를 Grafana에서 열어 봤어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-01/trace-error.png" alt="실패한 주문 트레이스. payment 서버 스팬, order의 POST 클라이언트 스팬, order 서버 스팬 세 개에 에러 표시가 붙었다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 3. 실패 하나에 빨간 표시가 셋. 재고 쪽 가지는 멀쩡하다</div>
+<div class="obsv-figcap">그림 3. 주문과 결제에 빨간 표시가 셋 붙었는데 재고 조회는 정상이었어요.</div>
 
-<p>에러 표시는 결제 서버 스팬(500), 주문의 결제 호출 스팬(500), 주문 서버 스팬(502) 세 곳에 붙었어요. 재고 쪽 가지는 정상이라서 원인이 결제 쪽이라는 게 바로 보입니다. 로그만 있었다면 세 서비스의 로그를 시각으로 맞춰 봐야 알 수 있는 내용이에요.</p>
+<p>그림을 아래부터 읽어 볼게요. 결제 서비스가 500을 돌려주자 응답을 보낸 쪽과 받은 쪽에 에러가 하나씩 찍혔어요. 결제 서비스의 SERVER 스팬과 주문 서비스의 CLIENT 스팬이죠. 이어서 주문 서비스가 k6에 502를 돌려주면서 주문 쪽 SERVER 스팬에도 에러가 찍혔어요.</p>
 
-<p>여기서 숫자를 세 보면 함정이 하나 나옵니다. 이보다 먼저, 지연 없이 실패율만 30%로 둔 실행(<code>PAYMENT_FAIL_RATE=0.3</code>, k6 40초, 846건)이 있었어요. 그 실행 구간에서 TraceQL로 조건에 맞는 스팬 수를 세고, 구간 전체를 더했습니다.</p>
+<p>그럼 에러 스팬 수는 실패한 주문 수의 세 배일까요? 앞서 지연을 추가하지 않고 결제 실패 확률만 30%로 설정해 둔 실험이 있었어요. <code>PAYMENT_FAIL_RATE=0.3</code>으로 두고 k6로 40초 동안 주문 846건을 보냈을 때예요. 이 구간에서 TraceQL로 스팬을 세고 k6가 받은 실패 응답 수와 비교해 봤어요.</p>
 
 <div class="obsv-code">{ status = error } | count_over_time()                        → 612 스팬
 { span.http.response.status_code = 409 } | count_over_time()  → 158 스팬   (재고 부족)
@@ -233,41 +258,54 @@ k6가 센 실패 응답                                              → 362 건
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: TraceQL</div>
-  Tempo의 트레이스 질의 언어입니다. <code>{ 조건 }</code> 안에 스팬 속성 조건을 적으면 조건에 맞는 스팬이 든 트레이스를 찾아 줘요. <code>| count_over_time()</code>을 붙이면 맞는 스팬 수를 시계열로 셉니다.
+  <code>{ 조건 }</code>을 쓰면 조건에 맞는 스팬이 들어 있는 트레이스를 찾아요. 뒤에 <a href="https://grafana.com/docs/tempo/latest/metrics-from-traces/metrics-queries/functions/"><code>| count_over_time()</code></a>을 붙이면 시간 구간별로 스팬을 몇 개씩 찾았는지 나와요. 위 숫자는 실험 시간 동안 나온 값을 더한 거예요.
 </div>
 
-<p>k6가 센 실패 362건은 재고 부족(409) 158건과 결제 실패(502) 204건을 합친 수예요. 결제 실패 하나에 에러 스팬이 세 개씩 생기니 204 × 3 = 612입니다. <span class="obsv-mark">에러 스팬 수는 실패한 요청 수가 아닙니다.</span> 실패가 지나간 스팬 수만큼 늘어나요.</p>
+<p>k6가 실패로 집계한 주문은 362건이었어요. 그중 158건은 재고가 모자라서 응답 코드가 409였고, 나머지 204건은 결제에 실패해서 502였어요. 그림 3처럼 결제 실패 한 건에 에러 스팬이 세 개씩 생긴다고 보고 계산해 봤어요. <span class="obsv-mark">204 × 3 = 612개예요. TraceQL로 센 합계와 같았어요.</span> 다만 이 합계만으로는 204건에 각각 몇 개씩 찍혔는지 알 수 없어요.</p>
 
-<p>반대로 재고 부족 158건은 에러 스팬에 하나도 안 잡혔어요. 409를 돌려준 주문 서버 스팬의 상태가 비어 있었습니다. 이것도 HTTP 시맨틱 규약대로예요. 규약은 4xx 응답일 때 <b>SERVER 스팬의 상태는 비워 두고</b>, CLIENT 스팬은 에러로 하라고 정합니다. 4xx는 호출한 쪽이 잘못 요청한 것이지 서버가 고장 난 게 아니라는 판단이에요. 그런데 "재고가 없어서 주문이 안 됐다"가 사업상 실패라면, 그건 트레이스의 에러 집계로는 안 보입니다.</p>
+<p>재고가 부족했던 주문은 SERVER 스팬에 응답 코드가 409로 남았는데 스팬 상태는 비어 있었어요. <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status">HTTP 스팬 규약</a>에 계측 도구가 응답 코드만 보고 스팬 상태를 정할 때의 기준이 나와요. 4xx 응답을 보낸 쪽은 <b>SERVER 스팬의 상태를 비워 둬야 해요.</b> 반면 응답을 받은 쪽에는 CLIENT 스팬의 상태를 에러로 표시하도록 권해요.</p>
+
+<p>여기서 409를 받은 쪽은 k6예요. 재고 서비스는 수량을 정상적으로 알려 줬고, 그 수량을 보고 주문 서비스가 주문을 거절했어요. 그래서 <code>status = error</code>로는 이 주문을 찾을 수 없었지만 응답 코드로는 찾을 수 있었어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 에러율을 트레이스로 셀 때</div>
-  &bull; 요청 단위 에러율은 <b>진입점 SERVER 스팬</b>만 세요. TraceQL이면 <code>{ resource.service.name = "order" &amp;&amp; kind = server &amp;&amp; status = error }</code><br>
-  &bull; 4xx 중 사업상 실패로 볼 것(재고 부족, 한도 초과)은 따로 세요. 상태 코드 조건을 쓰거나, 코드에서 스팬에 사업 결과 속성을 달아야 해요<br>
-  &bull; k6, 로드밸런서, 트레이스는 실패를 세는 기준이 서로 달라요. 숫자가 안 맞으면 기준부터 확인해요
+  <div class="obsv-ct">💡 주문 실패율을 구할 때는 무엇을 세면 될까요?</div>
+  &bull; 먼저 <b>주문을 받은 SERVER 스팬</b>으로 범위를 좁혀요. 이 실습에서 <code style="overflow-wrap:anywhere;white-space:normal">{ resource.service.name = "order" &amp;&amp; kind = server &amp;&amp; status = error }</code>로 센 건수를 같은 구간의 전체 주문 SERVER 스팬 수로 나누면 서버 에러율이 나와요.<br>
+  &bull; 재고 부족이나 한도 초과도 주문 실패로 본다면 해당하는 4xx 응답을 따로 세서 실패 건수에 더해요. 응답 코드로 구별하기 어려우면 앱에서 거절 사유를 스팬 속성으로 남겨요.<br>
+  &bull; k6, 로드밸런서, 트레이스에서 실패 건수가 다르게 나오면 어디서 어떤 응답을 실패로 셌는지부터 맞춰 봐요.
 </div>
 
-<h2>5. 서비스 지도는 따라 나온다</h2>
+<h2>5. 서비스 그래프에 앱이 뜰 때 실행한 SQL도 보였어요</h2>
 
-<p>Tempo에는 받은 스팬으로 지표를 만들어 내는 metrics-generator라는 기능이 있어요. 이 실습은 <code>stack/tempo.yaml</code>의 <code>metrics_generator</code>와 <code>overrides</code>에서 켰습니다. 켜 두면 Tempo가 스팬의 CLIENT/SERVER 짝을 맞춰 "누가 누구를 몇 번, 얼마나 걸려 불렀나"를 지표로 만들어 Prometheus로 보냅니다. Grafana는 그 지표로 서비스 그래프를 그려요.</p>
+<p>주문 한 건씩 열어 보지 않고도 어느 서비스가 어디를 몇 번 불렀는지, 얼마나 걸렸는지 볼 수 있어요. <code>stack/tempo.yaml</code>의 <code>metrics_generator</code>와 <code>overrides</code>에서 스팬으로 지표를 만드는 기능을 켜 뒀거든요.</p>
+
+<p>Tempo에서 CLIENT 스팬과 SERVER 스팬을 짝지어 호출 관계를 알아내고, 호출 횟수와 걸린 시간을 지표로 만들어 Prometheus에 보내요. Grafana에서 이 지표를 <a href="https://grafana.com/docs/tempo/latest/metrics-from-traces/service_graphs/">서비스 그래프</a>로 열어 봤어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-01/service-graph.png" alt="Grafana의 서비스 그래프. user에서 order, order에서 inventory와 payment, inventory에서 shop DB로 가는 노드와 호출률, 응답 시간이 보인다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 4. 아무도 그리지 않은 아키텍처 그림이 스팬에서 나왔다</div>
+<div class="obsv-figcap">그림 4. 주문 서비스에서 재고와 결제로, 재고 서비스에서 DB로 선이 이어져요.</div>
 
-<p>노드 두 개는 우리가 띄운 서비스가 아니에요. <code>user</code>는 부모 CLIENT 스팬이 없는 요청, 곧 바깥에서 들어온 요청을 뜻합니다. <code>shop</code>은 H2 데이터베이스 이름이에요. JDBC 스팬의 DB 정보로 가상 노드를 만든 겁니다. 처음에는 결제 서비스에서 <code>shop</code>으로 가는 선도 하나 보였어요. 처음 설정에서는 세 서비스가 모두 기동할 때 스키마 초기화 SQL을 돌렸기 때문입니다. 초기화를 재고 서비스에서만 돌게 바꾸자 선이 사라졌어요. 주문 서비스도 같은 SQL을 돌렸는데 왜 그쪽 선은 안 보였는지는 확인하지 못했습니다. <b>서비스 그래프는 설계도가 아니라 실제로 일어난 호출을 그립니다.</b></p>
+<p>서비스는 세 개만 띄웠는데 <code>user</code>와 <code>shop</code>도 보여요. 바깥에서 들어온 주문에는 짝이 되는 CLIENT 스팬이 없어서 호출한 쪽이 <code>user</code>로 나와요. <code>shop</code>은 JDBC 스팬에 남은 H2 데이터베이스 이름이에요.</p>
 
-<h3>결제 p90이 486ms? k6는 주문 전체가 305ms라고 했는데</h3>
+<p>처음에는 결제 서비스에서 <code>shop</code>으로 가는 선도 있었어요. 결제할 때는 DB를 쓰지 않는데 왜 그랬을까요? 처음 설정에서는 세 서비스가 뜰 때마다 테이블을 만드는 SQL을 실행했거든요. 재고 서비스에서만 초기화하도록 바꿨더니 그 선이 사라졌어요. 주문 서비스도 같은 SQL을 실행했는데 그쪽 선은 왜 안 보였는지 확인하지 못했어요. <b>그래프에 낯선 선이 보이면 서비스가 뜰 때 어떤 호출을 했는지도 살펴보세요.</b></p>
 
-<p>서비스 그래프 화면에는 노드 그림 위에 엔드포인트별 표도 같이 나옵니다.</p>
+<h3>결제 시간이 486ms로 나온 이유는 집계 구간이 넓어서였어요</h3>
+
+<p>그래프 위에는 요청 경로별로 걸린 시간을 정리한 표가 있어요. <code>Duration (p90)</code>은 요청을 빠른 순서로 늘어놓았을 때 90% 지점에 해당하는 시간이에요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/tracing-debugging/images/lab-01/service-graph-table.png" alt="서비스 그래프 화면의 표. POST /orders의 p90이 479ms, POST /payments의 p90이 486ms로 나온다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 5. 결제 p90이 486ms라고 나온다</div>
+<div class="obsv-figcap">그림 5. 주문의 p90은 479ms, 결제의 p90은 486ms로 나왔어요.</div>
 
-<p>결제의 <code>Duration (p90)</code>이 486ms예요. 그런데 k6가 잰 주문 전체의 p90은 305ms 안팎이었습니다. 결제가 주문 전체보다 느릴 수는 없어요. Prometheus에서 결제 지연 히스토그램의 버킷을 직접 봤습니다. 스택을 새로 띄우고 실패율 20%, 지연 250ms로만 돌린 실행(1,029건)이 끝난 시점의 값이에요.</p>
+<p>k6로 잰 주문 전체의 p90은 305ms 안팎이었는데 Grafana에서는 결제만 486ms로 나왔어요. 주문 한 건을 보면 결제 시간은 주문 시간에 포함돼요. 하지만 재고가 부족한 주문은 결제까지 가지 않으니 두 p90을 구할 때 쓴 요청이 서로 달라요.</p>
+
+<p>486ms가 어디서 나왔는지 보려고 Prometheus에서 결제 시간 히스토그램을 열어 봤어요. 스택을 새로 띄우고 결제 실패 확률을 20%, 추가 지연을 250ms로 설정했어요. 아래는 주문 1,029건을 보낸 직후에 확인한 결제 건수예요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 히스토그램 버킷 (histogram bucket)</div>
+  요청을 처리하는 데 걸린 시간에 따라 구간을 나누고 각 구간에 요청이 몇 건씩 들어가는지 세요. 이때 각 구간을 버킷이라고 해요. 이번처럼 각 경계까지 누적해서 세면 이웃한 두 값의 차이가 그 구간에 든 건수예요. 구간 안에서 어디에 몰렸는지는 알 수 없어요.
+</div>
 
 <div class="obsv-code">le(초)   누적 건수
 0.128    0
@@ -277,36 +315,48 @@ k6가 센 실패 응답                                              → 362 건
 
 histogram_quantile(0.9, ...) = 0.256 + 0.9 × (0.512 − 0.256) = 0.4864</div>
 
-<p>Tempo의 span-metrics 기본 버킷은 2ms부터 두 배씩 늘어나서 0.256초 다음이 0.512초예요. 결제는 모두 270ms에서 300ms 남짓 사이였는데, 버킷 안에서 값이 고르게 퍼져 있다고 가정하고 선형 보간을 하니 486ms가 나왔습니다. <span class="obsv-mark">버킷 하나에 몰린 분포에서 백분위는 버킷 경계가 정합니다.</span> 「집계와 분포」 시리즈에서 다룬 문제가 그대로 나타난 거예요. 표에 찍힌 주문의 p90 479ms도 같은 버킷에 걸려서 커진 값이에요. 이 범위를 정확히 보고 싶으면 Tempo 설정의 <code>histogram_buckets</code>에 서비스 지연대에 맞는 경계를 넣어야 합니다.</p>
+<p>표에서 <code>le</code>는 그 시간 이하라는 뜻이에요. 0.256초 이하는 한 건도 없고 0.512초 이하는 828건이니 결제 828건이 한 구간에 들어갔어요. Tempo의 <code>span-metrics</code> 기본 설정에서는 구간 경계가 2ms부터 두 배씩 커져요.</p>
 
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 히스토그램 버킷 (histogram bucket)</div>
-  지연 시간을 "0.256초 이하 몇 건, 0.512초 이하 몇 건"처럼 구간별 누적 건수로 저장한 것입니다. 원래 값은 버리기 때문에, 백분위는 구간 안을 추정해서 계산해요.
-</div>
+<p>결제 코드에서는 기본 대기 시간 20~49ms에 250ms를 더해 270~299ms를 기다리도록 했어요. 그림 2에서 결제 서비스가 요청 한 건을 처리하는 데 실제로 걸린 시간은 291.8ms였어요. 다른 요청도 이만큼 걸렸는지는 위 표로 알 수 없어요.</p>
 
-<h2>6. 공짜는 아니다: 기동 시간과 에이전트가 모르는 것</h2>
+<p><a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile"><code>histogram_quantile</code></a>은 256~512ms 구간에 값이 고르게 퍼져 있다고 가정하고 90% 지점을 찾아요. 이렇게 선형 보간을 하면 0.4864초가 나와요. <span class="obsv-mark">버킷 경계와 건수로 추정한 결제 p90이 Grafana에서 본 486ms와 같았어요.</span></p>
 
-<p>같은 이미지를 에이전트를 켜고 끄며 세 번씩 띄워 기동 시간을 쟀습니다(<code>scripts/startup-time.sh</code>). 스프링 로그의 두 숫자를 같이 봤어요.</p>
+<p>그림 5에서 결제의 p90은 486ms였는데 주문의 p90은 왜 그보다 짧은 479ms였을까요? 재고가 모자라 결제를 건너뛴 주문도 전체 주문 건수에 들어가요. 256ms 안에 끝난 주문이 있으면 그만큼은 앞 구간에서 이미 센 셈이에요. 그러면 256~512ms 구간의 90% 지점에 이르기 전에 전체 주문의 90%를 채울 수 있어요. 이렇게 같은 구간에서 계산해도 주문 p90이 더 작게 나올 수 있어요.</p>
+
+<p>「집계와 분포」 시리즈에서 다룬 문제가 여기서도 나왔어요. 결제 시간을 더 자세히 보고 싶다면 Tempo의 <code>histogram_buckets</code>에서 270~300ms처럼 대기 시간에 가까운 구간을 더 잘게 나눠 보세요.</p>
+
+<h2>6. 기동 시간은 약 1.4초 늘었고 주문을 거절한 이유는 따로 남겨야 했어요</h2>
+
+<p><code>scripts/startup-time.sh</code>로 에이전트를 끈 상태에서 세 번, 켠 상태에서 세 번 같은 이미지를 띄웠어요. 양쪽 다 재고 서비스 프로필로 실행하고 트레이스, 메트릭, 로그를 외부로 보내는 기능은 껐어요.</p>
+
+<p>스프링은 앱에서 쓸 객체를 만들고 서로 연결해 관리하는데, 이 역할을 맡는 게 스프링 컨텍스트예요. 기동 로그에서 컨텍스트가 뜨는 데 걸린 시간과 JVM이 시작한 뒤부터 기동을 마칠 때까지 걸린 시간을 나란히 봤어요.</p>
 
 <div class="obsv-code">                    스프링 컨텍스트 기동      JVM 시작부터 기동 완료까지
 에이전트 끔          0.76 / 0.76 / 0.88초     0.93 / 0.93 / 1.06초
 에이전트 켬          1.16 / 1.02 / 1.13초     2.46 / 2.33 / 2.39초</div>
 
-<p>JVM 기준으로 약 1.4초가 늘었고, 그중 스프링 컨텍스트 구간에서 늘어난 건 0.3초 정도예요. 나머지 1초 남짓은 스프링이 시작하기 전, 에이전트가 계측 모듈을 준비하는 데 썼습니다. 오래 떠 있는 서버에서는 문제가 안 되지만, 짧게 떴다 내려가는 배치나 빠른 스케일 아웃이 중요한 서비스라면 계산에 넣어야 해요. 요청당 지연이나 CPU 비용은 이번 실습에서 재지 않았습니다.</p>
+<p>에이전트를 켜니 JVM이 시작해서 앱이 뜨기까지 약 1.4초가 더 걸렸어요. 이 중 스프링 컨텍스트를 띄우는 데 더 걸린 시간은 0.3초 정도였어요. 나머지 1초 남짓은 스프링이 뜨기 전에 더 걸린 셈이에요. 에이전트가 계측을 준비하는 시간만 따로 재지는 않았어요.</p>
 
-<p>그리고 에이전트가 모르는 것이 있어요. 트레이스에는 <code>POST /orders</code>가 300ms 걸렸다는 건 있지만, <b>어떤 상품을 몇 개 주문했는지</b>, 재고 부족으로 거절됐는지는 없습니다. 에이전트는 라이브러리 경계만 보기 때문에 사업 로직 안쪽의 의미는 알 수 없어요. 그 정보를 남기려면 결국 코드에서 스팬에 속성을 달아야 합니다.</p>
+<p>짧게 돌고 끝나는 배치라면 1.4초가 전체 실행 시간에서 얼마나 큰 비중을 차지하는지 따져 보세요. 트래픽이 늘 때 서버를 빨리 띄워야 하는 서비스도 기동 시간을 비교해 볼 만해요. 요청 한 건당 지연이 얼마나 늘었는지, CPU를 얼마나 더 쓰는지는 이번에 재지 않았어요.</p>
+
+<p>처음 질문으로 돌아가 볼게요. <b>결제 서비스까지 요청이 갔는지</b> 확인하려면 그 주문의 트레이스에서 <code>payment</code>의 <code>POST /payments</code> SERVER 스팬을 찾아보세요. 요청이 도착했다는 기록만으로 실제 결제가 끝났는지는 알 수 없어요.</p>
+
+<p>결제 스팬이 안 보이면 Grafana에서 같은 트레이스의 <code>POST /orders</code> 스팬을 열어 <code>http.response.status_code</code>를 확인해 보세요. 앞에서 쓴 <code>show-trace.py</code>로는 응답 코드가 안 보이거든요. 409라면 재고가 모자라서 결제를 요청하기 전에 멈춘 거예요. <code>OrderController</code>에서 409를 돌려주는 곳이 그 한 군데뿐이에요. 이런 단서가 없다면 스팬이 수집 과정에서 빠졌을 가능성도 남아요.</p>
+
+<p>주문 쪽 SERVER 스팬에는 <code>POST /orders</code>가 약 300ms 걸렸다는 기록은 있어도 주문 본문은 없어요. 상품 코드는 재고 조회 CLIENT 스팬의 <code>url.full</code>에서 볼 수 있지만 주문 수량과 거절 사유는 따로 남지 않았어요. 거절 사유나 결제 결과를 트레이스에서 바로 보려면 앱에서 스팬 속성으로 남겨야 해요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 에이전트를 운영에 넣을 때</div>
-  &bull; <b>에이전트 버전을 고정해요.</b> Dockerfile에서 받는 버전이 바뀌면 스팬 이름과 속성이 바뀔 수 있고, 그 위에 만든 알람과 쿼리가 깨져요<br>
-  &bull; <b>필요 없는 계측은 꺼요.</b> <code>OTEL_INSTRUMENTATION_&lt;이름&gt;_ENABLED=false</code>로 모듈 단위로 끌 수 있어요. 헬스체크처럼 요청이 잦은 경로가 있으면 먼저 확인해요<br>
-  &bull; <b>샘플링을 정해요.</b> 이번 실습은 전부 저장했어요. 운영 트래픽을 전부 저장하면 저장 비용이 요청 수에 비례해서 늘어요
+  <div class="obsv-ct">💡 운영에 붙이기 전에 확인할 것</div>
+  &bull; <b>에이전트 버전을 고정해요.</b> Dockerfile에서 받는 버전이 달라지면 스팬 이름이나 속성이 바뀌어 기존 쿼리와 알림이 제대로 동작하지 않을 수 있어요.<br>
+  &bull; <b>필요 없는 계측은 꺼요.</b> 헬스 체크처럼 자주 들어오는 요청이 얼마나 기록되는지 살펴보세요. 계측 모듈 단위로 끄려면 <code style="overflow-wrap:anywhere;white-space:normal">OTEL_INSTRUMENTATION_&lt;이름&gt;_ENABLED=false</code>로 설정해요.<br>
+  &bull; <b>어떤 요청을 골라 저장할지 정해요.</b> 이렇게 기록할 대상을 고르는 걸 샘플링이라고 해요. 이번 실습에서는 샘플링으로 요청을 걸러 내지 않았어요. 운영에서도 모든 요청을 기록 대상으로 삼으면 요청이 많아질수록 저장 비용이 늘어요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>환경변수 몇 줄로 붙인 자바 에이전트만으로 서비스 세 개를 잇는 트레이스, 에러 위치, 서비스 그래프까지 나왔다.</b> 에이전트는 톰캣, HTTP 클라이언트, JDBC 같은 라이브러리 경계를 계측하고, 서비스 사이의 traceparent 헤더도 대신 실어 보낸다.<br><br>
-  다만 숫자를 읽을 때는 기준을 확인해야 한다. 에러 스팬은 실패가 지나간 스팬 수만큼 늘어나고, 서버 스팬은 4xx를 에러로 표시하지 않으며, 버킷 하나에 몰린 백분위는 경계값을 따라간다. 에이전트는 경계까지만 보고, 경계 안쪽의 의미는 코드가 알려 줘야 한다.
+  <b>자바 에이전트가 HTTP 요청에 <code>traceparent</code> 헤더를 넣어 줘서 주문 한 건을 재고 조회부터 결제까지 따라갈 수 있었어요.</b> 결제에 실패한 주문 한 건을 열어 보니 에러 스팬이 세 개였어요. 재고 부족으로 거절된 주문은 409로 찾아야 했어요.<br><br>
+  스택을 새로 띄워 확인한 결제 828건은 한 버킷에 들어갔어요. 이 버킷으로 p90을 계산하니 Grafana에서 본 것과 같은 486ms가 나왔어요. 실패 건수를 볼 때는 어떤 스팬을 셌는지, 응답 시간을 볼 때는 어느 구간에 요청이 몰렸는지 확인해 보세요.<br><br>
+  이번에는 주문 서비스가 HTTP로 결제를 바로 요청했어요. 실습-2에서는 주문을 Kafka에 보내고 결제 서비스가 나중에 꺼내 처리해도 같은 trace ID로 따라갈 수 있는지 살펴볼게요.
 </div>
 
 </div>
