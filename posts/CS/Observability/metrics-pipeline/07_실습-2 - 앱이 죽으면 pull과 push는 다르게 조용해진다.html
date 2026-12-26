@@ -1,4 +1,4 @@
-<!-- lead: kind 클러스터에서 Prometheus가 긁는 앱과 OTLP로 미는 앱을 멈추고 지웠어요. pull은 10초 만에 알렸지만 빨리 종료된 파드는 up이 0이 아니라 없음이 됐고, push 시계열은 5분 동안 쿼리에 남았어요. -->
+<!-- lead: 앱을 멈추자 10초 만에 울린 up == 0 알람이 파드를 지웠을 때는 안 울렸어요. push로 받은 주문 수는 앱이 멈춰도 왜 5분 가까이 조회됐는지 두 경로를 비교해 봤어요. -->
 <!-- tags: Prometheus up, absent_over_time, staleness, OTLP 수신, kubernetes_sd_configs -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -37,23 +37,29 @@
   실습-5. 지수가중이동평균이 잊어 가는 속도를 잰다
 </div>
 
-<p>주문 서비스가 멈췄습니다. 대시보드의 주문 그래프는 마지막 값에서 평평하게 이어지고, 알람은 아직 울리지 않아요. 5분쯤 지나서야 그래프가 끊깁니다. 그 5분 동안 서비스가 정말 멈춘 건지, 주문이 없었던 건지, 지표 파이프라인이 고장 난 건지 알 수 없어요.</p>
+<p>주문 수가 787에서 멈췄어요. 앱을 멈춰 뒀으니 당연한데, Prometheus에 저장된 시각을 보니 10초마다 새로 찍히고 있었어요. 그래프만 보면 주문이 한 건도 안 들어온 것처럼 보여요. 앱이 지표를 보낼 수 없는 상태인데도 누가 계속 787을 보냈을까요?</p>
 
-<p>2편은 pull 방식이 "침묵을 정보로" 만든다고 했습니다. 긁으러 갔다가 실패하면 <code>up</code>이 0이 되니까요. push는 데이터가 오지 않아도 그게 무슨 뜻인지 모릅니다. 이번 실습에서는 kind 클러스터에 같은 앱을 두 번 띄워, 하나는 Prometheus가 긁게 하고 하나는 OTLP로 Collector에 밀게 했어요. 그리고 앱을 멈추고, 없애고, 재배포하면서 각각이 몇 초 만에 알아차리는지를 쟀습니다.</p>
+<p><a href="https://dding-shark.tistory.com/594">지난 실습</a>에서는 태그를 붙일 때마다 시간순으로 쌓이는 지표 기록(시계열)이 몇 개로 늘어나는지 세어 봤어요. 이번에는 앱을 멈춘 뒤 주문 수가 언제까지 기록되는지 살펴봤어요. 같은 앱을 두 개 띄워 한쪽은 Prometheus가 직접 지표를 읽어 가게 하고(pull), 다른 쪽은 앱에서 지표를 보내게 했어요(push).</p>
+
+<p><a href="https://dding-shark.tistory.com/454">2편</a>에서 다룬 대로 Prometheus가 지표를 읽으러 갔다가 실패하면 <code>up</code>에 0을 기록해요. 그래서 <code>up == 0</code>이면 알람이 울리게 했어요. 앱을 멈췄을 때는 10초 만에 울렸는데, 쿠버네티스에서 앱을 실행하는 단위인 파드를 지웠을 때는 한 번도 안 울렸어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; 앱 프로세스가 멈추면 pull과 push는 각각 몇 초 만에 알아차리는가?<br>
-  &bull; 파드가 아예 사라지면 <code>up == 0</code> 알람은 울리는가?<br>
-  &bull; push로 받은 시계열은 왜 끊긴 뒤에도 5분 동안 쿼리에 나오는가?<br>
-  &bull; Collector를 한 번 더 거치면 무엇이 달라지는가?
+  &bull; 앱을 멈춘 뒤 pull과 push에서 알람이 울리기까지 걸린 시간을 비교해요.<br>
+  &bull; 파드를 지웠을 때는 왜 <code>up == 0</code>으로 잡지 못했을까요?<br>
+  &bull; 앱이 전송을 멈춰도 마지막 값이 5분 동안 조회되는 이유를 살펴봐요.<br>
+  &bull; 앱에서 지표를 받아 전달하는 Collector가 같은 주문 수를 계속 내보내요. 새 주문이 없었는지 앱이 멈췄는지 어떻게 구별할까요?
 </div>
 
-<h2>1. 실습 환경: 같은 앱, 두 가지 경로</h2>
+<h2>1. 앱이 보낸 주문 수를 두 경로로 나눠 받아 봤어요</h2>
 
-<p>앱은 0.1초마다 주문 카운터 <code>shop.orders</code>를 1씩 올리는 스프링 부트 앱이에요. 같은 이미지를 두 Deployment로 띄웠습니다.</p>
+<p>쿠버네티스에서는 앱을 실행하고 관리하는 컴퓨터를 한데 묶어 클러스터라고 불러요. 이번에는 kind로 제 컴퓨터에 실습용 클러스터를 만들었어요. 스프링 부트 앱에서 주문 수를 누적하는 카운터 <code>shop.orders</code>를 0.1초마다 1씩 올려요. 앱과 실행에 필요한 파일을 하나의 컨테이너 이미지로 묶었어요. 쿠버네티스에서 정해 둔 수만큼 파드를 유지해 주는 Deployment를 두 개 만들고, 둘 다 같은 이미지로 파드를 하나씩 띄웠어요.</p>
 
-<p><b>pull-app</b>은 <code>/actuator/prometheus</code>를 열어 둡니다. Prometheus는 쿠버네티스 API에서 파드 목록을 받아(<code>kubernetes_sd_configs</code>, <code>role: pod</code>) <code>prometheus.io/scrape: "true"</code> 애노테이션이 붙은 파드를 10초마다 긁어요. <b>push-app</b>은 Micrometer OTLP 레지스트리로 10초마다 OTel Collector에 지표를 밉니다. Collector는 받은 지표를 두 곳으로 보내요. 하나는 Prometheus의 OTLP 수신 엔드포인트로 그대로 밀고(경로 1), 다른 하나는 Collector 자신의 <code>:8889</code>에 Prometheus 형식으로 걸어 두어 Prometheus가 긁게 합니다(경로 2). 현장에서 둘 다 흔히 쓰는 구성이에요.</p>
+<p><b>pull-app</b>에서는 Prometheus가 10초마다 <code>/actuator/prometheus</code>로 요청을 보내 주문 수를 읽어 와요. 이렇게 지표를 가져오는 걸 스크레이프라고 해요. 성공하면 <code>up</code>에 1을 기록하고, 이번 실습에선 5초 안에 응답이 오지 않으면 실패로 처리해요.</p>
+
+<p><b>push-app</b>은 Micrometer라는 라이브러리로 지표를 수집해요. Micrometer는 10초마다 OpenTelemetry(OTel) Collector로 주문 수를 보내요. 이때 쓰는 통신 규약이 OTLP예요. 같은 주문 수를 두 경로로 전달하도록 Collector를 설정했어요.</p>
+
+<p><b>경로 1</b>에서는 Collector가 Prometheus로 지표를 다시 보내요. 이때도 OTLP를 써요. <b>경로 2</b>에서는 Collector가 <code>:8889</code> 포트에 지표를 공개하고 Prometheus가 10초마다 읽어 가요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -83,32 +89,32 @@
 
   <path d="M480 106 C 540 104, 600 107, 650 105 C 652 126, 651 146, 650 164 C 600 166, 540 163, 481 165 C 479 146, 480 126, 480 106 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.6"/>
   <text x="565" y="132" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">Prometheus</text>
-  <text x="565" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">10초 긁기, 규칙 5초</text>
+  <text x="565" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">수집 10초마다, 평가 5초마다</text>
 
   <path d="M474 112 C 380 96, 280 90, 188 90" fill="none" stroke="#4a7fb5" stroke-width="2" stroke-linecap="round" marker-end="url(#arrP1b)"/>
-  <text x="330" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">pull: API로 파드 목록을 받아 긁으러 간다</text>
+  <text x="330" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">pull: 파드 목록을 보고 앱에서 직접 읽음</text>
 
   <path d="M396 206 C 430 190, 450 170, 476 154" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrP1)"/>
-  <text x="478" y="200" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#c07f18">경로 1: OTLP 로 밀어 넣음</text>
+  <text x="478" y="200" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#c07f18">경로 1: OTLP로 전송</text>
   <path d="M474 160 C 450 200, 430 230, 398 240" fill="none" stroke="#4a7fb5" stroke-width="2" stroke-dasharray="5 5" stroke-linecap="round" marker-end="url(#arrP1b)"/>
-  <text x="478" y="236" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#4a7fb5">경로 2: Collector 의 :8889 를 긁음</text>
+  <text x="478" y="236" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#4a7fb5">경로 2: 8889번 포트로 조회</text>
 
   <text x="350" y="284" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">같은 카운터가 세 시계열로 들어온다: pull-app, push-app, otel-collector</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 같은 앱 하나를 긁기와 밀기로 나눠 띄웠다</div>
+<div class="obsv-figcap">그림 1. Prometheus가 앱에서 직접 읽은 주문 수와 Collector를 거쳐 받은 주문 수를 비교했어요.</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 서비스 디스커버리 (service discovery)</div>
-  Prometheus가 긁을 대상 목록을 설정 파일 대신 외부에서 받아 오는 기능입니다. 쿠버네티스에서는 API 서버를 지켜보다가 파드가 생기면 대상에 넣고, 사라지면 뺍니다. 2편에서 pull이 쿠버네티스에서 이긴 이유로 든 바로 그 기능이에요.
+  파드를 지우면 Prometheus는 어떻게 알고 수집을 멈출까요? <a href="https://dding-shark.tistory.com/454">2편에서 살펴본 서비스 디스커버리</a>를 쓰면 Prometheus가 파드 목록이 바뀔 때마다 수집 대상을 갱신해요. 이때 파드 목록을 조회하고 변경 소식을 받는 창구가 쿠버네티스 API예요. 이번에는 파드 단위로 수집 대상을 찾도록 <code>kubernetes_sd_configs</code>에 <code>role: pod</code>를 지정했어요. 파드에는 애노테이션이라는 부가 정보를 붙일 수 있어요. 여기서는 <code style="overflow-wrap:anywhere">prometheus.io/scrape: "true"</code>가 붙은 파드만 수집 대상에 넣었어요.
 </div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: OTLP (OpenTelemetry Protocol)</div>
-  OpenTelemetry가 정한 텔레메트리 전송 형식입니다. 앱이나 Collector가 이 형식으로 지표를 밀어 보내고, Prometheus 3는 <code>--web.enable-otlp-receiver</code>를 켜면 <code>/api/v1/otlp/v1/metrics</code>에서 직접 받아요.
+  경로 1을 따라 해 보려면 <a href="https://prometheus.io/docs/guides/opentelemetry/">Prometheus의 OTLP 수신 설정</a>을 먼저 확인해 주세요. 실습에 쓴 Prometheus 3에서는 <code style="overflow-wrap:anywhere">--web.enable-otlp-receiver</code>를 켜야 <code style="overflow-wrap:anywhere">/api/v1/otlp/v1/metrics</code>로 지표를 받을 수 있어요.
 </div>
 
-<p>알람은 Prometheus 규칙 네 개로 걸었어요. 몇 초 만에 울리는지 보려고 <code>for</code>는 두지 않았습니다.</p>
+<p>Prometheus가 5초마다 아래 규칙 네 개를 확인하게 했어요. 조건을 얼마나 오래 만족해야 알람을 울릴지 정하는 <code>for</code>는 뺐어요. 여기서 알람이 울린 시각은 Prometheus에서 알람 상태가 <code>firing</code>으로 바뀐 시각이에요.</p>
 
 <div class="obsv-code">PullTargetDown      up{job="pull-app"} == 0                               긁으러 갔는데 실패했다
 PullTargetAbsent    absent(up{job="pull-app"})                            긁을 대상 자체가 없다
@@ -117,10 +123,10 @@ PushNoSampleFor30s  absent_over_time(shop_orders_total{job="push-app"}[30s])  �
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: absent()와 absent_over_time()</div>
-  <code>absent(식)</code>은 그 식이 지금 아무 시계열도 돌려주지 않을 때 1을 돌려줍니다. "있어야 할 것이 없다"를 알람으로 만드는 함수예요. <code>absent_over_time(식[30s])</code>는 지난 30초 안에 샘플이 하나도 없을 때 1을 돌려줘요.
+  주문 수를 특정 시각에 한 번 기록한 값을 샘플이라고 해요. <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#absent"><code>absent(식)</code></a>는 지금 조회한 결과에 시계열이 하나도 없으면 1을 돌려줘요. <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#absent_over_time"><code style="overflow-wrap:anywhere">absent_over_time(식[30s])</code></a>는 최근 30초 동안 기록한 샘플이 하나도 없을 때 1을 돌려줘요. 마지막 샘플이 30초보다 오래됐어도 지금 조회가 된다면 두 규칙 중 뒤쪽 알람만 울려요.
 </div>
 
-<p>버전과 돌리는 법입니다. kind 클러스터는 이 실습 전용으로 만들고 끝나면 지워요.</p>
+<p>아래는 실습 당시 쓴 버전과 실행 순서예요. <code>./up.sh</code>로 배포한 뒤 Grafana에서 ‘pull과 push가 조용해지는 방식’ 대시보드를 열고 수집 상태를 확인해 주세요. 3절의 재배포까지 해 보려면 <code>./down.sh</code>는 그때까지 미뤄 두세요.</p>
 
 <div class="obsv-code">kind                  0.33.0
 Spring Boot           4.1.1   (Micrometer 1.17.1)
@@ -139,16 +145,22 @@ python3 timeline.py &lt;시작-20&gt; &lt;끝+60&gt;
 ./down.sh          # 클러스터 삭제
 # Prometheus http://localhost:21290, Grafana http://localhost:21200</div>
 
-<p>실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/metrics-02-pull-push">GitHub 저장소의 labs/observability/metrics-02-pull-push</a>에 있습니다.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/metrics-02-pull-push">실습 코드와 실행 기록</a>을 함께 올려뒀어요. <code>freeze.sh</code>는 <code>stop</code>과 <code>cont</code> 옆에, <code>scale-zero.sh</code>는 <code>scale0</code>과 <code>scale1</code> 옆에 시각을 초 단위로 찍어요.</p>
+
+<p>각 스크립트가 끝나면 60초 이상 기다려 주세요. 바로 조회하면 아직 지나지 않은 구간에도 <code>-</code>가 찍혀서 수집이 다시 끊긴 것처럼 보일 수 있어요. 대시보드에서 두 앱의 주문 수가 다시 늘어나는지 확인한 뒤 아래 방법으로 기록을 조회하고 다음 실습으로 넘어가세요.</p>
+
+<p>시작 값에서 20을 빼고 종료 값에 60을 더한 숫자를 차례로 <code>timeline.py</code>에 넘기세요.</p>
+
+<p>출력에서 <code>+</code> 뒤에 나오는 숫자는 조회 시작 시각부터 몇 초가 지났는지를 나타내요. 2절의 실행 기록에서는 앱을 멈추기 22초 전인 18:24:20부터 조회했어요. 두 실험을 비교하기 쉽도록 아래 기록에서는 앱을 멈춘 시각과 파드 수를 줄인 시각을 각각 0초로 잡았어요. 직접 돌려 보면 Prometheus가 언제 지표를 수집하고 규칙을 평가하느냐에 따라 알람이 울리기까지 걸리는 시간이 몇 초씩 달라질 수 있어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 스프링 부트 4에서 OTLP 레지스트리만 넣으면 아무것도 안 나간다</div>
-  처음에는 <code>micrometer-registry-otlp</code>만 의존성에 넣었어요. 앱은 잘 떴고 오류도 경고도 없었는데, Collector에는 한 줄도 오지 않았습니다. 스프링 부트 4.1.1의 <code>OtlpMetricsExportAutoConfiguration</code>은 <code>@ConditionalOnClass({ OtlpMeterRegistry.class, OpenTelemetryProperties.class })</code>로 걸려 있고, <code>OpenTelemetryProperties</code>는 <code>spring-boot-opentelemetry</code> 모듈에 있어요. 이 모듈을 추가하자 지표가 나갔습니다. push는 "안 나가고 있다"는 사실도 조용하다는 걸 시작부터 겪은 셈이에요.
+  <div class="obsv-ct">⚠️ 스프링 부트 4.1.1에서 앱은 떴는데 지표가 안 왔어요</div>
+  처음엔 <code style="overflow-wrap:anywhere">micrometer-registry-otlp</code>만 추가했어요. 오류도 경고도 없었는데 Collector에 지표가 안 들어왔어요. 자동 설정을 담당하는 <code style="overflow-wrap:anywhere">OtlpMetricsExportAutoConfiguration</code>을 보니 <code>OtlpMeterRegistry</code>와 <code style="overflow-wrap:anywhere">OpenTelemetryProperties</code>가 둘 다 있어야 했어요. 뒤쪽 클래스가 들어 있는 <code style="overflow-wrap:anywhere">spring-boot-opentelemetry</code> 모듈을 추가하니 지표가 들어오기 시작했어요.
 </div>
 
-<h2>2. 시나리오 1: 프로세스가 멈췄다</h2>
+<h2>2. 앱을 멈추니 pull 알람은 10초 뒤에, push 알람은 25초와 295초 뒤에 울렸어요</h2>
 
-<p>첫 번째는 앱이 응답하지 않는 상황입니다. kind 노드 안에서 두 앱의 자바 프로세스에 <code>SIGSTOP</code>을 보내 400초 동안 멈췄어요. 파드는 <code>Running</code> 그대로이고, 프로브를 두지 않았으니 쿠버네티스도 아무것도 하지 않습니다.</p>
+<p>먼저 파드를 그대로 둔 채 앱이 응답하지 못하게 했어요. <code>freeze.sh</code>로 kind 노드 안에서 두 자바 프로세스에 정지 신호(<code>SIGSTOP</code>)를 보내고 400초 뒤에 다시 실행했어요(<code>SIGCONT</code>). 앱이 응답하는지 확인할 프로브를 설정하지 않아서 그동안 파드는 <code>Running</code> 상태로 남았어요.</p>
 
 <div class="obsv-code">./freeze.sh      # 18:24:42 에 SIGSTOP, 18:31:22 에 SIGCONT
 
@@ -163,26 +175,34 @@ python3 timeline.py 1791624260 1791624742   (멈춘 시각 기준으로 다시 �
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/metrics-pipeline/images/lab-02/freeze.png" alt="Grafana 대시보드. 위는 발화 중인 알람으로 PullTargetDown과 PushNoSampleFor30s는 18시 25분 무렵부터, PushSeriesAbsent는 18시 29분 30초 무렵부터 빨간 막대가 이어진다. 아래 왼쪽은 pull의 up이 18시 25분 직전에 0으로 떨어지는 모습, 오른쪽은 OTLP로 받은 값의 샘플 나이가 5분까지 늘어나다가 끊기고 Collector를 긁은 값의 나이는 0 근처에 머무는 모습이다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 2. pull은 10초 만에 울렸고, push의 absent()는 5분을 기다렸다</div>
+<div class="obsv-figcap">그림 2. 오른쪽 아래 그래프를 보면 각 경로에서 마지막 샘플을 기록한 뒤 얼마나 지났는지 알 수 있어요.</div>
 
-<p>pull 쪽은 2편이 말한 그대로예요. 멈춘 뒤 첫 스크레이프(타임아웃 5초)가 실패하자 <code>up</code>이 0이 됐고, 규칙 평가 한 번 뒤에 알람이 울렸습니다. 그리고 <code>shop_orders_total{job="pull-app"}</code>은 같은 순간 쿼리 결과에서 빠졌어요. 스크레이프에 실패하면 Prometheus가 직전까지 받던 시계열에 "끝났다"는 표시(stale 표시)를 쓰기 때문입니다.</p>
+<p><a href="https://dding-shark.tistory.com/454">2편</a>에서 본 스크레이프 실패가 여기서 나왔어요. 앱을 멈춘 뒤 첫 요청이 5초 안에 끝나지 않았어요. 기록을 다시 조회해 보니 7초 뒤부터 <code>up</code>이 0이었고, 같은 시각부터 <code style="overflow-wrap:anywhere">shop_orders_total{job="pull-app"}</code>은 보이지 않았어요. <code>PullTargetDown</code> 알람이 울린 건 정지 후 10초째였어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: stale 표시와 lookback</div>
-  Prometheus는 쿼리 시각마다 최근 5분(lookback) 안의 마지막 샘플을 그 시계열의 값으로 씁니다. 다만 스크레이프나 규칙 평가가 "이 시계열은 끝났다"는 특수 값(stale 표시)을 써 두면 그 뒤로는 값을 돌려주지 않아요. 문서는 이 표시를 쓰는 주체를 스크레이프와 규칙 평가로 적고 있습니다.
+  Prometheus에서 지금 주문 수를 조회하면 기본으로 지난 5분까지 거슬러 올라가 가장 최근 샘플을 찾아요. <a href="https://prometheus.io/docs/prometheus/latest/querying/basics/#staleness">이전 값을 찾는 기간(lookback)</a>은 설정으로 바꿀 수 있어요. 다만 스크레이프에 실패해 Prometheus가 기존 시계열에 더는 값이 없다는 표시(stale)를 남기면 그 시계열의 이전 값은 조회 결과에서 빠져요. 그래서 pull 쪽 주문 수는 5분이 지나기 전에 사라졌어요.
 </div>
 
-<p>push 쪽 OTLP 시계열에는 그 표시를 써 줄 주체가 없어요. 앱이 마지막으로 민 샘플이 18:24:34였는데, 쿼리는 그 값을 5분 뒤인 18:29:34까지 돌려줬습니다. 오른쪽 아래 패널의 초록 선이 그 "샘플 나이"예요. 0에서 5분까지 늘어나다가 끊깁니다. 그래서 <code>absent()</code> 알람은 멈춘 지 295초 뒤에야 울렸어요. <span class="obsv-mark">push 시계열은 끊긴 뒤에도 lookback만큼 쿼리에 계속 나옵니다.</span> 반면 <code>absent_over_time(...[30s])</code>는 25초 만에 울렸어요. "지금 값이 있나"가 아니라 "최근에 새 샘플이 왔나"를 물었기 때문입니다.</p>
+<p>경로 1에서는 앱이 전송을 멈췄을 때 스크레이프 실패도, stale 표시도 없었어요. 마지막 샘플에 찍힌 시각은 18:24:34였어요. 그림 2의 초록 선은 마지막 샘플을 기록한 뒤 얼마나 지났는지 보여 줘요. 0초에서 5분까지 올라가다가 18:29:34에 끊겨요. 앱을 멈춘 지 292초 만에 조회 결과가 비었고 3초 뒤인 295초째에 <code>absent()</code> 알람이 울렸어요.</p>
 
-<h3>Collector를 한 번 더 거치면 값이 멈춘 채 살아 있다</h3>
+<p>그런데 최근 30초를 확인하는 <code>absent_over_time()</code> 알람은 왜 25초 만에 울렸을까요? <span class="obsv-mark">18:24:42에 앱을 멈췄을 때는 마지막 샘플이 찍힌 지 이미 8초가 지났어요.</span> 정지 후 25초째에 규칙을 평가할 때는 마지막 샘플이 30초 범위 밖에 있었어요.</p>
 
-<p>경로 2는 더 헷갈렸어요. Prometheus가 긁는 대상은 Collector라서, Collector가 멀쩡하면 <code>up{job="otel-collector"}</code>은 계속 1입니다. 그리고 Collector는 마지막으로 받은 값 787을 계속 내놓아요. Prometheus는 그 값을 10초마다 새 샘플로 받아 적으니 샘플 나이는 늘 10초 이내였습니다(오른쪽 아래 패널의 노란 선). 대시보드만 보면 "값이 들어오는데 안 늘 뿐"이에요. 이 값은 296초 뒤에야 사라졌습니다. Collector의 <code>prometheus</code> exporter 문서가 말하는 <code>metric_expiration</code> 기본값 5분이 지나서 Collector가 내놓기를 멈춘 거예요.</p>
+<h3>Collector를 긁었더니 10초마다 787이 새로 찍혔어요</h3>
 
-<p>2편은 Pushgateway의 함정으로 "한 번 밀어 넣은 시계열을 스스로 잊지 않는다"를 들었어요. Collector의 <code>prometheus</code> exporter는 5분 뒤에 잊긴 하지만, 그 5분 동안은 같은 함정이 그대로 나타났습니다. 끊긴 앱의 마지막 값이 새 샘플로 계속 저장돼요.</p>
+<p>그림 2의 두 선을 직접 비교하려면 Prometheus에서 <code style="overflow-wrap:anywhere">time() - timestamp(shop_orders_total{job="push-app"})</code>을 조회해 보세요. 조회 시각에서 앱이 마지막 샘플에 기록한 시각을 빼면 초록 선처럼 몇 초가 지났는지 알 수 있어요. <code>job</code>을 <code>"otel-collector"</code>로 바꾸면 Prometheus가 Collector에서 마지막으로 읽어 간 시각을 기준으로 계산해요.</p>
 
-<h2>3. 시나리오 2: 파드가 사라졌다</h2>
+<p>이렇게 계산한 노란 선은 줄곧 10초 이내에 머물렀어요. 경로 2에서 Prometheus가 요청을 보낸 곳은 Collector예요. 앱이 멈춰도 Collector는 요청을 받을 때마다 마지막 주문 수인 787을 돌려줬어요. 그래서 <code style="overflow-wrap:anywhere">up{job="otel-collector"}</code>은 계속 1이었고 Prometheus는 10초마다 787을 새 샘플로 저장했어요.</p>
 
-<p>두 번째는 앱이 아예 없어지는 상황입니다. 두 Deployment를 <code>replicas=0</code>으로 줄였다가 400초 뒤에 1로 되돌렸어요.</p>
+<p>이 경로에서는 앱을 멈춘 지 296초 뒤에 주문 수가 사라졌어요. Collector에서 지표를 Prometheus 형식으로 내보내는 기능을 <code>prometheus</code> exporter라고 해요. <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/prometheusexporter/README.md#configuration">마지막 값을 얼마 동안 내보낼지 정하는 <code>metric_expiration</code></a>의 기본값이 5분이라 그때까지 787을 계속 읽을 수 있었어요.</p>
+
+<p>두 경로에서 그래프가 비슷한 때에 끊겼지만 경로 1에서는 Prometheus가 예전 샘플을 찾아서 보여 줬고, 경로 2에서는 Collector가 예전 값을 계속 내보냈어요. <a href="https://dding-shark.tistory.com/454">2편의 Pushgateway</a>도 마지막 값을 계속 내보내요. Pushgateway에 남은 값은 직접 지워야 해요. 이번 실습에서 쓴 Collector 설정에서는 5분 뒤에 값이 사라졌어요.</p>
+
+<p>앱을 다시 실행하자 push 쪽 주문 수가 787에서 4887로 뛰었어요. 이 앱은 정해진 간격으로 실행하는 작업(<code>@Scheduled(fixedRate)</code>)을 재개하면서 밀린 횟수만큼 카운터를 올렸어요. 이 구간의 초당 증가량을 보고 주문이 갑자기 몰렸다고 해석하면 안 돼요.</p>
+
+<h2>3. 파드를 지웠더니 up이 0을 거치지 않고 사라졌어요</h2>
+
+<p>이번엔 <code>scale-zero.sh</code>로 두 Deployment에서 실행할 파드 수를 0으로 줄였어요(<code>replicas=0</code>). 400초 뒤에 다시 1로 늘리고, 파드를 지우기 전후에 Prometheus가 기록한 <code>up</code> 값을 확인했어요.</p>
 
 <div class="obsv-code">./scale-zero.sh      # 18:16:32 에 0 으로, 18:23:12 에 1 로
 
@@ -197,25 +217,29 @@ up{job="pull-app"} 원본 샘플:  18:16:07 1   18:16:17 1   18:16:27 1   (그�
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/metrics-pipeline/images/lab-02/scale-zero.png" alt="같은 대시보드의 scale-zero 구간. 알람 패널에는 PullTargetAbsent, PushNoSampleFor30s, 조금 뒤 PushSeriesAbsent가 보이고 PullTargetDown은 없다. pull up 패널은 0으로 떨어지지 않고 그냥 끊겼다가 새 파드가 뜬 뒤 다시 1로 나타난다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 3. 파드가 사라지자 up은 0이 되지 않고 그냥 없어졌다</div>
+<div class="obsv-figcap">그림 3. 파드를 지운 뒤 15초 만에 PullTargetAbsent가 울렸어요.</div>
 
-<p>이번에는 <code>up</code>이 0이 된 적이 없어요. 1, 1, 1 다음에 아무것도 없습니다. 파드가 지워지자 서비스 디스커버리 목록에서 바로 빠졌고, 긁으러 갈 대상이 없으니 실패할 일도 없었던 거예요. Prometheus 문서도 "대상이 제거되면 이전 시계열은 곧 stale로 표시된다"고만 적고 있습니다. 2편은 "제거되기 전에 실패한 순찰은 up=0으로 남는다"고 했는데, 이번 실행에서는 그 실패한 순찰이 한 번도 없었어요. Prometheus는 대상이 빠지면 두 주기 남짓 기다렸다가 <code>up</code>을 포함한 그 대상의 시계열에 stale 표시를 써요(<code>scrape.go</code>의 <code>endOfRunStaleness</code>). 이번 앱처럼 빨리 종료되면 <b><code>up == 0</code>만 걸어 두어서는 알람이 울리지 않습니다.</b> 종료가 느려 Terminating 동안 목록에 남아 있으면 up=0이 찍힐 수 있는데, 아래 재배포에서 한 번 그랬어요. 울린 건 <code>absent(up{job="pull-app"})</code>였어요.</p>
+<p>18:16:27에 기록한 1이 마지막이었어요. 다음 스크레이프가 실패하기 전에 파드가 수집 대상 목록에서 빠져서 <code>up</code>에 0을 기록할 기회가 없었어요. <b>비교할 값이 없으니 <code>up == 0</code> 알람도 울리지 않았어요.</b> 대신 <code style="overflow-wrap:anywhere">absent(up{job="pull-app"})</code> 알람이 15초 뒤에 울렸어요.</p>
 
-<p>push 쪽은 시나리오 1과 같았고, 하나가 달랐어요. 파드가 종료 신호를 받으면서 Micrometer가 마지막 값을 한 번 더 밀었습니다. 10초 주기 중간인 18:16:32에 값 5052가 들어왔어요. 그래서 마지막 샘플이 조금 늦게 찍혔고, 사라지기까지는 그 시각부터 다시 5분이었습니다.</p>
+<p>수집 대상이 사라지면 Prometheus는 <code>up</code>을 포함해 그동안 수집하던 시계열에 stale 표시를 남겨요. <a href="https://github.com/prometheus/prometheus/blob/main/scrape/scrape.go">Prometheus의 <code>endOfRunStaleness</code> 코드</a>를 보면 stale 표시에 넣을 시각은 다음 스크레이프 예정 시각이에요. 같은 대상이 다시 생길 수 있어서 실제로는 그때부터 한 주기보다 조금 더 기다렸다가 표시를 기록해요. 파드를 지운 시점에 따라 다음 스크레이프까지 남은 시간이 달라지니 삭제 후 꼭 20초가 걸리는 건 아니에요. <a href="https://dding-shark.tistory.com/454">2편</a>에서 설명한 것처럼 목록에서 빠지기 전에 종료 중인 파드에 요청을 보냈다가 실패하면 0이 남을 수도 있어요.</p>
 
-<h3>재배포하면 어떻게 보이나</h3>
+<p>push 쪽에서 마지막 샘플이 찍힌 시각은 파드 수를 줄인 18:16:32였어요. 10초 주기 중간이었는데도 종료 신호를 받은 Micrometer가 주문 수 5052를 한 번 더 보냈어요. 이번엔 최근 30초 동안 샘플이 없다는 알람이 35초 뒤에 울렸어요. 경로 1에서 마지막 값이 조회 결과에서 빠진 건 301초 뒤였고 <code>absent()</code> 알람은 305초 뒤에 울렸어요.</p>
 
-<p>두 앱을 재배포해 봤어요.</p>
+<h3>재배포 때는 이전 파드와 새 파드의 주문 수가 4분 52초 동안 겹쳤어요</h3>
+
+<p>두 앱을 아래 명령으로 재배포해 봤어요. 앞 실습에 이어서 해 보려면 파드 수가 1로 돌아온 뒤에 실행하세요. 이때는 이전 파드와 새 파드를 구분해서 봐야 해요. <code>timeline.py</code>에서 pull 쪽은 <code>up</code>의 최댓값을 보여 주니까 한쪽에 1이 있으면 다른 쪽의 0은 보이지 않아요. Prometheus에서 <code>up{job="pull-app"}</code>을 조회해 파드별로 비교해 보세요.</p>
 
 <div class="obsv-code">kubectl --context kind-obs-lab-metrics-02 -n obs rollout restart deploy/pull-app deploy/push-app</div>
 
-<p>pull 쪽은 실행마다 결과가 달랐습니다. 한 번은 옛 pull 파드에 <code>up=0</code> 샘플이 하나(17:20:10) 찍힌 뒤 대상에서 빠졌고, 다른 한 번(18:34:23)은 0 없이 빠졌어요. 종료 중인 파드를 스크레이프가 마침 건드렸는지에 따라 갈리는 것으로 보입니다. <code>for</code> 없는 <code>up == 0</code> 알람이라면 재배포 때 가끔 헛알람이 울린다는 뜻이에요.</p>
+<p>이전 pull 파드가 목록에서 빠지기 직전인 17:20:10에 <code>up=0</code>이 딱 한 번 찍혔어요. 다른 재배포 때는 18:34:23에 0 없이 끊겼어요. 파드가 종료되는 도중에 스크레이프를 시도했는지에 따라 달라진 것 같아요. <code>for</code> 없이 <code>up == 0</code>으로 알람을 걸면 재배포 중에 이렇게 한 번 실패해도 알람이 울릴 수 있어요.</p>
 
-<p>push 쪽은 매번 같았어요. 옛 인스턴스의 시계열이 마지막 값(6697)을 단 채 18:39:24까지 5분 더 남아서, 새 인스턴스와 4분 52초 동안 겹쳤습니다. push-app은 <code>service.instance.id</code>를 파드 이름으로 보내서 옛 파드와 새 파드가 다른 인스턴스로 잡히고, 이 동안 <code>count(shop_orders_total{job="push-app"})</code>은 2였어요. 인스턴스를 합쳐 값을 더하는 쿼리라면 그동안 옛 값이 같이 더해집니다.</p>
+<p>push 쪽에서는 재배포할 때마다 이전 파드의 주문 수가 남았어요. <code>push-app</code>은 인스턴스를 구분하는 <code>service.instance.id</code>에 파드 이름을 넣어 보내요. 그래서 이전 파드의 마지막 값 6697이 18:39:24까지 5분 동안 조회되는 사이에 새 파드의 시계열이 따로 생겼어요.</p>
+
+<p>두 시계열이 겹친 4분 52초 동안 <code style="overflow-wrap:anywhere">count(shop_orders_total{job="push-app"})</code>은 2였어요. 이때 주문 수를 인스턴스별로 구분하지 않고 더하면 이미 종료된 파드의 6697까지 들어가요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 290" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
-  <text x="30" y="28" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">앱이 멈춘 뒤(시나리오 1) 각 알람이 울리기까지</text>
+  <text x="30" y="28" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">앱을 멈춘 뒤 알람이 울리거나 값이 사라지기까지</text>
   <path d="M190 220 C 330 218, 500 221, 668 219" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round"/>
   <path d="M190 214 L 190 226 M282 214 L 282 226 M374 214 L 374 226 M466 214 L 466 226 M558 214 L 558 226 M650 214 L 650 226" fill="none" stroke="#3d3a34" stroke-width="2"/>
   <text x="190" y="244" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">0</text>
@@ -229,35 +253,37 @@ up{job="pull-app"} 원본 샘플:  18:16:07 1   18:16:17 1   18:16:27 1   (그�
   <path d="M190 52 C 195 51, 200 53, 205 52 C 206 60, 206 66, 205 72 C 200 73, 195 72, 191 72 C 189 66, 190 60, 190 52 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
   <text x="214" y="67" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">10초</text>
 
-  <text x="30" y="106" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">push: absent_over_time</text>
+  <text x="30" y="106" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">경로 1: 30초간 누락</text>
   <path d="M190 92 C 205 91, 218 93, 228 92 C 229 100, 229 106, 228 112 C 218 113, 205 112, 191 112 C 189 106, 190 100, 190 92 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
   <text x="237" y="107" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">25초</text>
 
-  <text x="30" y="146" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">push: absent()</text>
+  <text x="30" y="146" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">경로 1: absent()</text>
   <path d="M190 132 C 350 130, 500 133, 640 131 C 641 140, 641 146, 640 152 C 500 153, 350 151, 191 152 C 189 146, 190 140, 190 132 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
   <text x="560" y="147" font-family="Menlo, monospace" font-size="12" fill="#b3502f">295초 →</text>
 
-  <text x="30" y="186" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">Collector 경유: 값 787 유지</text>
+  <text x="30" y="186" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">경로 2: 787 사라짐</text>
   <path d="M190 172 C 350 170, 500 173, 640 171 C 641 180, 641 186, 640 192 C 500 193, 350 191, 191 192 C 189 186, 190 180, 190 172 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-dasharray="6 4"/>
   <text x="560" y="187" font-family="Menlo, monospace" font-size="12" fill="#c07f18">296초 →</text>
 
-  <text x="350" y="278" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">push는 "끊겼다"를 묻는 방식에 따라 25초도 되고 5분도 된다</text>
+  <text x="350" y="278" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">경로 1의 알람은 조건에 따라 25초 뒤와 295초 뒤에 울렸다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 4. 같은 장애, 같은 Prometheus인데 알아차리는 시간은 식이 정했다</div>
+<div class="obsv-figcap">그림 4. 경로 1에서 앱을 멈춘 뒤 알람이 울리기까지 걸린 시간은 조건에 따라 25초와 295초로 달랐어요.</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 조용해진 대상을 잡는 규칙</div>
-  &bull; pull 대상에는 <code>up == 0</code>과 함께 <code>absent(up{job="..."})</code>를 걸어요. 앞의 것은 "멈춤", 뒤의 것은 "사라짐"을 잡아요. 재배포 헛알람을 피하려면 <code>up == 0</code>에 <code>for: 1m</code> 정도를 줘요<br>
-  &bull; push 시계열에는 <code>absent()</code> 대신 <code>absent_over_time(지표[주기의 2~3배])</code>를 써요. <code>absent()</code>는 lookback(기본 5분)이 지나야 울려요<br>
-  &bull; Collector의 <code>prometheus</code> exporter를 거친다면 <code>up</code>은 앱이 아니라 Collector의 상태예요. 앱의 생사는 앱이 보낸 지표의 갱신 여부로 따로 봐요<br>
-  &bull; push 인스턴스를 합산하는 쿼리는 재배포 직후 몇 분 동안 옛 인스턴스가 함께 더해질 수 있어요
+  <div class="obsv-ct">💡 알람을 걸기 전에 수집 대상과 마지막 샘플 시각을 확인해요</div>
+  &bull; pull에서는 스크레이프 실패를 <code>up == 0</code>으로 확인해요. 재배포 중 잠깐 실패할 때도 알람이 울리면 <code>for: 1m</code>처럼 대기 시간을 둘 수 있어요.<br>
+  &bull; <code style="overflow-wrap:anywhere">absent(up{job="pull-app"})</code>은 이 작업에 속한 파드의 <code>up</code>이 전부 사라져야 울려요. 여러 파드 중 하나가 사라져도 나머지가 있으면 알아채지 못해요.<br>
+  &bull; 경로 1처럼 앱이 보낸 샘플의 시각을 볼 수 있다면 <code>absent_over_time()</code>으로 최근 전송이 끊겼는지 확인해요. 조회 범위는 전송 주기의 2~3배로 잡아 보세요. 이번에는 10초마다 보내서 30초로 잡았어요.<br>
+  &bull; 경로 1의 두 알람은 모두 <code>job="push-app"</code> 전체를 봐요. 파드 하나라도 계속 보내면 다른 파드의 전송이 끊겨도 알람이 울리지 않아요. 개별 파드의 누락을 찾으려면 지표를 보내야 할 파드 목록과 최근에 샘플을 보낸 파드 목록을 대조해 보세요.<br>
+  &bull; 경로 2에서 <code>up</code>이 1이면 Prometheus가 Collector에서 지표를 읽어 오는 데 성공한 거예요. Collector가 이전 주문 수를 계속 내보내는 동안에는 그 값도 매번 새로 기록돼요. 앱이 마지막으로 보낸 시각을 확인하려면 경로 1의 샘플과 대조해 보세요. 재배포 뒤에 주문 수를 합산할 때는 이전 파드의 값도 남아 있는지 살펴보세요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>앱이 멈추자 pull은 10초 만에 up=0으로 알렸고, push 시계열은 마지막 값을 단 채 5분 동안 쿼리에 계속 나왔다.</b> 스크레이프 실패는 stale 표시를 남기지만, 밀어 넣은 샘플에는 그 표시를 써 줄 주체가 없어서 lookback이 끝날 때까지 남는다. Collector를 한 번 더 거치면 끊긴 앱의 마지막 값이 5분 동안 새 샘플로 저장됐다.<br><br>
-  pull도 만능은 아니었다. 이번처럼 빨리 종료되는 파드는 서비스 디스커버리 목록에서 바로 빠져 up이 0이 아니라 없음이 됐고, up == 0 알람은 울리지 않았다. 침묵을 정보로 바꾸는 건 수집 방식이 아니라, 그 침묵을 묻는 식이다.
+  <b>앱을 멈췄을 때는 7초 뒤에 <code>up</code>이 0으로 바뀌고 10초 뒤에 알람이 울렸어요. 파드를 지웠을 때는 0이 한 번도 안 찍혀서 <code>up</code> 자체가 사라졌는지 확인해야 했어요.</b><br><br>
+  push 쪽 주문 수는 두 경로 모두 5분 가까이 조회됐어요. 한쪽은 예전 샘플이 남아 있었고 다른 쪽은 Collector가 같은 값을 계속 내보냈어요. 그래서 최근 30초 동안 샘플이 없었는지 확인하는 알람은 앱이 보낸 시각이 남는 경로에 걸었어요. 앱을 멈춘 지 25초 만에 울렸어요.<br><br>
+  이번에는 앱이 지표를 보내지 못하게 했어요. <a href="https://dding-shark.tistory.com/596">다음 실습</a>에서는 StatsD로 보낸 UDP 패킷이 중간에 사라지면 어디에 흔적이 남는지 살펴봐요.
 </div>
 
 </div>
