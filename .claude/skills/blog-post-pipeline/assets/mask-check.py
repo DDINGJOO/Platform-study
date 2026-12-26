@@ -74,7 +74,14 @@ def git_sources(staged):
     for p in paths.decode("utf-8").split("\0"):
         if not p:
             continue
-        raw = git("show", f":{p}") if staged else open(p, "rb").read()
+        if staged:
+            raw = git("show", f":{p}")
+        elif os.path.islink(p):
+            # Git에는 링크가 가리키는 경로 문자열만 들어간다.
+            raw = os.readlink(os.fsencode(p))
+        else:
+            with open(p, "rb") as source:
+                raw = source.read()
         try:
             yield p, raw.decode("utf-8")
         except UnicodeDecodeError:
