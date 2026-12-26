@@ -9,7 +9,8 @@ export const meta = {
     { title: '그림', detail: '본문에 맞추고 움직이게 한 뒤, 그리지 않은 사람이 검수한다' },
   ],
 }
-// args: { posts: [{ id, path, mode, evidence: [], topic, note, figures: 'off' }], common, root, skill, runDir, maxRounds }
+// args: { posts: [{ id, path, mode, evidence: [], topic, note, diagnosis, figures: 'off' }], common, root, skill, runDir, maxRounds }
+//   diagnosis 는 고치기 전 글을 채점한 기록 파일이다(revise 만). 비평가와 채점자가 보면 점수가 후해지니 초안 담당에게만 알린다.
 //   mode: new(재료부터) | revise(있는 글을 다시 쓴다) | review(초안은 그대로 두고 비평부터) | figures(글은 두고 그림만. left 를 주면 남은 문장 지적부터 고친다) | probe(비평·채점만. 하네스가 약한 글을 걸러 내는지 시험)
 // common 은 여러 글에 똑같이 넣을 값이다. 글마다 적은 값이 우선하고 note 는 둘을 잇는다. path 는 root 아래 상대 경로여도 된다.
 const { posts: given = [], common = {}, root, skill, runDir, maxRounds = 2 } = args || {}
@@ -19,6 +20,7 @@ const MODES = ['new', 'revise', 'review', 'figures', 'probe']
 for (const p of posts) {
   if (!p.id || !p.path || !MODES.includes(p.mode)) throw new Error(`글 정보가 모자란다: ${JSON.stringify(p)}`)
   if (p.mode === 'new' && (!p.topic || !p.evidence?.length)) throw new Error(`${p.id}: 새 글에는 topic 과 evidence 가 있어야 한다`)
+  if (p.diagnosis && p.mode !== 'revise') throw new Error(`${p.id}: diagnosis 는 revise 에서만 쓴다`)
 }
 
 const str = { type: 'string' }, bool = { type: 'boolean' }, list = items => ({ type: 'array', items })
@@ -70,7 +72,8 @@ claims 에 있는 사실만 쓴다. missing 에 있는 것은 쓰지 않거나, 
 ${VOICE}
 
 너는 이미 있는 글을 다시 쓰는 글쓰기 에이전트다. ${KEEP}
-먼저 ${tool} snapshot "${p.path}" "${runDir}/${p.id}" 로 고치기 전 글을 남긴다. ${skill}/references/revise-guide.md 를 읽고 그대로 따른다. 사실을 근거 자료와 맞춰 보고, 말투 기준의 「고치는 방법」대로 문단을 통째로 새로 쓴다. 단어 몇 개만 바꾸면 번역체가 남는다. 마지막 절과 요약까지 같은 정성으로 쓴다. 원문과 근거에 없는 사실을 더하지 않는다. ${OWN} 원문이 틀렸으면 고치고 factErrors 에 근거와 함께 적는다.
+먼저 ${tool} snapshot "${p.path}" "${runDir}/${p.id}" 로 고치기 전 글을 남긴다. ${skill}/references/revise-guide.md 를 읽고 그대로 따른다. 사실을 근거 자료와 맞춰 보고, 말투 기준의 「고치는 방법」대로 문단을 통째로 새로 쓴다. 단어 몇 개만 바꾸면 번역체가 남는다. 마지막 절과 요약까지 같은 정성으로 쓴다. 원문과 근거에 없는 사실을 더하지 않는다. ${OWN} 원문이 틀렸으면 고치고 factErrors 에 근거와 함께 적는다.${p.diagnosis ? `
+고치기 전 글을 채점한 기록: ${p.diagnosis} 를 먼저 읽고, 탈락한 항목을 이번에 채운다. 채울 사실은 원문과 근거 자료에서만 찾는다. 근거가 없어 못 채운 항목은 지어내지 말고 notes 에 이유를 적는다. 기록이 지금 글과 맞지 않으면 따르지 않는다.` : ''}
 ${AFTER(p)}`, { label: `초안 ${p.id}`, phase: '초안', schema: DRAFT })
 
 const ROLES = {

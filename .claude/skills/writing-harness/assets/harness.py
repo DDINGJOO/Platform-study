@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """글쓰기 하네스 도우미.
 
-  harness.py init <runDir> --id <글번호> --mode new|revise|review|figures|probe --post <경로> [--topic …] [--evidence …]… [--note …] [--no-figures]
+  harness.py init <runDir> --id <글번호> --mode new|revise|review|figures|probe --post <경로> [--topic …] [--evidence …]… [--note …] [--diagnosis …] [--no-figures]
         args.json 에 글을 더한다(같은 id 면 바꾼다). 이미 있는 글은 원고 v1 로 남긴다. Workflow 의 args 로 그대로 넘긴다
   harness.py text <글>                 태그·그림·목차를 뺀 본문
   harness.py snapshot <글> <폴더>       내용이 바뀌었을 때만 v1, v2 … 로 남긴다
@@ -114,7 +114,9 @@ def init(a):
     lost = [e for e in a.evidence if not e.startswith("http") and not Path(e).expanduser().exists()]
     if lost:
         sys.exit("근거 자료가 없다: " + ", ".join(lost))
-    post = {"id": a.id, "path": str(Path(a.post).resolve()), "mode": a.mode, "evidence": a.evidence, "topic": a.topic, "note": a.note}
+    if a.diagnosis and (a.mode != "revise" or not Path(a.diagnosis).exists()):
+        sys.exit("--diagnosis 는 revise 에서만 쓰고, 파일이 있어야 한다")
+    post = {"id": a.id, "path": str(Path(a.post).resolve()), "mode": a.mode, "evidence": a.evidence, "topic": a.topic, "note": a.note, "diagnosis": a.diagnosis and str(Path(a.diagnosis).resolve())}
     if a.no_figures:
         post["figures"] = "off"
     d["posts"] = [p for p in d["posts"] if p["id"] != a.id] + [{k: v for k, v in post.items() if v}]
@@ -174,7 +176,7 @@ def write_log(path, run):
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 sub = ap.add_subparsers(dest="cmd", required=True)
 s = sub.add_parser("init"); s.add_argument("run"); s.add_argument("--id", required=True); s.add_argument("--post", required=True)
-s.add_argument("--mode", required=True, choices=["new", "revise", "review", "figures", "probe"]); s.add_argument("--topic"); s.add_argument("--note"); s.add_argument("--no-figures", action="store_true"); s.add_argument("--evidence", action="append", default=[])
+s.add_argument("--mode", required=True, choices=["new", "revise", "review", "figures", "probe"]); s.add_argument("--topic"); s.add_argument("--note"); s.add_argument("--diagnosis"); s.add_argument("--no-figures", action="store_true"); s.add_argument("--evidence", action="append", default=[])
 for n in ("text", "check"):
     sub.add_parser(n).add_argument("path")
 for n, second in (("snapshot", "folder"), ("figbase", "folder"), ("figs", "folder"), ("log", "run")):
