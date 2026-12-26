@@ -8,7 +8,9 @@ import csv, collections, html, os, sys
 COL = {'v1': '#4a7fb5', 'v2': '#5a9e6f', 'fail': '#e5533c'}
 LABEL = {'deploy-v2': 'v2 배포', 'rollout-done': '롤아웃 완료', 'all-v2': '새 연결 전부 v2', 'all-v1': '새 연결 전부 v1',
          'preview-ready': '미리보기 준비', 'promote': '승격', 'undo': '되돌리기', 'paused-again': '다시 멈춤'}
-W, PH, L, R = 900, 150, 60, 20   # 폭, 패널 높이, 왼쪽 여백, 오른쪽 여백
+W, L, R = 900, 60, 20         # 폭, 왼쪽 여백, 오른쪽 여백
+TOP, BOTTOM = 64, 14          # 패널 위(제목과 시각 표시 자리), 아래 여백
+SY = 1.44                     # 응답 1건의 막대 높이(px)
 
 
 def load(name):
@@ -24,15 +26,13 @@ def load(name):
     return events, per
 
 
-def panel(y0, title, events, per, tmax):
+def panel(y0, title, events, per, tmax, ymax):
     sx = (W - L - R) / tmax
-    ymax = 60
-    sy = (PH - 40) / ymax
     out = [f'<text x="{L}" y="{y0 + 16}" font-size="15" font-weight="700">{html.escape(title)}</text>']
-    base = y0 + PH - 14
+    base = y0 + TOP + ymax * SY
     out.append(f'<line x1="{L}" y1="{base}" x2="{W - R}" y2="{base}" stroke="#999"/>')
-    for yv in (0, 25, 50):
-        y = base - yv * sy
+    for yv in range(0, ymax + 1, 25 if ymax <= 60 else 50):
+        y = base - yv * SY
         out.append(f'<text x="{L - 6}" y="{y + 4}" font-size="10" text-anchor="end" fill="#777">{yv}</text>')
         out.append(f'<line x1="{L}" y1="{y}" x2="{W - R}" y2="{y}" stroke="#eee"/>')
     for s in range(0, tmax):
@@ -41,11 +41,8 @@ def panel(y0, title, events, per, tmax):
             continue
         x = L + s * sx
         y = base
-        used = 0
         for k in ('v1', 'v2', 'fail'):
-            n = min(c[k], ymax - used)   # 몰려 끝난 초는 위를 자른다
-            used += n
-            h = n * sy
+            h = c[k] * SY
             if h:
                 out.append(f'<rect x="{x:.1f}" y="{y - h:.1f}" width="{sx * 0.9:.1f}" height="{h:.1f}" fill="{COL[k]}"/>')
                 y -= h
@@ -63,10 +60,14 @@ def main():
     specs = [a.split('=', 1) if '=' in a else (a, a) for a in sys.argv[2:]]
     data = [(title, *load(name)) for name, title in specs]
     tmax = max(max(per) for _, _, per in data) + 1
-    H = PH * len(data) + 50
-    parts = [panel(10 + i * PH, title, ev, per, tmax) for i, (title, ev, per) in enumerate(data)]
+    # 막대가 잘리지 않게 세로축은 가장 많이 끝난 1초에 맞춘다. 패널끼리 견주도록 모두 같은 축을 쓴다
+    top = max(sum(c.values()) for _, _, per in data for c in per.values())
+    ymax = max(60, -(-top // 20) * 20)
+    ph = round(TOP + ymax * SY + BOTTOM)
+    H = ph * len(data) + 50
+    parts = [panel(10 + i * ph, title, ev, per, tmax, ymax) for i, (title, ev, per) in enumerate(data)]
     ax = []
-    base = 10 + PH * len(data)
+    base = 10 + ph * len(data)
     for s in range(0, tmax + 1, 10):
         x = L + s * (W - L - R) / tmax
         ax.append(f'<text x="{x:.1f}" y="{base + 6}" font-size="11" text-anchor="middle" fill="#555">{s}s</text>')
