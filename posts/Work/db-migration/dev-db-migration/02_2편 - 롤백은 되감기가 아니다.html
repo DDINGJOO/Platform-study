@@ -1,5 +1,5 @@
 <!-- tags: Docker 볼륨, 롤백 리허설, pt-table-checksum, 데이터 체크섬 -->
-<!-- lead: MySQL 5.7 백업과 물리 볼륨을 보관했지만 롤백은 실행해 보지 않았어요. 이전 스키마와 현재 앱의 호환성, 8.0 전환 이후 데이터 보존, 복제 관계가 없는 두 DB의 대조 방법을 검토했어요. -->
+<!-- lead: MySQL 5.7에서 떠 둔 44MB 덤프와 기존 볼륨으로 지금 앱을 다시 띄울 수 있을까요? 롤백을 실행하기 전에 앱이 예전 DB에 접속하려면 어떤 조건이 필요한지, 8.0에서 바뀐 데이터는 어떻게 남기고 비교할지 짚어 봤어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -26,7 +26,7 @@
   <b>2편. 백업 보관 뒤에도 확인해야 할 MySQL 롤백 조건</b> &larr; 지금 이 글
 </div>
 
-<p>이관을 마친 뒤 작업 문서에는 5.7로 돌아갈 때 쓸 백업을 두 가지 적어뒀어요.</p>
+<p><a href="https://dding-shark.tistory.com/466">1편</a>에서 dev DB를 MySQL 5.7에서 8.0으로 옮길 때 44MB짜리 SQL 파일을 남겼어요. 5.7이 데이터를 저장하던 Docker 볼륨도 그대로 뒀고요. 작업 문서의 ‘롤백 수단’ 항목에 이렇게 적어 뒀어요.</p>
 
 <div class="obsv-code">## 롤백 수단 (보관 중)
 
@@ -35,17 +35,19 @@
 | 5.7 논리 백업 | ~/backup-20260803.sql (44MB)    | 이관 직전 시점     |
 | 5.7 데이터 볼륨 | Docker volume (해시명)        | 유일한 물리 롤백   |</div>
 
-<p>논리 백업과 물리 볼륨을 보관했으니 복구 수단은 준비됐다고 생각했어요. 하지만 백업을 보관하는 것과 그 백업으로 서비스를 다시 기동하는 것은 확인할 내용이 달랐어요.</p>
+<p>두 가지나 챙겨 뒀으니 5.7로 돌아갈 준비는 됐다고 생각했어요. 그런데 <span class="obsv-mark">이 백업으로 5.7을 띄우면 지금 배포한 앱도 다시 뜰까요?</span> 앱이 뜨더라도 8.0으로 옮긴 뒤에 쓴 데이터는 어디서 찾아야 할까요?</p>
 
-<p>실제로 롤백 절차를 실행해 본 적은 없었어요.</p>
+<p>당시엔 롤백을 해 본 적이 없었어요. 작업 문서에 적어 둔 두 가지 방법부터 하나씩 짚어 봤어요.</p>
 
-<p>절차를 검토하면서 볼륨 연결 외에도 앱 호환성과 전환 이후 데이터의 보존을 확인해야 한다는 점이 드러났어요.</p>
+<h2>1. 덤프를 뜬 뒤에도 5.7은 계속 요청을 받았어요</h2>
 
-<h2>1. 논리 백업과 물리 볼륨의 용도가 달랐어요</h2>
+<p>44MB짜리 파일은 이관 직전에 앱 DB를 SQL로 내보낸 덤프예요. 이렇게 뜬 논리 백업으로 복구하려면 <a href="https://dev.mysql.com/doc/refman/8.0/en/reloading-sql-format-dumps.html">파일에 든 SQL을 다시 실행</a>해야 해요. 복구 시간을 잡을 때도 그만큼 여유를 둬야 해요. 새로 띄운 5.7에 복원한다면 <a href="https://dev.mysql.com/doc/refman/8.0/en/grant-tables.html">앱이 쓸 계정과 권한</a>도 따로 확인해야 하고요.</p>
 
-<p>MySQL 8.0으로 기존 데이터 디렉터리(datadir)를 업그레이드하면 <span class="obsv-mark">변환된 디렉터리를 그대로 5.7에 다시 연결할 수는 없어요.</span> 새 버전 기동에 성공했더라도 이전 버전에서 쓸 데이터는 별도로 남겨야 해요.</p>
+<p>5.7에서 쓰던 볼륨에는 MySQL이 데이터를 저장하는 디렉터리(datadir)가 그대로 남아 있어요. 이 볼륨을 5.7에 연결하면 덤프를 다시 읽어 들이는 단계는 건너뛸 수 있어요.</p>
 
-<p>논리 백업은 SQL을 실행해 데이터를 복원하는 데 쓰고, 물리 볼륨은 기존 데이터 디렉터리로 5.7을 기동하는 데 써요. 복원 방식이 달라 두 수단을 함께 보관했어요.</p>
+<p>덤프를 뜬 뒤 8.0에 데이터를 복원하고 검증하는 동안에도 5.7은 계속 요청을 받았어요. 덤프에는 SQL로 내보낼 당시의 데이터가, 볼륨에는 5.7이 마지막으로 저장한 데이터가 남아요. <span class="obsv-mark">그사이에 5.7에 새로 쓰거나 고친 데이터가 있었는지는 당시 기록만으로 알 수 없어요.</span></p>
+
+<p>아래는 두 방법을 비교하려고 적은 예시예요. 주석에 ‘붙이면 바로 뜬다’고 썼지만 보관한 볼륨으로 5.7이 바로 뜨는지는 확인하지 않았어요.</p>
 
 <div class="obsv-code"># 수단 A) 논리 백업 — 텍스트 SQL. 복원에 시간이 걸린다
 mysql app_db &lt; backup-20260803.sql
@@ -54,20 +56,17 @@ mysql app_db &lt; backup-20260803.sql
 docker run -d -v app-mysql57-data:/var/lib/mysql mysql:5.7</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 변환된 datadir을 5.7에 다시 연결할 수는 없어요</div>
-  새 버전에서 변환한 데이터 디렉터리를 이전 버전으로 다시 쓰는 방식은 지원하지 않아요.<br>
-  그래서 5.7에서 쓰던 볼륨을 별도로 남겼어요. 논리 백업을 쓰는 경우에는 SQL을 복원하는 시간도 복구 절차에 포함해야 해요.
+  <div class="obsv-ct">⚠️ 왜 5.7 볼륨을 따로 남겼을까요?</div>
+  MySQL은 <a href="https://dev.mysql.com/doc/refman/8.0/en/downgrading.html">8.0으로 업그레이드한 데이터 디렉터리를 그대로 5.7에서 쓰는 방식</a>을 지원하지 않아요. 이번엔 8.0을 별도 볼륨에 띄워 덤프를 복원했기 때문에 5.7에서 쓰던 디렉터리를 그대로 남길 수 있었어요.
 </div>
 
-<h2>2. 이전 스키마와 현재 앱의 호환성 확인하기</h2>
+<h2>2. 지금 앱이 5.7에서도 뜨는지는 확인하지 못했어요</h2>
 
-<p>보관한 볼륨으로 DB를 기동한 뒤 앱이 접속하는 단계까지 검토해 봤어요.</p>
+<p>5.7로 돌아가도 앱은 지금 배포한 버전 그대로예요. 그래서 예전 DB의 스키마, 그러니까 테이블과 컬럼의 구조가 지금 앱과 맞는지 봐야 해요.</p>
 
-<p>5.7 볼륨을 다시 연결하면 DB는 이관 직전 상태가 돼요. 반면 애플리케이션 코드는 배포된 상태를 유지하므로, 예전 스키마와 현재 코드가 호환되는지 따로 확인해야 해요.</p>
+<p>5.7에서는 일부 테이블에 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">general_ci</code> <a href="https://dev.mysql.com/doc/refman/8.0/en/charset-general.html">콜레이션</a>을 써서 문자열을 비교하고 정렬했어요. 이 테이블의 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">DATETIME</code> 컬럼에는 시간을 초 단위로 저장했어요. 이관할 때는 초를 <a href="https://dev.mysql.com/doc/refman/8.0/en/fractional-seconds.html">소수점 아래 여섯 자리</a>까지 기록할 수 있게 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">DATETIME(6)</code>을 쓰려고 했어요. <a href="https://dev.mysql.com/doc/refman/8.0/en/mysql-indexes.html">인덱스</a>에 어떤 이름을 붙일지도 검토했고요.</p>
 
-<p>이관 당시에는 표준 콜레이션과 시간 컬럼의 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">DATETIME(6)</code>, 인덱스 이름 규칙을 검토했어요. 다만 1편에서 구분한 것처럼 표준 콜레이션을 적용한 것은 신규 테이블이고, 덤프로 복원한 기존 테이블은 이전 설정을 유지했어요. 따라서 모든 테이블이 같은 규격으로 바뀌었다고 볼 수는 없어요.</p>
-
-<p>5.7 볼륨에는 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">general_ci</code>와 초 단위 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">DATETIME</code>을 쓰는 테이블이 남아 있었어요. <span class="obsv-mark">이전 스키마와 현재 코드의 조합은 별도로 검증해야 해요.</span> 이 차이가 실제 기동 실패로 이어지는지는 롤백 리허설에서 확인할 내용이에요.</p>
+<p>그렇다고 8.0에서 기존 테이블까지 전부 바꾸진 않았어요. 1편에서 표준 콜레이션을 적용한 건 새로 만든 테이블뿐이에요. 덤프에서 복원한 테이블은 예전 설정을 유지했으니 <span class="obsv-mark">지금 앱이 쓰는 테이블마다 8.0과 5.7의 구조를 대조해 봐야 해요.</span></p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 340" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -91,57 +90,51 @@ docker run -d -v app-mysql57-data:/var/lib/mysql mysql:5.7</div>
       <text x="45" y="181" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">추가로 확인할 조합</text>
 
       <path d="M60 200 C 120 197, 190 203, 250 199 C 253 222, 252 248, 251 268 C 190 271, 120 267, 62 269 C 59 248, 60 220, 60 200 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/>
-      <text x="155" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">과거 데이터</text>
+      <text x="155" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">기존 테이블 예시</text>
       <text x="155" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">general_ci · DATETIME(초)</text>
       <text x="155" y="261" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">5.7 볼륨</text>
 
       <text x="268" y="241" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="26" fill="#3d3a34">×</text>
 
       <path d="M286 200 C 346 197, 416 203, 476 199 C 479 222, 478 248, 477 268 C 416 271, 346 267, 288 269 C 285 248, 286 220, 286 200 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
-      <text x="381" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">현재 코드</text>
-      <text x="381" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">ddl-auto=validate</text>
-      <text x="381" y="261" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">8.0 스키마를 기대</text>
+      <text x="381" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5">현재 앱</text>
+      <text x="381" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">운영 설정은 validate</text>
+      <text x="381" y="261" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">dev 설정 확인 필요</text>
 
       <path d="M484 234 C 494 229, 504 239, 512 234" fill="none" stroke="#e5533c" stroke-width="2.2" marker-end="url(#b1)"/>
 
       <path d="M518 200 C 560 197, 622 203, 676 199 C 679 222, 678 248, 677 268 C 622 271, 560 267, 520 269 C 517 248, 518 220, 518 200 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
       <text x="597" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">호환성 확인 필요</text>
-      <text x="597" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#b3502f">validate 확인</text>
+      <text x="597" y="245" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#b3502f">스키마 검사</text>
       <text x="597" y="261" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">앱 기동 확인</text>
 
-      <text x="350" y="318" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">백업 보관과 앱 복구 검증은 별개</text>
+      <text x="350" y="318" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">보관한 백업으로 앱이 뜨는지도 확인해야 해요</text>
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 1. 이전 스키마에 현재 앱을 연결하는 조합도 확인해야 해요</div>
+<div class="obsv-figcap">그림 1. DB를 되돌려도 5.7에 접속하는 건 지금 배포한 앱이에요</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ DB 기동과 앱 기동은 따로 확인해야 해요</div>
-  운영 설정에서 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">spring.jpa.hibernate.ddl-auto</code>는 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">validate</code>예요. 이 설정은 앱 기동 시 엔티티와 테이블 매핑을 검증해요.<br>
-  검증에서 불일치가 발견되면 앱 기동이 실패할 수 있어요. 다만 앞서 적은 콜레이션과 시간 정밀도 차이만으로 실제 실패를 확인한 것은 아니에요.
+  <div class="obsv-ct">⚠️ 운영 설정에선 앱이 뜰 때 스키마를 검사해요</div>
+  운영 설정에서는 <a href="https://docs.spring.io/spring-boot/how-to/data-initialization.html"><code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">spring.jpa.hibernate.ddl-auto</code></a>를 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">validate</code>로 뒀어요. 앱에서 테이블의 한 행을 객체로 다룰 때 쓰는 클래스를 엔티티라고 해요. 이 설정으로 앱을 띄우면 <a href="https://github.com/hibernate/hibernate-orm/blob/24c0b02c0d676bc467cb3da5af9fcaff876ccf79/hibernate-core/src/main/java/org/hibernate/tool/schema/internal/AbstractSchemaValidator.java#L128-L157">Hibernate가 스키마를 검사해요.</a> 엔티티에 연결해 둔 테이블이나 컬럼이 DB에 없으면 앱이 뜨지 않을 수 있어요.<br>
+  리허설에 쓸 dev 앱에서도 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">validate</code>를 켰는지 먼저 봐야 해요. 꺼져 있다면 앱이 떠도 이 검사를 통과했다고 볼 수 없어요. 콜레이션이나 시간 정밀도 차이까지 이 검사에 걸리는지는 확인하지 않았어요.
 </div>
 
-<p>인증 설정도 함께 확인할 대상이에요. 8.0으로 옮길 때 구형 클라이언트 호환을 위해 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">mysql_native_password</code> 기동 플래그를 사용했어요. 5.7로 돌아갈 때는 그쪽 계정 설정과 현재 클라이언트의 접속 조합을 확인해야 해요. 버전이 바뀐다는 이유만으로 인증 방식까지 반드시 달라진다고 단정할 수는 없어요.</p>
+<p>스키마를 검사하려면 우선 앱이 DB에 접속할 수 있어야 해요. 로그인할 때 MySQL은 해당 계정에 지정된 <a href="https://dev.mysql.com/doc/refman/8.0/en/pluggable-authentication.html">인증 플러그인</a>으로 사용자를 확인해요. 8.0을 띄울 때는 구형 클라이언트도 접속할 수 있게 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">mysql_native_password</code>를 지정했어요. <a href="https://dev.mysql.com/doc/refman/8.0/en/upgrading-from-previous-series.html">버전별 기본값</a>이 달라도 실제 계정이 쓰는 인증 방식은 같을 수 있어요.</p>
 
-<p>볼륨 보관 여부만으로는 이 확인을 대신할 수 없었어요. DB 기동, 스키마 호환성, 인증과 앱 응답까지 절차에 포함해야 했어요.</p>
+<p>리허설에서는 지금 앱이 쓰는 클라이언트로 5.7 계정에 로그인할 수 있는지, 앱이 정상적으로 뜨는지 차례로 확인해야 해요. 그다음엔 5.7에서 한 행을 골라 값을 확인해 둬요. 앱으로 같은 행을 조회했을 때 응답에도 그 값이 그대로 나와야 해요.</p>
 
-<h2>3. 전환 이후 변경분을 확인해야 해요</h2>
+<h2>3. 8.0에만 쓴 데이터는 5.7에서 보이지 않아요</h2>
 
-<p>데이터도 따로 확인해야 해요. 이관 직전의 5.7 볼륨에는 8.0 전환 뒤 추가하거나 수정한 데이터가 반영돼 있지 않아요. 그 볼륨으로 접속 대상을 바꾸면 사용자는 전환 이후 변경분을 볼 수 없어요.</p>
+<p>가령 8.0으로 바꾼 뒤에 다른 개발자가 연동 테스트용 데이터를 넣었다고 해 볼게요. 앱이 5.7에 잘 붙어도 <span class="obsv-mark">그 데이터는 5.7에서 조회할 수 없어요.</span> 양쪽에 있던 값을 8.0에서만 고쳤다면 5.7에서는 예전 값이 나오고요.</p>
 
-<p>dev 환경이라 그동안 변경이 없었을 가능성도 있지만, 그 가능성만으로 데이터 손실이 없다고 판단할 수는 없어요.</p>
+<p>그렇다고 5.7을 3306 포트에 띄우는 순간 8.0에 쓴 데이터가 지워지진 않아요. <a href="https://docs.docker.com/engine/storage/volumes/#a-volumes-lifecycle">Docker 볼륨은 컨테이너를 멈춰도 남아 있어요.</a> 문제는 나중에 8.0 볼륨을 지우거나 덮어쓰면 그동안 뭐가 바뀌었는지 대조하기 어려워진다는 거예요.</p>
 
-<p>5.7을 3306 포트로 기동하는 것 자체가 8.0 볼륨을 삭제하는 것은 아니에요. 다만 8.0 볼륨을 정리하거나 덮어쓰면 <span class="obsv-mark">전환 이후 변경분을 대조할 기준을 잃게 돼요.</span> 롤백 전에 어떤 데이터를 남길지 정해 둬야 해요.</p>
+<p>dev라서 그동안 아무도 데이터를 바꾸지 않았을 수도 있어요. 그래도 팀이 함께 쓰는 DB라 나중에 연동 테스트가 깨지면 테스트에 필요한 데이터가 빠졌는지부터 따져 봐야 해요. 그래서 5.7이 마지막으로 저장한 데이터와 롤백 직전의 8.0 데이터를 둘 다 남길 방법을 살펴봤어요.</p>
 
-<p>앱이 다시 응답하더라도 데이터 손실 여부까지 확인된 것은 아니에요. 롤백 완료를 판단할 때는 서비스 응답과 데이터 대조 결과를 구분해야 해요.</p>
+<h2>4. 롤백 직전의 8.0 볼륨을 따로 복사하는 방법을 검토했어요</h2>
 
-<p>dev도 팀이 함께 쓰는 환경이에요. 다른 개발자가 만든 테스트 데이터나 연동 테스트에 필요한 데이터가 전환 이후에 추가됐을 수 있어요.</p>
-
-<p>변경분을 확인하지 않고 이전 볼륨으로 전환하면 나중에 테스트가 실패했을 때 데이터 차이가 원인인지 추적하기 어려워요. 그래서 두 시점의 데이터를 남기고 비교할 필요가 있었어요.</p>
-
-<h2>4. 롤백 직전 데이터를 따로 보존하기</h2>
-
-<p>검토한 방법은 5.7을 연결하기 전에 8.0을 중지하고, 현재 볼륨을 별도 볼륨에 복사해 두는 것이었어요. 아래 명령은 이 절차를 설명하는 예시이며, 롤백을 실제로 실행한 결과는 아니에요.</p>
+<p>앱을 5.7에 연결하기 전에 8.0을 멈추고 그때의 데이터를 다른 볼륨에 복사해 두면 어떨까 생각했어요. 아래는 실제로 실행해 보지 않은 예시예요. 첫 주석에 ‘비교 대상이 사라진다’고 적은 건 잘못이에요. 두 번째 예시에서는 나중에 원본이 바뀌어도 비교할 수 있게 롤백 직전 상태를 따로 복사해 둬요.</p>
 
 <div class="obsv-code"># ❌ 이렇게 시작하면 비교 대상이 사라진다
 docker stop app-dev-mysql8
@@ -154,11 +147,11 @@ docker run --rm -v app-mysql8-data:/from -v app-mysql8-preRollback:/to \
   alpine sh -c 'cp -a /from/. /to/'
 # 이제 5.7 을 붙여도 비교 대상이 남아있다</div>
 
-<p>위 예시의 첫 주석과 달리 중지와 다른 볼륨 연결만으로 기존 볼륨이 사라지지는 않아요. 별도 복사본을 만드는 목적은 롤백 직전의 상태를 비교 대상으로 보존하는 데 있어요. 복사했다고 변경분이 자동으로 합쳐지거나 손실 내역이 바로 확인되는 것은 아니에요.</p>
+<p>복사본이 있어도 8.0에 쓴 데이터가 5.7에 합쳐지진 않아요. 어느 데이터가 빠졌는지는 두 DB에서 직접 찾아봐야 해요.</p>
 
-<p>보존한 볼륨을 나중에 식별할 수 있어야 해요. 당시 5.7 볼륨은 Docker가 자동으로 붙인 해시명으로 남아 있어, 이름만 보고 용도를 알기 어려웠어요.</p>
+<p>나중에 비교할 때 어느 볼륨을 열어 봐야 하는지도 문제였어요. 예시와 달리 실제로는 Docker가 5.7 볼륨에 이름을 자동으로 붙였어요. 해시값만 봐서는 이관할 때 남겨 둔 볼륨인지 알기 어려웠어요.</p>
 
-<p>문서에는 안정화 후 "1주 후 청소"라고 적어뒀어요. 정리할 때 백업 볼륨을 잘못 지우지 않으려면 <span class="obsv-mark">용도를 알 수 있는 이름을 붙이거나 볼륨 ID를 문서에 명시해야 해요.</span> 보관 기간과 삭제 대상을 함께 남기는 것도 필요했어요.</p>
+<p>작업 문서에는 안정화 후에 정리할 일로 ‘1주 후 청소’라고 적어 뒀어요. 정리할 때 백업까지 지우지 않으려면 <span class="obsv-mark">어느 볼륨을 언제까지 남기고 뭘 지울지</span>도 같이 적어 둬야 해요. 용도가 드러나게 이름을 짓거나 문서에 볼륨 ID를 남겨 두면 구분할 수 있어요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -177,7 +170,7 @@ docker run --rm -v app-mysql8-data:/from -v app-mysql8-preRollback:/to \
       <text x="179" y="133" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#e5533c">✕</text>
       <path d="M196 92 C 231 89, 286 95, 319 91 C 322 112, 321 140, 320 160 C 286 163, 231 159, 198 161 C 195 140, 196 112, 196 92 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
       <text x="258" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">5.7 볼륨</text>
-      <text x="258" y="142" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">복원됨</text>
+      <text x="258" y="142" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">복원 예시</text>
       <text x="180" y="203" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">비교 대상이 없다</text>
       <text x="180" y="228" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">행 수·체크섬 대조 불가</text>
       <text x="180" y="252" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#b3502f">→ 변경분 확인이 어렵다</text>
@@ -189,27 +182,27 @@ docker run --rm -v app-mysql8-data:/from -v app-mysql8-preRollback:/to \
       <path d="M501 126 C 513 121, 529 131, 541 126" fill="none" stroke="#3d3a34" stroke-width="2" marker-start="url(#b2)" marker-end="url(#b2)"/>
       <path d="M547 92 C 582 89, 634 95, 667 91 C 670 112, 669 140, 668 160 C 634 163, 582 159, 549 161 C 546 140, 547 112, 547 92 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
       <text x="607" y="120" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">5.7 볼륨</text>
-      <text x="607" y="142" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">복원됨</text>
-      <text x="520" y="203" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">diff 가능</text>
-      <text x="520" y="228" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">SUM(CRC32()) 로 대조</text>
-      <text x="520" y="252" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#2e6b41">→ 변경분을 대조할 수 있다</text>
+      <text x="607" y="142" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">복원 예시</text>
+      <text x="520" y="203" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">두 시점 비교</text>
+      <text x="520" y="228" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">일부 열의 CRC32 합계 비교</text>
+      <text x="520" y="252" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#2e6b41">→ 같은 키로 각 행을 대조</text>
 
       <text x="350" y="296" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">롤백 직전의 데이터를 비교 대상으로 보존</text>
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 2. 별도 보존본이 있으면 롤백 전후의 데이터를 대조할 수 있어요</div>
+<div class="obsv-figcap">그림 2. 롤백 직전에 8.0 데이터를 복사해 두면 5.7에 마지막으로 저장한 데이터와 대조할 수 있어요</div>
 
-<h2>5. 복제 관계가 없는 두 DB의 데이터 대조하기</h2>
+<h2>5. 행 수와 체크섬 합계가 같아도 행마다 값이 다를 수 있어요</h2>
 
-<p>두 볼륨을 보존한 다음에는 각각의 데이터를 읽어 차이를 확인해야 해요. 비교 방법도 롤백 전에 준비할 대상이었어요.</p>
+<p>처음엔 테이블을 여러 구간으로 나눠서 비교하는 방법을 살펴봤어요. 각 구간에 들어 있는 데이터로 체크섬이라는 값을 계산한 뒤 두 DB에서 나온 값을 비교해요. 값이 다른 구간부터 자세히 살펴볼 수 있거든요.</p>
 
-<p>처음 검토한 방법은 데이터를 일정 범위씩 나눠 체크섬을 비교하는 것이었어요. 체크섬은 데이터에서 계산한 값으로, 두 결과가 다른지 확인하는 데 써요. Percona Toolkit의 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">pt-table-checksum</code>도 후보였지만, 이 환경에는 도구가 전제하는 복제 관계가 없었어요.</p>
+<p>후보로 본 도구는 Percona Toolkit의 <a href="https://docs.percona.com/percona-toolkit/pt-table-checksum.html"><code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">pt-table-checksum</code></a>이었어요. 그런데 이 도구로 두 서버의 데이터를 대조하려면 한쪽에서 실행한 쿼리가 다른 쪽에도 복제돼야 해요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 pt-table-checksum은 복제 관계를 이용해요</div>
-  이 도구는 master에서 실행한 체크섬 쿼리가 binlog를 통해 replica로 전파되면, 각 서버가 자기 데이터로 계산한 결과를 대조해요. 이 과정에서 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">binlog_format=STATEMENT</code>를 사용해요.<br>
-  여기서 비교할 대상은 복제 관계가 없는 두 볼륨이었어요. 따라서 이 도구의 복제 기반 비교 방식을 그대로 적용할 수는 없었어요.
+  <div class="obsv-ct">💡 두 서버에서 각자 체크섬을 계산하는 방법</div>
+  원본 서버(master)에서 체크섬을 구하는 쿼리를 실행하면 DB의 변경 내역을 담은 바이너리 로그(binlog)를 거쳐 복제 서버(replica)에도 같은 쿼리가 전달돼요. 이때 쿼리 자체를 로그에 남기려고 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">binlog_format=STATEMENT</code>를 써요.<br>
+  그러면 복제 서버도 자기 데이터로 체크섬을 계산하니까 원본 서버에서 계산한 값과 비교할 수 있어요.
 </div>
 
 <div class="obsv-fig">
@@ -220,18 +213,18 @@ docker run --rm -v app-mysql8-data:/from -v app-mysql8-preRollback:/to \
       </marker>
     </defs>
     <g stroke-linecap="round" stroke-linejoin="round">
-      <text x="45" y="28" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">pt-table-checksum 이 전제하는 구조</text>
+      <text x="45" y="28" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">pt-table-checksum이 쓰는 복제 구조</text>
       <path d="M80 42 C 135 39, 200 45, 250 41 C 253 62, 252 82, 251 100 C 200 103, 135 99, 82 101 C 79 82, 80 60, 80 42 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
       <text x="165" y="78" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#4a7fb5">master</text>
       <path d="M258 71 C 310 65, 390 77, 442 70" fill="none" stroke="#4a7fb5" stroke-width="2.2" marker-end="url(#b3)"/>
       <text x="350" y="56" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#4a7fb5">binlog</text>
       <path d="M450 42 C 505 39, 570 45, 620 41 C 623 62, 622 82, 621 100 C 570 103, 505 99, 452 101 C 449 82, 450 60, 450 42 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
       <text x="535" y="78" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#4a7fb5">replica</text>
-      <text x="350" y="120" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">체크섬 쿼리가 복제로 전파되어 각자 계산 → 결과 대조</text>
+      <text x="350" y="120" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">두 서버에서 같은 쿼리로 체크섬을 구해 결과를 비교해요</text>
 
       <path d="M40 142 C 240 140, 460 144, 660 142" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
-      <text x="45" y="170" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">이 환경: 복제 관계 없는 두 볼륨</text>
+      <text x="45" y="170" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">검토한 구성 · 복제하지 않는 두 볼륨</text>
       <path d="M80 184 C 135 181, 200 187, 250 183 C 253 202, 252 220, 251 236 C 200 239, 135 235, 82 237 C 79 220, 80 200, 80 184 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
       <text x="165" y="216" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">5.7 볼륨</text>
       <path d="M258 210 C 300 206, 400 214, 442 209" fill="none" stroke="#8a8272" stroke-width="2" stroke-dasharray="7 7"/>
@@ -243,11 +236,11 @@ docker run --rm -v app-mysql8-data:/from -v app-mysql8-preRollback:/to \
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 3. pt-table-checksum의 비교 방식은 두 볼륨의 구성과 맞지 않았어요</div>
+<div class="obsv-figcap">그림 3. 두 볼륨을 따로 보관해도 5.7과 8.0 사이에 복제를 설정하지 않으면 체크섬 쿼리가 전달되지 않아요</div>
 
-<p>그래서 두 DB에서 각각 쿼리를 실행하는 방법을 검토했어요. <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">CHECKSUM TABLE</code>은 row format, 즉 행의 물리적 저장 형식에도 영향을 받으므로 5.7과 8.0의 논리적 데이터 대조 수단으로 그대로 믿기 어려웠어요.</p>
+<p>제가 남기려던 두 DB는 서로 복제하지 않으니 양쪽에 직접 같은 쿼리를 실행하는 방법을 검토했어요. MySQL의 <a href="https://dev.mysql.com/doc/refman/8.0/en/checksum-table.html"><code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">CHECKSUM TABLE</code></a>은 행을 디스크에 저장하는 형식(row format)에 따라서도 결과가 달라져요. 두 버전에서 체크섬이 다르게 나와도 그게 곧 컬럼 값이 달라졌다는 얘기는 아니에요.</p>
 
-<p>아래는 양쪽에서 행 수와 일부 컬럼의 CRC32 합계를 구하는 예시예요. 비교할 값을 같은 방식으로 계산하려는 접근이며, 이 쿼리만으로 모든 컬럼의 일치나 손실 내역까지 확정할 수는 없어요.</p>
+<p>그래서 아래처럼 행 수와 두 컬럼의 체크섬 합계를 비교해 볼까 했어요. 각 행에서 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">slug</code>와 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">s3_key</code>의 체크섬을 <a href="https://dev.mysql.com/doc/refman/8.0/en/mathematical-functions.html#function_crc32">CRC32 함수</a>로 구한 뒤 컬럼별로 더하는 거예요. 이 쿼리로 어디까지 구별할 수 있을까요?</p>
 
 <div class="obsv-code">-- 양쪽에서 각각 돌려서 결과를 대조한다
 SELECT COUNT(*),
@@ -255,22 +248,28 @@ SELECT COUNT(*),
        SUM(CRC32(IFNULL(s3_key, '')))
   FROM landing_page_version;</div>
 
-<p>도구 이름만 정해 두는 것으로는 부족했어요. 보존한 두 DB에 적용할 수 있는지, 비교 대상 컬럼과 결과 해석이 맞는지도 미리 확인해야 해요.</p>
+<p><code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">s3_key</code>의 체크섬을 구할 때는 <a href="https://dev.mysql.com/doc/refman/8.0/en/flow-control-functions.html#function_ifnull"><code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">IFNULL</code></a>을 써서 NULL을 빈 문자열로 바꿔요. 그래서 한쪽에 NULL이 있고 다른 쪽에 빈 문자열이 있어도 구별할 수 없어요. 나머지 컬럼은 아예 비교하지 않고요.</p>
+
+<p>두 행의 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">s3_key</code>만 서로 맞바꾸면 어떨까요? 행 수와 <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">slug</code>의 체크섬 합계는 그대로예요. <code style="background:#f2ecda;border-radius:4px;padding:1px 5px;font-family:Menlo,Consolas,monospace;font-size:0.86em;color:#2f2c26">s3_key</code>도 더하는 순서만 달라지니 합계는 같아요. <span class="obsv-mark">세 결과가 다 같아도 어느 행에 어떤 값이 들어 있는지는 알 수 없어요.</span></p>
+
+<p>합계가 다르면 어느 컬럼을 더 살펴볼지 알 수 있어요. 특정 행의 값이 그대로인지 보려면 행을 구별하는 기본 키로 양쪽에서 같은 행을 찾아 컬럼 값을 직접 대조해야 해요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧪 보관한 백업으로 복구되는지 확인하기</div>
-  문서의 두 줄은 백업을 보관한 위치를 보여 줘요. 그 백업으로 DB와 앱이 정상 동작하는지까지 확인한 결과는 아니에요.<br>
-  실제 롤백 가능 여부를 판단하려면 기동 결과와 데이터 차이를 남기는 리허설이 필요해요.
+  <div class="obsv-ct">🧪 롤백 리허설에서 확인할 일</div>
+  공용 dev에서 5.7에 앱을 연결하면 다른 개발자가 그쪽에 새 데이터를 쓸 수도 있어요. 그러면 비교할 기준이 달라져요. 5.7 원본과 롤백 직전의 8.0 데이터를 따로 보관하고 5.7 복사본으로 연습하는 방법이 있어요.<br><br>
+  두 DB의 데이터를 다 대조할 때까지 쓰기를 막아 둘 수도 있어요. 이때는 지금 앱으로 5.7에 접속해 조회 요청만 보내 봐요. 5.7과 앱이 제대로 떴는지, 두 DB에서 어떤 행의 값이 달랐는지 기록해 둬야 해요. 다시 8.0으로 돌아오는 데까지가 리허설이에요. 연습 중에 쓰기도 허용하려면 8.0으로 돌아갈 때 그 변경분을 어떻게 처리할지 미리 정해야 해요.
 </div>
 
-<p>리허설에서는 8.0 데이터 보존, 5.7 기동, 앱 접속과 응답 확인, 데이터 대조, 8.0 복귀까지 실행해 볼 필요가 있어요. 문제가 생긴 뒤 처음 시도하면 절차를 확인하는 시간까지 복구에 더해져요.</p>
+<p>장애가 난 뒤에야 처음 롤백을 하면 절차를 하나씩 확인하느라 복구가 늦어져요. 다만 공용 dev에서 연습하려면 팀과 미리 일정을 맞추고 중간에 실패해도 8.0으로 돌아갈 수 있게 준비해야 했어요. 이 글을 쓸 때까지는 절차를 검토하는 데 그쳤어요.</p>
 
-<p>이 글의 검토 시점에는 롤백 리허설을 실행하지 않았어요. 공용 dev 환경에 미칠 영향을 조율하고, 실패했을 때 복귀할 절차까지 준비한 뒤 확인해야 할 작업으로 남아 있었어요.</p>
+<p>같은 행의 값이 다르면 언제 달라진 걸까요? 덤프를 뜬 뒤 5.7에서 바뀌었을 수도 있고, 이관하는 과정에서 달라졌거나 전환 뒤 8.0에서 누가 고쳤을 수도 있어요. 두 사본만 봐서는 구분할 수 없어요. 덤프에 어떤 값이 있었는지, 복원 직후 8.0에는 어떤 값이 들어갔는지도 알아야 해요.</p>
+
+<p>이관할 때 작성한 검증표에는 ‘데이터 보존’에 통과 표시를 해 뒀어요. 그런데 당시 제가 비교한 건 테이블별 행 수였어요. 행마다 어떤 값이 들어갔는지는 대조하지 않았어요. <a href="https://dding-shark.tistory.com/468">3편</a>에서는 그 검증표를 다시 보면서 통과한 항목마다 실제로 뭘 확인했고 뭘 놓쳤는지 짚어 볼게요.</p>
 
 <div class="obsv-summary">
-  <div class="obsv-st2">✍️ 확인한 범위와 남은 작업</div>
-  5.7 논리 백업과 물리 볼륨은 보관했지만, 실제 롤백 리허설은 하지 않았어요. 이전 스키마와 현재 앱의 호환성, 인증과 앱 응답을 확인해야 해요.<br><br>
-  8.0 전환 이후 변경분을 대조할 수 있도록 롤백 직전 데이터를 별도로 보존하는 절차를 검토했어요. 두 DB에는 복제 관계가 없어 직접 쿼리로 비교하는 방법을 살펴봤으며, 예시 체크섬만으로 전체 데이터가 같다고 판단하지는 않았어요.
+  <div class="obsv-st2">✍️ 백업을 남기고도 답하지 못한 두 가지</div>
+  <b>지금 앱이 다시 뜰까요?</b> 5.7 덤프와 볼륨은 남겼지만 롤백 리허설은 하지 않았어요. 지금 앱이 5.7에 접속해 정상적으로 뜨는지, 앱으로 조회한 값이 DB에서 미리 확인한 값과 같은지까지 봐야 해요.<br><br>
+  <b>8.0에 쓴 데이터는 어디서 찾을까요?</b> 8.0에서만 추가하거나 고친 값은 5.7에서 보이지 않아요. 그래서 롤백 직전의 8.0을 따로 보관하는 방법을 검토했어요. 행 수와 체크섬 합계가 같아도 개별 행의 값은 다를 수 있어요. 양쪽 DB에서 기본 키가 같은 행을 찾아 값을 대조해야 해요.
 </div>
 
 </div>
