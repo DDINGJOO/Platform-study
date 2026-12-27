@@ -1,4 +1,4 @@
-<!-- lead: 태그 키를 env에서 Environment로 바꾸면서 permissions boundary의 IAM Deny 조건 한 곳을 빠뜨렸어요. 수정 누락의 원인과 태그 선언·참조가 일치하는지 검사하는 방법을 살펴봐요. -->
+<!-- lead: 환경 태그 이름을 바꿨는데 하위 역할의 접근을 막는 규칙 한 곳에 옛 이름이 남았어요. 변경 목록에 없던 파일까지 검색해 태그 이름을 대조하는 검사를 추가했어요. -->
 <!-- tags: IAM Deny, permissions boundary, AWS 태그, StringEquals -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -27,17 +27,27 @@
   <b>10편. 태그 키 변경에서 빠뜨린 IAM boundary 조건을 검사로 찾기</b> &larr; 지금 이 글
 </div>
 
-<p>태그 키를 <code>env</code>에서 <code>Environment</code>로 바꿨어요. 조직에서 이미 PascalCase로 된 태그 키를 쓰고 있어서, 새로 만든 스택만 소문자를 쓰면 태그로 리소스를 조회할 때 결과가 나뉘었거든요. <code>plan</code>에는 문제가 없었고 PR 검사도 모두 통과했어요.</p>
+<p>AWS 리소스를 환경 태그로 조회했더니 같은 환경인데도 검색 결과가 나뉘었어요. 기존 리소스에는 단어 첫 글자를 대문자로 써서(PascalCase) <code>Environment</code>라는 태그를 붙였는데 새로 만든 리소스 묶음에만 <code>env</code>라고 붙였거든요. 인프라는 Terraform으로 관리해서 리소스 묶음(스택)마다 설정을 코드로 적어 뒀어요. 그래서 환경 태그 이름을 <code>env</code>에서 <code>Environment</code>로 바꾼 곳은 저장소에서 기본 태그를 선언한 다섯 군데예요.</p>
 
-<p>이 태그 키는 단일 계정 안에서 dev와 prod의 접근 권한을 구분하는 IAM Deny 조건에도 쓰였어요. 어제 6편에서 설명한 두 겹의 차단 중, 하위 역할에 적용되는 permissions boundary의 조건을 수정하지 못했습니다. 태그 이름 변경에 문제가 없어도 IAM 조건이 맞는지 따로 확인해야 했어요.</p>
+<p>Terraform으로 변경 계획(<code>plan</code>)을 확인했을 때는 문제가 없었어요. 코드 변경을 제안한 풀 리퀘스트(PR)에서도 검사를 모두 통과했어요. 그런데 다음 날 AWS 접근 권한을 관리하는 IAM 정책에서 <code>env</code>를 한 곳 더 찾았어요. 정책에 옛 이름이 남았는데도 왜 오류가 나지 않았을까요?</p>
 
-<p>태그를 바꾼 커밋은 <code>815de6b</code>이고, 다음 날 <code>c6226ae</code>에서 누락된 조건을 고쳤어요. 수정할 때는 태그 선언과 IAM 참조를 함께 검사하는 스크립트도 추가했습니다.</p>
+<p>당시에는 AWS 계정 하나에서 개발(dev)과 운영(prod) 환경을 함께 썼어요. 개발용 역할로 운영 리소스에 접근하면 환경 태그를 보고 요청을 거부하도록 규칙(<code>Deny</code>)을 뒀어요. <a href="https://dding-shark.tistory.com/474">6편</a>에서 새로 만드는 하위 역할의 권한에도 상한(<a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html">permissions boundary</a>)을 뒀는데, 바로 그 상한을 정한 파일에 옛 이름이 남아 있었어요.</p>
 
-<h2>1. 조건 키가 없으면 Deny에 매치되지 않아요</h2>
+<div class="obsv-callout">
+  <div class="obsv-ct">이번 글에서 다룰 질문</div>
+  <ul>
+    <li>권한 정책부터 바꾸면 전환 중에도 접근을 막을 수 있을까요?</li>
+    <li>어느 파일을 빠뜨렸고, 코드 리뷰에서는 왜 놓쳤을까요?</li>
+    <li>같은 실수를 다시 하면 자동 검사에서 잡아낼 수 있을까요?</li>
+    <li>검사를 통과한 코드가 실제 정책에도 반영됐는지는 어떻게 구분할까요?</li>
+  </ul>
+</div>
 
-<p>IAM 정책의 <code>StringEquals</code>는 비교할 조건 키가 요청 컨텍스트에 있고 값도 같아야 참이 돼요. 키가 없으면 조건은 거짓이 되고, 해당 Deny 문은 적용되지 않아요.</p>
+<h2>1. 옛 태그가 없으면 StringEquals가 거짓이 돼요</h2>
 
-<p>리소스에는 <code>Environment</code> 태그가 붙어 있는데 Deny가 <code>aws:ResourceTag/env</code>를 참조하면, 그 조건으로는 요청을 거부하지 못해요.</p>
+<p>리소스에 <code>Environment = prod</code>가 붙어 있다고 해 볼게요. 정책에 적힌 <code>aws:ResourceTag/env</code>는 그 리소스에서 이름이 <code>env</code>인 태그의 값을 가리켜요. 값이 똑같이 <code>prod</code>여도 이름이 <code>Environment</code>인 태그로는 이 조건을 만족할 수 없어요.</p>
+
+<p>IAM은 <code>StringEquals</code>로 두 문자열이 같은지 비교해요. 요청을 평가할 때 비교할 키가 없으면 이 조건은 거짓이 돼요. 아래 예에서 확실한 건 이 <code>Deny</code>로는 요청을 막지 못한다는 점뿐이에요.</p>
 
 <div class="obsv-code">리소스에 붙은 태그   Environment = prod
 Deny 조건            StringEquals  aws:ResourceTag/env = ["prod"]
@@ -47,47 +57,41 @@ Deny 조건            StringEquals  aws:ResourceTag/env = ["prod"]
     → Deny 문이 발동하지 않는다
     → 요청은 그냥 성공한다</div>
 
-<p>위 발췌의 마지막 줄은 다른 권한 평가를 생략한 설명이에요. 이 Deny가 적용되지 않아도 별도의 허용이 없거나 다른 명시적 Deny가 있으면 요청은 거부될 수 있어요.</p>
+<p>마지막 줄에 쓴 “요청은 그냥 성공한다”는 말은 부정확해요. 요청을 허용하는 권한이 없거나 다른 규칙에서 명시적으로 거부하면 여전히 접근이 거부돼요.</p>
 
-<p>이 경우는 AccessDenied로 요청이 실패하는 상황과 달라요. <span class="obsv-mark">Deny 조건에 매치되지 않았다는 이유만으로 오류가 발생하지는 않아요.</span> 요청 실패를 확인하는 것만으로는 태그 키와 IAM 조건이 어긋난 상태를 찾기 어려워요.</p>
+<p>그런데 <span class="obsv-mark">조건에 맞지 않아서 이 규칙을 건너뛰었다는 오류는 따로 나지 않아요.</span> 접근을 거부했을 때 나오는 <code>AccessDenied</code>만 찾아봐서는 옛 이름이 남았는지 알기 어려워요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🔑 조건 키가 없을 때 무슨 일이 일어나나</div>
-  6편 4장에서 <code>StringNotEquals</code>는 <b>키가 없을 때도 참</b>이라 boundary 강제가 성립한다고 썼어요. 이번에는 반대로 키가 없으면 거짓이 되는 조건을 사용했어요.<br>
-  &bull; <code>StringEquals</code>: 키가 없으면 <b>거짓</b>이 됩니다. Deny에 쓰면 키가 사라졌을 때 해당 조건으로 거부하지 못해요<br>
-  &bull; <code>StringNotEquals</code>: 키가 없으면 <b>참</b>이 됩니다. Deny 에 쓰면 키가 없는 요청까지 막아요<br>
-  &bull; <code>...IfExists</code>: 키가 없으면 조건 결과를 참으로 평가해요. Deny에서 부정 연산자와 함께 쓰면 키가 없는 요청도 거부하므로, 조건을 무시해 허용한다는 뜻은 아니에요<br>
-  긍정형 조건으로 만든 Deny는 <b>태그가 붙어 있어야만</b> 동작해요. 그래서 태그 키를 바꿀 때는 정책에 미치는 영향도 확인해야 해요.
+  <div class="obsv-ct">🔑 6편에서는 키가 없을 때도 막을 수 있었던 이유</div>
+  6편 4장에서는 권한 상한을 지정하지 않고 역할을 만들려는 요청도 막아야 했어요. 그래서 키가 없어도 참이 되는 <code>StringNotEquals</code>를 썼어요. 이번에 쓴 <code>StringEquals</code>는 비교할 키가 없으면 거짓이 돼요.<br><br>
+  연산자 이름 뒤에 <code>...IfExists</code>가 붙으면 키가 없을 때 그 조건을 참으로 봐요. 부정 연산자에 이 접미사를 붙여 <code>Deny</code>에 쓰면 키가 없는 요청까지 거부할 수 있어요. <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html">AWS의 IAM 조건 연산자 설명</a>에서 키가 없을 때의 결과를 연산자별로 확인할 수 있어요.
 </div>
 
 <h2>2. 적용 순서만 정해서는 공백을 없앨 수 없어요</h2>
 
-<p>태그와 IAM 조건을 따로 적용할 때 생기는 위험은 알고 있었어요. 그래서 커밋 메시지에 다음 순서를 적었습니다.</p>
+<p>Terraform에서 변경 계획을 실제 AWS에 반영하는 명령이 <code>apply</code>예요. 당시에는 권한 정책을 관리하는 <code>bootstrap</code>과 알림 리소스를 관리하는 <code>stacks/alerting</code>에 따로 적용해야 했어요. 태그부터 바꾸면 정책이 계속 옛 이름을 찾을까 봐 걱정했어요. 그래서 코드 변경을 한데 묶어 저장하면서 커밋 메시지에 적용 순서를 이렇게 적어 뒀어요.</p>
 
 <div class="obsv-code">적용 순서가 중요하다:
   1) bootstrap apply        - IAM Deny 가 Environment 를 보게 만든다
   2) stacks/alerting apply  - 리소스 태그를 Environment 로 바꾼다
 반대로 하면 태그는 바뀌었는데 Deny 는 옛 키를 보는 구간이 생긴다.</div>
 
-<p>하지만 이 순서로도 Deny가 적용되지 않는 기간을 없애지는 못해요.</p>
+<p>여기서 제가 놓친 게 있어요. 정책부터 바꾸면 새 정책은 <code>Environment</code>를 찾는데 기존 리소스에는 아직 <code>env</code>만 있어요. 반대로 태그부터 바꾸면 이번엔 정책에 적힌 <code>env</code>가 리소스에 없어요. 어느 쪽을 먼저 바꿔도 다음 변경을 적용할 때까지 이 규칙으로는 접근을 막지 못해요.</p>
 
-<p>bootstrap을 먼저 apply하면 Deny는 <code>Environment</code>를 참조하지만, 기존 리소스에는 아직 <code>env</code> 태그만 있어요. 이때도 조건에 매치되지 않아요. 순서를 반대로 하면 리소스 태그가 먼저 바뀌므로, 어느 쪽이든 태그와 조건이 맞지 않는 기간이 생깁니다.</p>
-
-<p>이 공백을 피하려면 전환 기간에 두 키를 함께 사용해야 해요. Deny도 두 조건을 OR로 유지하고, 새 태그가 모두 적용된 뒤 옛 키를 제거하는 3단계로 나눌 수 있어요.</p>
+<p>기존 리소스에 붙은 태그를 확인하는 <code>aws:ResourceTag</code> 조건은 아래처럼 3단계로 나눠 바꿀 수 있어요. 리소스를 만들거나 태그를 붙일 때 요청에 담아 보내는 태그(<code>aws:RequestTag</code>)는 이 절차에서 다루지 않아요. 요청에 새 이름만 담아 보내면 옛 이름을 확인하는 규칙으로는 막을 수 없어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🪜 태그 키를 무중단으로 바꾸는 3단계</div>
-  <b>1단계</b>: default_tags 에 <code>env</code> 와 <code>Environment</code> 를 <b>둘 다</b> 달고 apply 합니다. 이 사이 리소스는 두 키를 모두 가져요<br>
-  <b>2단계</b>: IAM Deny 조건을 두 개로 늘립니다. 옛 키 조건과 새 키 조건을 각각 별도 statement 로 두면, Deny 는 하나만 맞아도 거부되니 자연스럽게 OR 이 돼요<br>
-  <b>3단계</b>: 모든 리소스에 새 키가 붙은 걸 확인한 뒤, 옛 키 태그와 옛 키 조건을 같은 PR 에서 떼어냅니다<br>
-  전환 기간에는 옛 키와 새 키 어느 쪽으로도 Deny가 적용되도록 유지해요.
+  <div class="obsv-ct">🪜 기존 리소스의 태그와 접근 규칙을 함께 바꾸는 방법</div>
+  <b>1단계</b> 리소스에 기본으로 붙일 태그를 정하는 <code>default_tags</code>에 <code>env</code>와 <code>Environment</code>를 같은 환경 값으로 적고 적용해요.<br>
+  <b>2단계</b> 변경을 적용하는 역할의 정책과 하위 역할의 권한 상한을 모두 고쳐요. 양쪽 다 옛 태그를 확인하는 <code>Deny</code>는 그대로 두고 새 태그를 확인하는 <code>Deny</code>를 따로 추가해요. 이렇게 규칙을 나누면 둘 중 하나만 맞아도 요청을 거부해요.<br>
+  <b>3단계</b> 모든 대상 리소스에서 두 태그의 환경 값이 같은지 확인해요. AWS에서 적용 역할의 정책과 하위 역할의 권한 상한 양쪽에 새 <code>Deny</code>가 반영됐는지도 확인해요. 그 뒤에 같은 PR에서 옛 태그와 그 태그를 쓰는 규칙을 함께 지워요.
 </div>
 
-<p>당시에는 실제 AWS 리소스가 거의 없어 피해 가능성은 낮았어요. 그래도 적용 순서만으로 공백을 피할 수 있다는 판단은 잘못됐습니다.</p>
+<p>당시에는 AWS에 실제로 만든 리소스가 거의 없어서 피해 가능성이 낮다고 봤어요. 그래도 순서만 정하면 접근을 막을 수 있다고 판단한 건 잘못이었어요.</p>
 
-<h2>3. boundary 파일의 조건을 빠뜨렸어요</h2>
+<h2>3. 하위 역할의 권한을 정하는 파일에 env가 남았어요</h2>
 
-<p>전환 과정의 공백과 별개로, 코드에도 누락이 있었어요. 태그 키를 조건으로 참조하는 파일은 두 개였는데 한 파일만 고쳤습니다.</p>
+<p>두 변경을 다 적용해도 남을 문제가 하나 더 있었어요. 태그 키를 바꾼 커밋 <code>815de6b</code>에서 IAM 정책 파일 두 개 중 하나만 고쳤어요.</p>
 
 <div class="obsv-code">bootstrap/iam.tf            ← 고쳤다
   DenyOtherEnvironmentResources   aws:ResourceTag/Environment
@@ -96,15 +100,15 @@ Deny 조건            StringEquals  aws:ResourceTag/env = ["prod"]
 bootstrap/iam-boundary.tf   ← 빠뜨렸다
   DenyOtherEnvironmentResources   aws:ResourceTag/env</div>
 
-<p>빠뜨린 파일은 permissions boundary를 정의해요. apply 역할이 새 IAM 역할을 만들 때 반드시 붙이도록 한 권한 상한입니다. 6편의 두 겹 차단 중 첫 번째는 apply 역할 자신의 권한을 제한하고, 두 번째는 그 역할이 만드는 하위 역할에도 같은 환경 격리를 적용해요.</p>
+<p><code>iam.tf</code>에서는 Terraform으로 변경을 적용할 때 쓰는 역할의 권한을 제한해요. 여기에선 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html">리소스에 이미 붙은 태그와 요청에 담긴 태그</a>를 각각 확인해요. 그래서 <code>aws:ResourceTag</code>와 <code>aws:RequestTag</code> 뒤에 붙는 태그 이름을 둘 다 <code>Environment</code>로 바꿨어요.</p>
 
-<p>태그 변경 뒤 이 저장소에서 만드는 리소스에는 <code>env</code> 태그가 없었어요. boundary의 Deny는 계속 옛 키를 참조했으므로 하위 역할의 환경 격리에 쓰던 조건이 적용되지 않았습니다. 이 누락은 다음 날 발견했어요.</p>
+<p>이 역할로 새 역할을 만들 때는 <code>iam-boundary.tf</code>에 정의한 권한 상한을 꼭 붙이도록 해 뒀어요. <a href="https://dding-shark.tistory.com/474">6편</a>에서 소개한 두 번째 보호 장치가 바로 이 권한 상한이에요. 그런데 여기엔 <code>env</code>가 남아서 새 태그만 붙은 리소스라면 하위 역할의 접근을 이 규칙으로 막을 수 없었어요.</p>
 
-<p>태그를 바꾼 커밋 메시지에도 이 위험을 적어 두었어요.</p>
+<p>태그를 바꿀 때 커밋 메시지에는 이렇게 적어 뒀어요.</p>
 
 <p><i>"주의: env 태그는 장식이 아니라 IAM Deny 조건이 참조하는 값이다. 키만 바꾸면 그 가드가 조용히 무력화되므로 함께 교체한다."</i></p>
 
-<p>위험을 알고도 참조 파일 하나를 빠뜨렸어요. 같은 설명을 다시 읽는 것보다, 선언한 태그 키와 IAM에서 참조하는 키를 함께 확인할 방법이 필요했습니다.</p>
+<p>태그와 정책을 함께 고쳐야 한다는 걸 알고도 파일 하나를 놓쳤어요. 다음 날 <code>c6226ae</code>에서 빠뜨린 조건을 고치면서 다른 파일에도 옛 이름이 남았는지 자동으로 검사하기로 했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 332" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -127,14 +131,14 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
 <g font-family="'Nanum Pen Script', cursive" text-anchor="middle" fill="#3d3a34">
 <text x="122" y="72" font-size="17">리소스에 붙은 태그</text>
 <text x="353" y="72" font-size="17">IAM Deny 조건</text>
-<text x="582" y="84" font-size="19" fill="#2e6b41">매치 → 차단됨 ✅</text>
+<text x="582" y="84" font-size="19" fill="#2e6b41">조건 일치 → 거부 ✅</text>
 <text x="122" y="210" font-size="17">리소스에 붙은 태그</text>
-<text x="353" y="210" font-size="17">boundary 의 Deny</text>
-<text x="582" y="215" font-size="19" fill="#b3502f">매치 없음 → 거부 안 함</text>
+<text x="353" y="210" font-size="17">권한 상한의 Deny</text>
+<text x="582" y="215" font-size="19" fill="#b3502f">이 Deny는 적용 안 됨</text>
 <text x="582" y="238" font-size="14" fill="#8a8272">조건 불일치 오류 없음</text>
 <g text-anchor="start" font-size="19">
-<text x="30" y="34" fill="#4a7fb5">리네임 전</text>
-<text x="30" y="174" fill="#b3502f">리네임 후: 한 파일을 빠뜨린 채로</text>
+<text x="30" y="34" fill="#4a7fb5">태그 이름 변경 전</text>
+<text x="30" y="174" fill="#b3502f">변경 후 · 권한 상한에는 옛 이름이 남았다</text>
 </g>
 <g font-family="Menlo, monospace" font-size="12.5">
 <text x="122" y="97">env = prod</text>
@@ -147,23 +151,23 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 태그 이름을 바꾼 뒤 boundary에 남은 옛 키는 조건에 매치되지 않아요</div>
+<div class="obsv-figcap">그림 1. 하위 역할의 정책은 여전히 env를 찾는데 리소스에는 Environment만 붙어 있어요.</div>
 
-<h2>4. 변경 목록 밖에 남은 참조도 확인해야 해요</h2>
+<h2>4. 고치지 않은 파일은 PR의 변경 목록에도 없었어요</h2>
 
-<p><code>grep -rn "aws:.*Tag/" .</code>로 찾으면 세 곳 중 하나만 소문자라는 걸 확인할 수 있었어요. 하지만 이번 리뷰에서는 그 참조를 찾지 못했습니다.</p>
+<p>리뷰할 때는 주로 PR에서 바뀐 줄을 모아 보여 주는 화면(diff)을 봤어요. 제가 손대지 않은 <code>iam-boundary.tf</code>는 변경 목록에 아예 안 나왔어요.</p>
 
-<p>리뷰에서 주로 확인한 것은 diff였어요. 누락된 <code>iam-boundary.tf</code>는 PR의 변경 파일 목록에 없었기 때문에, 바뀐 줄만 검토해서는 찾기 어려웠습니다.</p>
+<p>검사기를 추가하기 전인 <code>815de6b</code> 시점의 코드로 누락을 찾아볼게요. 저장소 최상위 폴더에서 <code>grep -rn "aws:.*Tag/" .</code>로 하위 폴더까지 검색해 보면 돼요. 검색 결과에서 IAM 조건 세 곳을 골라 <code>/</code> 뒤를 비교하면 두 곳은 <code>Environment</code>인데 한 곳만 <code>env</code>예요.</p>
 
-<p>diff에는 실제 바뀐 내용이 표시돼요. 함께 바뀌어야 하는 참조가 남았는지 확인하려면 변경 목록 밖의 파일도 검색해야 합니다.</p>
+<p>PR을 검토할 때마다 직접 검색하는 대신, 코드를 올리면 자동으로 돌리는 검사(CI)에 이 비교를 넣었어요.</p>
 
-<p>이 확인을 PR마다 반복할 수 있도록 저장소 전체를 읽는 스크립트를 CI에 추가했어요.</p>
+<h2>5. 옛 키를 다시 넣자 검사 결과에 제가 빠뜨린 파일이 떴어요</h2>
 
-<h2>5. 옛 키를 넣어 검사기가 실패하는지 확인했어요</h2>
+<p>수정 PR에 추가한 <code>scripts/check-tag-key-consistency.py</code>는 Terraform의 AWS 설정에서 <code>default_tags</code>에 적어 둔 환경 태그 이름을 먼저 찾아요. 그런 다음 저장소의 <code>.tf</code> 파일을 훑어 <code>aws:ResourceTag/</code>와 <code>aws:RequestTag/</code> 뒤에 적힌 이름을 모아요. 기본 태그 이름과 다르면 검사를 실패로 처리해요. AWS에 접속할 필요가 없어서 PR에서 코드만 읽고 검사하는 <code>static</code> 작업에 넣었어요.</p>
 
-<p>수정 PR에 <code>scripts/check-tag-key-consistency.py</code>를 추가했어요.</p>
+<p>직접 확인하려면 검사기를 추가한 <code>c6226ae</code> 시점의 코드를 별도 폴더에 준비해요. 그 폴더 최상위에서 먼저 <code>python3 scripts/check-tag-key-consistency.py</code>를 실행해요. 그런 다음 <code>bootstrap/iam-boundary.tf</code>에서 <code>aws:ResourceTag/Environment</code> 한 곳만 <code>aws:ResourceTag/env</code>로 바꾸고 같은 명령을 다시 실행해 보세요.</p>
 
-<p>provider의 <code>default_tags</code>에 선언된 환경 태그 키를 기준으로 삼았어요. 저장소의 <code>.tf</code> 파일에서 <code>aws:ResourceTag/</code>와 <code>aws:RequestTag/</code> 참조를 모아 선언된 키와 비교하고, 다르면 실패하게 했습니다. AWS 자격증명 없이 실행할 수 있어서 PR의 static 검사 잡에 넣었어요.</p>
+<p>저도 검사기가 이 누락을 잡는지 확인하려고 <span class="obsv-mark">하위 역할의 조건을 일부러 옛 키로 되돌렸어요.</span> 그러자 검사가 실패하면서 어느 파일에서 어떤 이름을 고쳐야 하는지 나왔어요.</p>
 
 <div class="obsv-code">::error::IAM 조건이 참조하는 태그 키가 실제 태그 키(Environment)와 다르다.
 ::error::이 Deny 는 매치되지 않아 조용히 무력화된다
@@ -171,21 +175,15 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
   bootstrap/iam-boundary.tf: aws:...Tag/env
       -&gt; aws:...Tag/Environment 여야 한다</div>
 
-<p>위 검사 메시지의 로그 설명도 범위를 좁혀 읽어야 해요. IAM 조건이 일치하지 않았다는 별도 오류가 생기지 않는다는 뜻이며, 허용된 API 요청이 CloudTrail 등에 기록되지 않는다는 뜻은 아니에요. API별 기록 설정은 따로 확인해야 합니다.</p>
+<p>당시 메시지에 적은 “거부되지 않은 요청은 로그를 남기지 않는다”는 말은 틀렸어요. 따로 남지 않는 건 이 조건이 맞지 않았다는 오류예요. 프로그램에서 AWS에 작업을 요청할 때는 API를 써요. IAM이 허용한 API 요청도 AWS의 활동 기록 서비스인 CloudTrail에 남을 수 있어요. <a href="https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-events.html">CloudTrail 이벤트 종류</a>와 해당 API의 기록 설정을 따로 확인해야 해요.</p>
 
-<p>검사기를 만든 뒤에는 <span class="obsv-mark">일부러 옛 키로 되돌려 검사가 실패하는지 확인했어요.</span> 정규식이 실제 선언과 참조를 찾지 못하면 검사 실행 자체는 성공할 수 있기 때문이에요. 8편에서도 네 개의 검사가 통과했지만 apply 잡이 실행되지 않았으므로, 통과 결과만으로 의도한 동작을 확인했다고 볼 수는 없었어요.</p>
+<p>일부러 틀린 이름을 넣어 본 데는 이유가 있어요. 코드에서 특정한 모양의 문자열을 찾는 정규식이 파일 구조와 맞지 않으면 비교할 이름을 못 찾고도 위반이 0건이라고 나올 수 있거든요. 그래서 태그 선언을 하나도 못 찾았을 때도 검사가 실패하도록 했어요.</p>
 
-<p>태그 선언을 하나도 찾지 못할 때도 실패하도록 했어요. 파일 구조가 바뀌어 정규식이 맞지 않는 경우를 위반 0건으로 처리하지 않기 위해서예요.</p>
+<h2>6. 코드에서 이름이 맞아도 실제 정책은 따로 확인해야 해요</h2>
 
-<h2>6. 여러 파일에 있는 설정을 함께 검사해요</h2>
+<p>이날 확인한 세 문제는 모두 여러 곳에 적힌 설정을 일부만 고쳐서 생겼어요. <a href="https://dding-shark.tistory.com/477">8편</a>에서는 같은 자동화 작업을 부르는 두 곳 중 한 곳의 권한만 고쳤어요. PR 검사 네 개가 다 통과했는데도 변경을 적용할 작업은 실행되지 않았어요. <a href="https://dding-shark.tistory.com/479">9편</a>에서는 Terraform이 리소스 상태를 저장하는 경로를 바꾸고 IAM 정책에는 예전 잠금 파일 이름을 남겨 뒀어요. 상태 파일을 읽을 수는 있었는데 AWS가 잠금 요청만 거부했어요.</p>
 
-<p>이날 확인한 세 문제는 모두 같은 설정이 여러 곳에 있었는데 일부만 고쳤다는 공통점이 있었어요.</p>
-
-<p>8편에서는 재사용 워크플로 호출부 두 곳 중 하나만 권한을 고쳐, 검사에 통과한 PR의 apply 잡이 실행되지 않았어요. 9편에서는 backend의 state 키를 바꾸고 IAM 정책의 잠금 파일 이름을 그대로 두어 읽기는 되고 잠금만 거부됐습니다. 이번에는 태그 키를 참조하는 파일 둘 중 하나만 고쳤고요.</p>
-
-<p>세 문제 모두 변경한 파일만 확인해서는 다른 파일에 남은 설정을 찾기 어려웠어요. 이번 태그 키 검사는 여러 파일에 나뉜 선언과 참조를 비교하는 방식으로 그 누락을 확인해요.</p>
-
-<p>환경 태그 키는 아래처럼 파일 여섯 개의 여덟 곳에 있었어요. 선언과 참조를 먼저 찾아 놓으면 수정 범위와 검사 범위를 함께 정할 수 있어요.</p>
+<p>이번에는 파일 여섯 개를 통틀어 환경 태그 이름을 쓴 곳이 여덟 군데였어요. 기본 태그를 선언한 다섯 곳과 IAM에서 그 이름을 쓰는 세 곳이에요. 변경 목록만 보면 그중 어디를 빠뜨렸는지 알기 어려워서 검사할 때는 두 쪽을 모두 찾아 비교했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 438" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -204,8 +202,8 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
 </g>
 <path d="M27 282Q350 278 673 283Q677 336 672 390Q350 395 29 390Q23 336 27 282Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="9 6" stroke-linejoin="round"/>
 <g font-family="'Nanum Pen Script', cursive" fill="#3d3a34">
-<text x="25" y="30" font-size="21">환경 태그 키가 적혀 있는 곳: 파일 여섯 개, 자리 여덟 곳</text>
-<text x="25" y="270" font-size="20" fill="#8a8272">같은 날, 같은 모양으로 세 번</text>
+<text x="25" y="30" font-size="21">환경 태그 이름을 쓴 곳은 파일 여섯 개에 총 여덟 군데</text>
+<text x="25" y="270" font-size="20" fill="#8a8272">같은 날 세 번이나 관련 설정을 일부만 고쳤다</text>
 <g font-family="Menlo, monospace" font-size="12.5">
 <text x="80" y="76">envs/dev/providers.tf</text>
 <text x="80" y="104">envs/prod/providers.tf</text>
@@ -224,8 +222,8 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
 <text x="400" y="217" font-size="16.5" fill="#b3502f">Deny 조건 1곳 · 안 고침</text>
 <g font-size="16.5">
 <text x="48" y="312">8편 · 재사용 워크플로 권한: 호출부 두 곳 중 한 곳만 고침</text>
-<text x="48" y="342">9편 · state 키 레이아웃: backend 는 고치고 IAM 정책은 그대로</text>
-<text x="48" y="372" fill="#b3502f">10편 · 환경 태그 키: 파일 두 개 중 한 개만 고침</text>
+<text x="48" y="342">9편 · state 저장 경로는 바꾸고 IAM 정책의 잠금 파일 이름은 그대로 뒀다</text>
+<text x="48" y="372" fill="#b3502f">10편 · 환경 태그 이름을 IAM 정책 파일 두 개 중 하나에서만 고쳤다</text>
 </g>
 <text x="350" y="424" font-size="20" text-anchor="middle" fill="#b3502f">태그 선언과 IAM 참조가 일치하는지 검사한다</text>
 </g>
@@ -233,12 +231,14 @@ bootstrap/iam-boundary.tf   ← 빠뜨렸다
 </div>
 <div class="obsv-figcap">그림 2. 태그 선언뿐 아니라 IAM 조건에서 참조하는 키까지 함께 확인해요</div>
 
-<p>다만 고친 파일은 <code>bootstrap/</code>에 있어요. 9편에서 설명했듯 CI의 apply 대상이 아니므로, 머지 뒤에 자격증명을 가진 사람이 로컬에서 apply해야 실제 정책에 반영됩니다. 코드 수정과 실제 적용은 구분해서 확인해야 해요.</p>
+<p>그런데 <a href="https://dding-shark.tistory.com/479">9편에서 설명한 대로</a> <code>bootstrap/</code>은 CI에서 변경을 자동으로 적용하는 대상에서 빠져 있었어요. PR을 합친 뒤에도 AWS 자격 증명이 있는 사람이 로컬에서 <code>apply</code>를 해야 정책이 바뀌어요. 당시 기록으로 확인할 수 있는 건 코드 수정과 검사 결과까지예요. 실제 AWS 정책에 언제 반영됐는지는 알 수 없어요.</p>
+
+<p><a href="https://dding-shark.tistory.com/483">11편</a>에서는 AWS의 파일 저장 서비스인 S3의 기본 암호화 설정을 바꿔요. 그런데 그 뒤에 새로 올린 Terraform 상태 파일도 예전과 같은 방식으로 암호화됐어요. 왜 그랬는지 살펴봐요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  태그 키를 바꾸면서 boundary의 IAM 조건 한 곳을 빠뜨렸고, 다음 날 옛 키를 새 키로 고쳤어요. 재발을 막기 위해 태그 선언과 IAM 참조를 비교하는 CI 검사를 추가하고, 옛 키를 넣었을 때 실패하는지도 확인했습니다.<br><br>
-  bootstrap 정책은 머지만으로 적용되지 않아요. 실제 환경에 반영하려면 로컬 apply가 필요합니다.
+  환경 태그를 <code>env</code>에서 <code>Environment</code>로 바꿀 때 하위 역할의 접근을 막는 조건 한 곳을 놓쳤어요. 옛 태그가 없으면 <code>StringEquals</code>가 거짓이 돼서 이 조건으로는 접근을 막을 수 없어요.<br><br>
+  다음 날 조건을 고치고 변경 목록 밖의 파일까지 훑어 태그 이름을 대조하는 검사를 추가했어요. 옛 키를 다시 넣자 예상대로 검사가 실패했어요. 실제 정책이 바뀌었는지 알려면 <code>bootstrap/</code>을 로컬에서 적용한 결과까지 확인해야 해요.
 </div>
 
 </div>

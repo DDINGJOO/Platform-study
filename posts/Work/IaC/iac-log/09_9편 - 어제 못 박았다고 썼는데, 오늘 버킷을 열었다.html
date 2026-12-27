@@ -1,5 +1,5 @@
 <!-- tags: S3 backend, state lock, IAM 정책, bootstrap -->
-<!-- lead: Terraform plan의 잠금 권한을 파일명 하나로 제한하자 새 스택에서 AccessDenied가 났어요. bootstrap을 수동으로 apply해야 하는 절차까지 검토한 뒤, 읽기와 잠금 권한을 넓히고 state 쓰기 제한은 유지했어요. -->
+<!-- lead: Terraform으로 변경 계획을 세우다가 새 스택의 잠금 파일을 만들지 못했어요. 파일 이름이 바뀔 때마다 사람이 직접 권한을 고쳐야 해서 잠금 파일은 버킷 어디에나 쓸 수 있게 하되, 상태 파일은 덮어쓸 수 없게 했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -27,19 +27,26 @@
   <b>9편. 새 스택의 잠금 오류로 plan IAM 권한을 넓힌 이유</b> &larr; 지금 이 글
 </div>
 
-<p>어제 이 시리즈 5편에서는 잠금 파일 이름을 IAM 정책에 직접 지정했어요. <span class="obsv-mark">"파일 이름 한 개 차이로 계획만 세우는 역할과 바꿀 수 있는 역할이 갈려요."</span>라고 설명하며, 이 정책을 최종 형태라고 적었습니다.</p>
+<p>알림 설정을 따로 관리하려고 새 스택을 만들었어요. 스택은 Terraform으로 한꺼번에 관리하는 인프라 묶음이에요. 그런데 무엇이 달라질지 미리 계산하는 <code>terraform plan</code>부터 막혔어요. 기존 스택과 같은 경로에 상태 파일을 뒀는데도 잠금 파일을 만들 권한이 없다고 나왔어요.</p>
 
-<p>그 글을 올린 다음 날, 같은 정책을 두 번 넓혔어요. 낮 12시 54분에는 프리픽스 단위로 넓혔고, 오후 3시 30분에는 버킷 전체로 넓혔습니다. 두 커밋 사이는 두 시간 반 남짓입니다.</p>
+<p>Terraform이 관리하는 자원의 상태를 기록한 파일을 state라고 해요. 저는 AWS의 저장 서비스인 S3 버킷에 이 파일을 두고 <code>use_lockfile = true</code>로 잠금을 켰어요. 그래서 plan을 실행하면 state 옆에 잠금 파일이 생겨요. Terraform이 변경 사항을 계산하는 동안에는 같은 잠금 파일을 쓰는 다른 작업이 이 state를 바꿀 수 없어요.</p>
 
-<p>잠금 파일에만 쓰기를 허용한다는 의도는 유지했어요. 다만 파일명을 하나로 고정한 정책은 새 스택을 추가할 때마다 수정해야 했고, 그 수정은 수동 apply가 필요했어요. 접근 범위와 정책을 유지하는 절차를 함께 검토하게 됐습니다.</p>
+<p>어제는 AWS에서 누가 무엇을 할 수 있는지 정하는 IAM 정책에 잠금 파일 이름을 하나만 적었어요. <a href="https://dding-shark.tistory.com/473">5편</a>에서는 이 정책을 최종안이라고 썼는데 바로 다음 날 두 번이나 고쳤어요. <span class="obsv-mark">새 잠금 파일 이름을 하나 더 적어도 됐는데, 왜 plan 역할로 버킷 전체를 읽고 어느 경로에서든 잠금 파일을 만들거나 지울 수 있게 했을까요?</span></p>
 
-<h2>1. 잠금 파일 하나에만 쓰기를 허용한 정책</h2>
+<div class="obsv-callout">
+  <div class="obsv-ct">이번 글에서 다룰 것</div>
+  &bull; 같은 경로에서 state는 읽는데 왜 잠금 파일은 못 만들었을까요?<br>
+  &bull; 정책을 한 줄 고칠 때마다 누가 직접 적용해야 했을까요?<br>
+  &bull; 그래도 어떤 파일은 덮어쓸 수 없고, 언제 다시 권한을 좁혀야 할까요?
+</div>
 
-<p>5편에서는 <code>terraform plan</code>도 state 잠금 파일(<code>&lt;state 키&gt;.tflock</code>)을 만들고 지우므로 읽기 전용 권한만으로 실행할 수 없다고 설명했어요. <code>ReadOnlyAccess</code>만 부여하면 잠금에서 실패하고, 이를 피하려고 <code>-lock=false</code>를 계속 사용할 우려가 있었어요. 그래서 인프라 전반은 읽되, 쓰기는 잠금 파일에만 허용했습니다.</p>
+<h2>1. state를 보호하려고 잠금 파일 하나에만 쓰기를 허용했어요</h2>
 
-<p>당시에는 쓰기 권한의 대상을 잠금 파일 하나로 지정했어요. 프리픽스를 <code>env/{환경}/*</code>로 지정하면 같은 경로의 <code>terraform.tfstate</code>까지 덮어쓸 수 있으니, 쓰기를 허용할 파일 이름을 직접 적었습니다. 프리픽스는 S3 객체 키에서 경로 앞부분을 뜻해요.</p>
+<p>당시에는 계획을 세우는 plan 역할과 그 계획대로 인프라를 바꾸는 apply 역할을 나눴어요. 그런데 plan 역할에 읽기 전용 정책인 <code>ReadOnlyAccess</code>만 주면 잠금 파일을 만들거나 지울 수 없어요. 권한 오류가 날 때마다 제가 <code>-lock=false</code>로 잠금을 건너뛸까 봐 잠금 파일에는 쓰기를 허용했어요.</p>
 
-<p>이 정책은 state 본문에 대한 쓰기를 막았어요. 하지만 환경마다 잠금 파일 이름이 하나라는 전제도 함께 두고 있었고, 새 스택을 추가하면서 그 제약이 드러났습니다.</p>
+<p>S3에서 파일을 가리키는 이름을 키라고 해요. 키의 앞부분을 프리픽스라고 하는데, 여기서는 <code>env/{환경}/</code>처럼 여러 키 앞에 공통으로 붙는 경로를 뜻해요. <a href="https://developer.hashicorp.com/terraform/language/backend/s3#s3-bucket-permissions">Terraform의 S3 잠금 설정 문서</a>를 보면 잠금 파일의 키는 state 키에 <code>.tflock</code>을 붙인 <code>&lt;state 키&gt;.tflock</code>이에요.</p>
+
+<p>가령 <code>env/{환경}/*</code>에 쓰기를 허용하면 잠금 파일과 같은 경로에 있는 <code>terraform.tfstate</code>까지 덮어쓸 수 있어요. 그래서 그 아래의 <code>terraform.tfstate.tflock</code>만 쓰게 했어요. 환경마다 state를 하나씩 쓸 때는 이걸로 충분했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 292" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -50,16 +57,16 @@
 </defs>
 <g font-family="'Nanum Pen Script', cursive" stroke-linecap="round" stroke-linejoin="round">
 
-<text x="22" y="46" font-size="20" fill="#4a7fb5">1단계 · 어제: 명시했다</text>
-<text x="256" y="46" font-size="20" fill="#c07f18">2단계 · 오늘 12:54</text>
-<text x="490" y="46" font-size="20" fill="#2e6b41">3단계 · 오늘 15:30</text>
+<text x="22" y="46" font-size="20" fill="#4a7fb5">1단계 · 전날 정책</text>
+<text x="256" y="46" font-size="20" fill="#c07f18">2단계 · 12:54 커밋</text>
+<text x="490" y="46" font-size="20" fill="#2e6b41">3단계 · 15:30 커밋</text>
 
 <path d="M22 63 C 90 60, 150 66, 210 62 C 213 90, 212 122, 210 150 C 150 153, 90 147, 23 151 C 20 120, 23 90, 22 63 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
 <path d="M256 62 C 320 59, 384 65, 444 61 C 447 90, 446 122, 444 150 C 384 153, 320 147, 257 151 C 254 120, 257 90, 256 62 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6"/>
 <path d="M490 63 C 554 60, 618 66, 678 62 C 681 90, 680 122, 678 150 C 618 153, 554 147, 491 151 C 488 120, 491 90, 490 63 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.8"/>
 
 <text x="36" y="94" font-size="21" fill="#3d3a34">파일 이름 하나 🔒</text>
-<text x="270" y="94" font-size="21" fill="#3d3a34">프리픽스 안의 잠금</text>
+<text x="270" y="94" font-size="21" fill="#3d3a34">환경별 잠금 파일</text>
 <text x="504" y="94" font-size="21" fill="#3d3a34">버킷 전체</text>
 
 <g font-family="Menlo, monospace" font-size="11" fill="#8a8272">
@@ -75,52 +82,52 @@
 
 <g font-size="17" fill="#8a8272">
 <text x="22" y="180">변경 이유 → 새 스택</text>
-<text x="256" y="180">변경 이유 → 정책 수정에</text>
-<text x="256" y="200">사람 한 명이 필요했다</text>
+<text x="256" y="180">정책을 적용할 사람은</text>
+<text x="256" y="200">사실상 한 명뿐이었다</text>
 <text x="490" y="180" fill="#2e6b41">남긴 제한 → 확장자 .tflock</text>
 <text x="490" y="200" fill="#2e6b41">apply 역할은 어제 그대로</text>
 </g>
 <text x="22" y="200" font-family="Menlo, monospace" font-size="10" fill="#8a8272">env/{환경}/alerting.tfstate</text>
 
 <path d="M22 222 C 240 219, 460 225, 678 221" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="1 7"/>
-<text x="22" y="250" font-size="20" fill="#b3502f">넓어진 건 plan 의 읽기와 잠금뿐: apply 의 쓰기 경계는 안 건드렸다</text>
+<text x="22" y="250" font-size="20" fill="#b3502f">plan의 읽기와 잠금 파일 쓰기 범위를 넓혔다. apply의 쓰기 범위는 그대로다</text>
 <text x="22" y="276" font-size="17" fill="#8a8272">state 쓰기 제한은 유지했다. 잠금 파일 하나만 허용하던 방식은 바꿨다</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. 두 차례에 걸친 plan 권한 변경과 변경 이유</div>
 
-<h2>2. 새 스택에서 잠금 파일 생성이 거부됐어요</h2>
+<h2>2. state는 읽을 수 있었지만 새 잠금 파일 이름은 정책에 없었어요</h2>
 
-<p>알럿 감지 체계를 별도 스택으로 추가하면서 state도 따로 만들었어요. 새 state 키는 <code>env/{환경}/alerting.tfstate</code>였고 잠금 파일 이름은 <code>alerting.tfstate.tflock</code>이 됐어요. 정책에 허용한 <code>terraform.tfstate.tflock</code>과 달라서 잠금 파일을 만들지 못했습니다.</p>
+<p>처음 설계 문서에 적어 둔 state 키는 <code>alerting/terraform.tfstate</code>였어요. 그런데 읽기 정책에서 허용한 경로는 <code>env/{환경}/*</code>였어요. 그래서 키를 <code>env/{환경}/alerting.tfstate</code>로 바꿨어요. 이 경로에서 plan을 돌리자 다음 오류가 났어요.</p>
 
 <div class="obsv-code">Error acquiring the state lock
   Error message: operation error S3: PutObject,
   api error AccessDenied</div>
 
-<p>state 읽기는 <code>env/{환경}/*</code>에 허용돼 있어 통과했지만, 잠금 파일을 만드는 요청은 거부됐어요. 첫 줄의 <code>Error acquiring the state lock</code>만 보면 다른 실행이 잠금을 사용 중이거나 이전 잠금이 남았는지부터 확인하기 쉬워요. 여기서는 아래에 나온 <code>PutObject AccessDenied</code>가 진단에 필요했습니다. S3 객체 생성 권한이 거부됐다는 뜻이에요.</p>
+<p>첫 줄에는 잠금을 얻지 못했다고만 나와요. 다른 실행이 이미 잠갔는지, 이전 실행이 남긴 잠금이 있는지부터 살펴볼 수도 있는데 이번에는 그 아래 두 줄에 원인이 있었어요. S3에 파일을 쓰는 <code>PutObject</code> 요청을 보냈더니 권한이 없다는 <code>AccessDenied</code>가 돌아왔어요.</p>
 
-<p>그전에 state 경로를 정할 때도 확인을 빠뜨렸어요. 원래 설계 문서의 알럿 state 키는 <code>alerting/terraform.tfstate</code>였는데, 이 프리픽스는 기존 권한 범위 밖이었어요. 그래서 <code>env/{환경}/</code> 아래로 옮기면서 프리픽스가 같으면 기존 권한을 그대로 쓸 수 있다고 판단했습니다.</p>
+<p>새 state 키에 <code>.tflock</code>을 붙이면 파일 이름이 <code>alerting.tfstate.tflock</code>이 돼요. 읽기는 <code>env/{환경}/*</code>에 허용했으니 state를 읽을 수 있었지만 쓰기는 <code>terraform.tfstate.tflock</code>에만 허용했어요. 경로를 옮겨도 잠금 파일 이름은 달랐어요.</p>
 
-<p>읽기 권한은 프리픽스 단위였지만 잠금 파일의 쓰기 권한은 파일명 단위였어요. 읽기와 쓰기에 서로 다른 제한이 있다는 점을 놓쳤습니다. 알럿 스택 ADR의 결정 2에도 <i>"프리픽스만 보고 권한 변경 없이 된다고 판단한 것이 틀렸다."</i>라고 남겼어요.</p>
+<p>저는 읽기 권한만 보고 쓰기 권한도 그대로 쓸 수 있다고 생각했어요. 설계 결정을 적어 두는 문서(ADR)에도 이 실수를 남겼어요. 알림 스택 ADR의 결정 2에 <i>"프리픽스만 보고 권한 변경 없이 된다고 판단한 것이 틀렸다."</i>라고 적었어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 잠금 에러를 만나면 볼 순서</div>
-  <code>Error acquiring the state lock</code> 은 잠금 획득에 실패했다는 뜻이에요. 아래 API 오류로 원인을 확인해요.<br>
-  &bull; <code>ConditionalRequestConflict</code> / <code>Lock Info</code> 가 붙어 있다면 잠금 경합이나 기존 잠금 정보를 확인해요<br>
-  &bull; <code>PutObject AccessDenied</code> 가 붙어 있다면 객체 생성 권한이 거부된 것이므로 IAM 정책을 확인해요<br>
-  &bull; 이 사례처럼 읽기는 되는데 잠금만 안 된다면 잠금 파일 리소스 ARN의 허용 범위도 확인해요
+  <code>Error acquiring the state lock</code> 다음에 나오는 오류부터 읽어 보세요.<br>
+  &bull; <code>ConditionalRequestConflict</code>가 보이면 다른 요청과 겹쳤는지, <code>Lock Info</code>가 있으면 누가 잠갔는지 확인해요.<br>
+  &bull; <code>PutObject AccessDenied</code>라면 state 키 끝에 <code>.tflock</code>을 붙여 보세요.<br>
+  &bull; IAM 정책에서 쓰기를 허용한 대상의 식별자(ARN)에 그 키가 포함되는지 파일 이름 끝까지 대조해요.
 </div>
 
-<h2>3. 정책을 바꿀 때마다 로컬 apply가 필요했어요</h2>
+<h2>3. 정책 한 줄을 고쳐도 한 사람이 직접 적용해야 했어요</h2>
 
-<p>잠금 파일 권한은 정책 한 줄을 수정해 해결할 수 있었어요. 하지만 이 정책을 실제 환경에 반영하는 절차는 자동화돼 있지 않았습니다.</p>
+<p>잠금 파일 이름을 하나 더 적으면 이번 오류는 해결할 수 있었어요. 문제는 코드를 고친 뒤였어요. 코드 변경 요청(PR)이 자동 검사에 통과해도 AWS에 있는 정책은 그대로였거든요.</p>
 
-<p>이 저장소의 <code>bootstrap/</code>은 CI가 쓸 OIDC 역할과 IAM 정책을 담고 있어요. 1편에서 정한 설계에 따라 CI의 apply 대상에서는 제외했어요. CI가 자기 권한과 state 버킷을 직접 변경할 수 있으면, CI가 침해됐을 때 그 권한과 버킷까지 변경할 수 있기 때문이에요.</p>
+<p><a href="https://dding-shark.tistory.com/469">1편</a>에서 자동으로 코드를 검사하고 반영하는 CI를 구성할 때 <code>bootstrap/</code>은 자동 적용 대상에서 뺐어요. CI는 AWS에 접속할 때 OIDC라는 방식으로 신원을 증명해요. 이때 CI가 쓰는 역할과 권한 정책은 <code>bootstrap/</code>에 정의해 뒀어요. CI에 자기 권한과 state 버킷을 수정할 권한까지 주면 CI에 침입한 사람도 둘 다 바꿀 수 있어요.</p>
 
-<p>따라서 IAM 정책을 바꾸면 자격증명을 가진 사람이 로컬에서 apply해야 해요. PR 검사를 통과해도 정책은 반영되지 않아요. 당시 이 작업을 할 자격증명을 가진 사람은 사실상 한 명이었습니다.</p>
+<p>그래서 <code>bootstrap/</code>을 고치면 권한이 있는 사람이 자기 컴퓨터에서 <code>terraform apply</code>를 실행해 AWS에 반영해야 했어요. 당시에는 이 일을 할 수 있는 사람이 사실상 한 명이었어요.</p>
 
-<p>그게 하루에 다섯 번 발생했어요.</p>
+<p>그날 기록을 보면 인프라를 처음 만들 때부터 태그 키를 바꿀 때까지 <code>bootstrap/</code>을 직접 다섯 번 적용했어요. 아래 6번은 아직 계획만 세워 둔 일이라 이 횟수에서 뺐어요.</p>
 
 <div class="obsv-code">1) 최초 생성                                        &mdash;
 2) IAM description 에 한글 → CreateRole 거부        작성 실수
@@ -131,15 +138,15 @@
 6) bootstrap 을 drift 감지에 넣으려면
    plan 역할이 bootstrap/ 프리픽스를 읽어야 함      프리픽스를 좁게 박음  ← 오려던 참</div>
 
-<p>4번과 6번은 state 접근 대상을 제한한 방식에서 생겼어요. 새 잠금 파일명이나 프리픽스를 사용할 때마다 정책 수정과 수동 apply가 필요했습니다. <code>stacks/network</code>, <code>stacks/data</code>도 추가할 예정이어서 같은 절차가 반복될 수 있었어요.</p>
+<p>4번에서는 새 잠금 파일을 만들려다 거부당했어요. 6번은 코드와 실제 설정이 어긋났는지 살피는 드리프트 점검에 <code>bootstrap/</code>도 포함하려고 세운 계획이에요. 읽기를 허용한 경로 목록에 <code>bootstrap/</code>이 빠져 있어서 이 경로를 추가하려고 했어요. 이후에 <code>stacks/network</code>와 <code>stacks/data</code>도 추가할 예정이었어요.</p>
 
-<p>반복 작업 중에는 최신 코드를 받지 않고 apply한 일도 있었어요. ADR 원문에는 이렇게 적었습니다.</p>
+<p>직접 적용하다 보니 최신 코드를 받는 걸 빠뜨린 적도 있어요. 그날 ADR에 이렇게 적었어요.</p>
 
 <p style="border-left:4px solid #b3502f;padding-left:14px;color:#7a3a20;"><i>"오늘 실제로 옛 코드로 apply 해서 <b>0 changed</b> 가 나왔고, 그걸 알아채는 데 왕복 세 번이 걸렸다."</i></p>
 
-<p>당시에는 옛 코드로 apply해서 <code>0 changed</code>를 보고도 변경이 반영되지 않은 이유를 바로 알아채지 못했어요. CI를 다시 실행해 실패를 확인하고 로컬 apply로 돌아오는 일을 세 번 반복했습니다.</p>
+<p><code>0 changed</code>는 제가 실행한 옛 코드대로라면 바꿀 게 없다는 얘기였어요. 새 정책이 AWS에 반영됐다고 볼 수는 없었어요. CI를 다시 돌려 실패를 확인하고 로컬로 돌아오는 일을 세 번이나 하고 나서야 그 차이를 알아챘어요.</p>
 
-<p>정책의 접근 범위뿐 아니라 변경을 반영할 횟수와 수동 작업에서 생기는 실수도 고려해야 했어요.</p>
+
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 392" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -150,7 +157,7 @@
 </defs>
 <g font-family="'Nanum Pen Script', cursive" stroke-linecap="round" stroke-linejoin="round">
 
-<text x="24" y="30" font-size="21" fill="#3d3a34">경계 한 줄을 고치려면 무엇이 필요한가 🧾</text>
+<text x="24" y="30" font-size="21" fill="#3d3a34">IAM 정책 한 줄을 고치면 누가 적용할까? 🧾</text>
 
 <path d="M24 48 C 100 45, 180 51, 250 47 C 253 68, 252 92, 250 112 C 180 115, 100 109, 24 113 C 21 92, 25 68, 24 48 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
 <text x="38" y="80" font-size="21" fill="#3d3a34">IAM 정책 한 줄</text>
@@ -159,16 +166,16 @@
 <path d="M254 80 C 268 78, 284 82, 300 80" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arr9b)"/>
 
 <path d="M306 49 C 390 46, 480 52, 560 48 C 563 70, 562 92, 559 112 C 480 115, 390 109, 307 113 C 304 90, 307 68, 306 49 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-dasharray="8 6"/>
-<text x="320" y="80" font-size="21" fill="#b3502f">CI 가 apply 🚫</text>
-<text x="320" y="102" font-size="16" fill="#8a8272">설계상 막아둔 경로 (1편)</text>
+<text x="320" y="80" font-size="21" fill="#b3502f">CI 자동 적용 금지</text>
+<text x="320" y="102" font-size="16" fill="#8a8272">bootstrap/은 자동 적용에서 제외</text>
 <text x="566" y="74" font-size="16" fill="#8a8272">자기 권한을</text>
 <text x="566" y="94" font-size="16" fill="#8a8272">스스로 못 고친다</text>
 
 <path d="M137 117 C 135 127, 139 138, 137 147" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arr9b)"/>
 
 <path d="M24 153 C 80 150, 140 156, 190 152 C 193 170, 192 190, 190 208 C 140 211, 80 205, 25 209 C 22 190, 25 170, 24 153 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.6"/>
-<text x="40" y="180" font-size="20" fill="#3d3a34">사람 1명 🧑</text>
-<text x="36" y="198" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">자격증명 보유자</text>
+<text x="40" y="180" font-size="20" fill="#3d3a34">담당자 한 명</text>
+<text x="36" y="198" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">AWS 자격 증명 보유</text>
 
 <path d="M194 180 C 203 178, 211 182, 216 180" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arr9b)"/>
 
@@ -179,12 +186,12 @@
 <path d="M404 180 C 413 178, 421 182, 426 180" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arr9b)"/>
 
 <path d="M430 153 C 490 150, 550 156, 600 152 C 603 170, 602 190, 600 208 C 550 211, 490 205, 431 209 C 428 190, 431 170, 430 153 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.6"/>
-<text x="446" y="180" font-size="20" fill="#3d3a34">CI 재실행 확인</text>
-<text x="446" y="198" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">push · 재실행 대기</text>
+<text x="446" y="180" font-size="20" fill="#3d3a34">CI 결과 확인</text>
+<text x="446" y="198" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">CI를 다시 실행</text>
 
 <text x="612" y="184" font-size="18" fill="#8a8272">= 왕복 1회</text>
 
-<text x="24" y="248" font-size="20" fill="#3d3a34">이 왕복이 하루에 다섯 번</text>
+<text x="24" y="248" font-size="20" fill="#3d3a34">이날 직접 적용한 작업 5건</text>
 <g stroke="#b3502f" stroke-width="2.6" fill="none">
 <path d="M240 230 C 242 238, 239 246, 241 254"/>
 <path d="M254 230 C 256 238, 253 246, 255 254"/>
@@ -193,19 +200,19 @@
 <path d="M234 254 C 254 246, 274 238, 292 229"/>
 </g>
 <text x="24" y="272" font-family="Menlo, monospace" font-size="11" fill="#8a8272">최초 생성 · description 문자 제한 · OIDC sub 형식 · 잠금 파일 이름 · 태그 키</text>
-<text x="24" y="294" font-size="18" fill="#c07f18">여섯 번째 변경 필요: bootstrap 을 drift 감지에 넣기</text>
+<text x="24" y="294" font-size="18" fill="#c07f18">여섯 번째 변경 계획 · bootstrap/도 드리프트 점검 대상에 추가</text>
 
 <path d="M24 306 C 200 303, 450 309, 676 305 C 679 325, 678 346, 675 364 C 450 367, 200 361, 25 365 C 22 344, 26 325, 24 306 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
-<text x="40" y="332" font-size="20" fill="#b3502f">다섯 번 중 한 번: 옛 코드로 apply → 0 changed → 알아채는 데 왕복 세 번</text>
-<text x="40" y="354" font-size="16" fill="#8a8272">정책 변경마다 수동 apply가 필요했고, 최신 코드 확인을 빠뜨린 일도 있었다</text>
+<text x="40" y="332" font-size="20" fill="#b3502f">최신 코드를 받지 않아 0 changed → 알아채기까지 세 번 왕복</text>
+<text x="40" y="354" font-size="16" fill="#8a8272">이날 bootstrap/을 직접 다섯 번 적용했다. CI 재확인 총횟수는 알 수 없다</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. bootstrap 정책을 바꾸는 절차와 수동 apply에서 발생한 실수</div>
 
-<h2>4. plan의 읽기와 잠금 권한을 넓혔어요</h2>
+<h2>4. 두 번째 커밋에서 버킷 전체에 읽기를 허용하고 쓰기는 잠금 파일로 한정했어요</h2>
 
-<p>변경한 권한은 plan 역할의 state 읽기와 잠금 파일 쓰기예요.</p>
+<p>낮 12시 54분에 올린 첫 번째 커밋에서는 같은 환경의 <code>env/{환경}/*.tflock</code>에 쓰기를 허용했어요. 두 시간 반 남짓 뒤인 오후 3시 30분에는 버킷 전체에서 파일과 목록을 읽고 어느 경로에서든 잠금 파일을 만들거나 지울 수 있도록 정책을 고쳤어요. 아래는 두 번째 커밋의 변경 내역이에요. 이 정책을 언제 AWS에 적용했고 이후 plan이 통과했는지는 당시 기록으로 확인할 수 없어요.</p>
 
 <div class="obsv-code"># plan 역할 &mdash; 넓힘
 s3:GetObject                  env/{환경}/*        →  {버킷}/*
@@ -215,32 +222,31 @@ s3:ListBucket                 prefix 조건         →  조건 없음
 # apply 역할 &mdash; 그대로
 s3:PutObject + s3:DeleteObject env/{환경}/*        (안 건드림)</div>
 
-<p>정책 문의 이름도 바꿨어요. <code>ReadOwnState</code>는 <code>ReadAnyState</code>로, <code>WriteOwnLockfile</code>은 <code>WriteLockfiles</code>로, <code>ListOwnPrefix</code>는 <code>ListBucket</code>으로 변경했습니다. 각 환경의 프리픽스에 한정하던 plan 접근을 버킷 전체로 넓힌 것에 맞춘 이름이에요.</p>
+<p>당시 plan 역할에는 별도로 <a href="https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html">AWS 관리형 정책인 ReadOnlyAccess</a>도 붙어 있었어요. 지금 공개된 이 정책에도 <code>s3:Get*</code>와 <code>s3:List*</code>가 있어요. 그래서 위에 나온 읽기 권한만 보고 처음 정한 알림 경로나 <code>bootstrap/</code>에서 실제로 읽기가 거부됐다고 단정할 수는 없어요.</p>
+<p>정책에서 각 권한에 붙인 이름도 바꿨어요. 파일 읽기는 <code>ReadOwnState</code>에서 <code>ReadAnyState</code>로, 잠금 파일 쓰기는 <code>WriteOwnLockfile</code>에서 <code>WriteLockfiles</code>로 바꿨어요. 목록을 조회할 때도 경로 제한을 풀어서 <code>ListOwnPrefix</code>를 <code>ListBucket</code>으로 고쳤어요.</p>
 
-<p>state 본문에 대한 쓰기 제한은 유지했어요.</p>
 
-<p>apply 역할의 쓰기는 여전히 <code>env/{환경}/*</code> 안에 제한했어요. dev apply 역할이 prod state를 덮어쓰지 못하도록 한 경계예요.</p>
 
-<p>plan의 쓰기 대상도 <code>{버킷}/*.tflock</code>으로 제한했어요. <code>{버킷}/*</code> 전체에 쓰기를 허용하지 않았으므로 <code>.tflock</code>으로 끝나지 않는 state 본문은 plan 역할로 변경할 수 없어요. 5편에서 우려한 state 덮어쓰기를 막기 위한 제한이에요.</p>
+<p>실제로 인프라를 바꾸는 apply 역할은 여전히 자기 환경의 <code>env/{환경}/*</code> 아래에만 쓸 수 있어요. 개발 환경(dev)의 apply 역할로 운영 환경(prod)의 state를 덮어쓸 수 없게 한 거예요.</p>
+
+<p>두 번째 커밋의 정책대로라면 plan 역할은 <code>{버킷}/*</code>를 읽을 수 있지만 쓰거나 지울 수 있는 대상은 <code>{버킷}/*.tflock</code>이에요. <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_resource.html">AWS의 IAM 정책 설명</a>대로 <code>*</code> 자리에 어떤 경로나 파일 이름이 오든 끝은 <code>.tflock</code>이어야 해요. 그래서 <code>alerting.tfstate.tflock</code>은 만들 수 있어도 <code>alerting.tfstate</code>는 덮어쓸 수 없어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">📌 5편의 설명에서 바뀐 부분</div>
-  <b>무효</b> &bull; "쓰기 권한의 대상이 잠금 파일 <u>하나</u>다" &rarr; 이제 버킷 안의 모든 <code>.tflock</code> 이에요<br>
-  <b>무효</b> &bull; "자기 프리픽스 안에서만 읽는다" &rarr; plan 은 이제 버킷 전체를 읽어요<br>
-  <b>무효</b> &bull; "최종 형태는 …입니다" &rarr; 다음 날 정책을 수정했어요<br>
-  <b>유효</b> &bull; state 본문 덮어쓰기 권한까지 넓히지 않도록 확장자 제한을 남겼어요<br>
-  <b>유효</b> &bull; "plan 은 순수 ReadOnly 가 될 수 없다" &rarr; 이 구성은 잠금 파일 쓰기 권한도 필요해요
+  <b>바꾼 부분</b> &bull; 5편에서 최종안이라고 쓴 정책은 다음 날 고쳤어요. 두 번째 커밋의 정책은 plan 역할에 다른 환경의 state 읽기와 잠금 파일 생성·삭제까지 허용해요.<br>
+  <b>유지한 부분</b> &bull; S3 잠금을 쓰려면 plan에도 쓰기 권한이 필요해요. 대신 state 본문을 쓰지 못하도록 확장자를 제한했어요.
 </div>
 
-<p>쓰기 대상을 잠금 파일로 제한한다는 원칙은 유지했고, 그 대상을 파일명 하나에서 확장자가 같은 파일들로 바꿨어요.</p>
 
-<p>읽기 범위를 넓힌 데 따른 위험도 ADR에 남겼어요. 당시에는 state에 시크릿을 넣지 않는다는 전제에 의존했고, 이를 강제할 수단은 없었어요. 이 전제가 지켜지지 않으면 plan 역할이 전 환경의 state를 읽을 수 있는 만큼 시크릿의 노출 범위도 커집니다.</p>
 
-<h2>5. 접근 범위와 함께 검토한 유지 절차</h2>
+<p>잠금 파일을 지울 권한이 있으면 다른 환경에서 누군가 작업하는 도중에도 그 잠금을 풀 수 있어요. 그 사이에 다른 사람이 Terraform을 실행하면 같은 state에 다시 잠금을 걸 수 있어요. 당시 기록에는 이런 사고가 있었다는 내용은 없어요.</p>
+<p>읽기 범위를 넓힐 때 어떤 위험이 있는지는 ADR에 남겼어요. 당시에는 state에 비밀번호 같은 민감한 값(시크릿)을 넣지 않기로 했지만 이를 강제할 수단은 없었어요. 어느 한 환경의 state에라도 시크릿이 들어가면 다른 환경의 plan 역할로도 그 값을 읽을 수 있어요.</p>
 
-<p>처음에는 허용 범위를 얼마나 좁힐 수 있는지에 집중했어요. 파일명까지 지정하면 새 스택을 추가할 때 어떤 절차가 필요한지는 충분히 고려하지 않았습니다.</p>
+<h2>5. 스택을 추가할 때마다 정책을 직접 고치는 수고를 줄이려 했어요</h2>
 
-<p>아래 식은 이 사례의 유지 부담을 설명하기 위해 정리한 것이에요.</p>
+<p>처음에는 plan 역할로 어디까지 접근할 수 있는지만 따졌어요. 이번에는 새 스택을 추가할 때 누가 몇 번이나 정책을 고쳐야 하는지도 따져 봤어요.</p>
+
+<p>잠금 파일 이름을 하나씩 지정했을 때 한 사람이 얼마나 자주 정책을 고쳐야 했는지 식으로 정리해 봤어요.</p>
 
 <div class="obsv-code">경계의 실제 비용 = 그 경계를 유지하는 데 드는 수정 횟수
                    ×
@@ -250,19 +256,21 @@ s3:PutObject + s3:DeleteObject env/{환경}/*        (안 건드림)</div>
   고칠 수 있는 사람 : 1명 (bootstrap 은 CI apply 대상이 아님)
   1회당 비용 : 로컬 apply 왕복 + 그 안에서 실수할 확률</div>
 
-<p>이 사례에서는 정책을 반영할 사람이 한 명이었고, 새 접근 대상이 생길 때마다 수동 apply가 필요했어요. 반복 중에 옛 코드를 적용한 일도 있었으니, 수정 횟수를 줄일 방법을 검토할 이유가 있었습니다. 5편에서 우려했던 <code>-lock=false</code> 사용처럼 절차를 우회할 가능성도 함께 고려했어요.</p>
+<p>위 식에서 수정 횟수를 담당자 수로 나누면 일을 고르게 나눴을 때 한 사람이 맡을 평균 수정 횟수가 나와요. 당시에는 담당자가 한 명이라 그 사람이 전부 맡았어요. 마지막 줄의 <code>+</code>는 한 번 적용할 때 걸리는 시간과 실수할 가능성을 함께 고려했다는 표시예요. 둘은 단위가 달라서 그대로 더할 수 없어요.</p>
+<p>수동 작업이 번거로워지면 5편에서 걱정했듯이 <code>-lock=false</code>로 잠금을 건너뛸 수도 있었어요.</p>
 
-<p>정책을 검토하면서 누가 변경을 반영할 수 있는지, 스택이 늘 때마다 정책도 수정해야 하는지를 함께 확인했어요.</p>
+<p>첫 번째 수정만으로도 같은 환경 경로에 스택을 더 만들 때는 잠금 파일 이름을 일일이 추가할 필요가 없었어요. 문제는 <code>bootstrap/</code>처럼 그 경로 밖에 있는 state까지 점검할 때였어요. 읽기만 놓고 보면 이 정책에 <code>bootstrap/</code>만 더할 수도 있었어요. 다만 점검할 경로를 이 정책에 하나씩 적어 두려면 새 경로를 추가할 때마다 정책을 고쳐 직접 적용해야 해요.</p>
+<p>그 절차를 줄이려고 두 번째 커밋에서는 버킷 전체를 읽기 대상으로 정했어요. 잠금 파일도 경로를 따지지 않고 확장자로만 구분하면서 다른 환경의 잠금까지 지울 수 있도록 허용했어요. <code>bootstrap/</code>을 읽는 데 그 삭제 권한까지 필요한 건 아니에요.</p>
 
-<p>apply 역할의 <code>env/{환경}/*</code>는 새 스택을 같은 프리픽스에 추가해도 수정할 필요가 없었어요. 그래서 이 제한은 유지했습니다. 권한을 넓힐지는 수동 작업의 빈도와 추가로 허용되는 접근 범위를 함께 비교해 결정했어요.</p>
+<p>반면 apply 역할에는 이미 <code>env/{환경}/*</code>를 허용해 뒀어요. 그 안에 스택을 더 만들어도 정책을 고칠 일이 없으니 다른 환경의 state까지 쓸 수 있게 풀 이유가 없었어요.</p>
 
-<h2>6. ADR에 재검토 조건을 남겼어요</h2>
+<h2>6. state에 시크릿이 필요해지거나 기여자가 늘거나 직접 적용할 일이 줄면 권한을 다시 검토해요</h2>
 
-<p>5편에서는 정책을 최종 형태라고 설명했지만, 다음 날 새 스택을 추가하면서 수정했어요.</p>
+<p>5편에서 최종안이라고 쓸 때는 환경마다 스택이 하나라는 전제를 따로 적지 않았어요. 다음 날 알림 스택을 하나 더 만들자마자 그 전제가 깨졌어요.</p>
 
-<p>파일명을 하나로 고정한 정책에는 환경마다 스택이 하나라는 전제가 있었어요. 당시에는 그 전제를 따로 적지 않았습니다. 스택이 늘어날 가능성을 고려했다면 잠금 파일의 허용 범위도 함께 검토할 수 있었어요.</p>
+<p>이번에는 어떤 상황에서 권한을 다시 좁힐지도 ADR에 적었어요. 당시에는 AWS 계정 하나에 dev와 prod를 함께 두고 <code>bootstrap/</code>을 직접 적용했어요.</p>
 
-<p>이번 결정은 ADR에 남기고, 다시 검토할 조건도 아래와 같이 적었어요.</p>
+<p>아래는 당시 ADR에 남긴 재검토 조건이에요. 기여자가 늘면 CI가 저장한 변경 계획 파일(plan artifact)을 누가 볼 수 있는지도 다시 살펴보기로 했어요.</p>
 
 <div class="obsv-code">재검토해야 할 조건
   - state 에 시크릿을 넣어야 하는 요구가 생길 때
@@ -272,14 +280,16 @@ s3:PutObject + s3:DeleteObject env/{환경}/*        (안 건드림)</div>
   - bootstrap 변경 빈도가 월 1회 이하로 안정될 때
       → 굳이 넓게 둘 이유가 줄어든다</div>
 
-<p>시크릿 저장 요구나 기여자 범위, bootstrap 변경 빈도가 달라지면 접근 범위를 다시 판단할 수 있도록 조건을 명시했어요.</p>
+<p>특히 <code>bootstrap/</code>을 고칠 일이 한 달에 한 번 이하로 줄면 수동 작업을 줄이려고 버킷 전체에 읽기를 허용할 이유도 약해져요. 그때는 직접 적용하는 수고를 감수하고 읽기 범위를 다시 좁힐지 따져 볼 수 있어요.</p>
 
-<p>계정을 dev/prod로 분리하는 경우에도 권한 경계와 bootstrap 변경 절차를 다시 검토해야 해요. 이 글의 판단은 당시 한 계정에서 운영하던 구성과 수동 apply 절차를 전제로 했어요.</p>
+<p>dev와 prod를 서로 다른 계정으로 나눌 때도 각 역할이 어느 state까지 접근할 수 있는지, 누가 <code>bootstrap/</code>을 적용할지 다시 정해야 해요.</p>
+
+<p>그날 다섯 번째로 직접 적용할 때는 태그 키와 IAM 거부 정책을 함께 바꿨어요. <a href="https://dding-shark.tistory.com/480">10편에서는 이때 빠뜨린 IAM 조건을 어떻게 찾았는지</a> 살펴볼게요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  새 스택의 잠금 파일 이름이 기존 정책과 달라 S3 객체 생성이 거부됐어요. 정책 수정에는 <code>bootstrap</code>의 수동 apply가 필요했고, 반복 과정에서 옛 코드를 적용해 <code>0 changed</code>를 보고도 반영 누락을 알아채지 못한 일이 있었어요.<br><br>
-  plan의 읽기는 버킷 전체로, 쓰기는 버킷 안의 <code>.tflock</code> 파일로 넓혔어요. apply의 환경별 state 쓰기 제한은 유지하고, 읽기 범위를 넓힌 위험과 재검토 조건은 ADR에 남겼습니다.
+  새 스택의 state는 읽을 수 있었지만 잠금 파일 이름이 달라서 <code>PutObject</code> 요청이 거부됐어요. 파일 이름을 추가할 때마다 한 사람이 직접 정책을 적용해야 했고, 옛 코드로 실행해 <code>0 changed</code>가 나온 적도 있었어요.<br><br>
+  두 번째 커밋에서는 plan 역할에 버킷 전체를 읽도록 허용하고 쓰기와 삭제는 <code>.tflock</code>으로 끝나는 파일로 한정했어요. apply 역할은 자기 환경의 state만 바꿀 수 있게 뒀어요. 다른 환경의 시크릿까지 읽을 수 있는 위험과 권한을 다시 검토할 조건은 ADR에 남겼어요.
 </div>
 
 </div>

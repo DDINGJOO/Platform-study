@@ -1,5 +1,5 @@
 <!-- tags: S3 backend, KMS, CMK, 버킷 기본 암호화 -->
-<!-- lead: Terraform state 버킷의 기본 암호화를 CMK로 바꿔도 새 객체는 SSE-S3로 저장됐어요. backend가 요청에 명시한 암호화 방식이 우선했기 때문입니다. 키 생성과 backend 변경을 두 단계로 나누고 객체 속성으로 확인했어요. -->
+<!-- lead: S3 버킷의 기본 암호화를 바꾼 뒤에도 Terraform이 새로 저장한 state에는 AES256이 찍혔어요. 업로드 요청에 어떤 값이 들어갔는지, 키를 지정한 뒤에는 무엇이 달라졌는지 살펴봤어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -27,29 +27,27 @@
   <b>11편. S3 기본 암호화를 바꿔도 Terraform state 객체가 그대로였던 이유</b> &larr; 지금 이 글
 </div>
 
-<p>state 버킷의 기본 암호화를 AWS에서 관리하는 키에서 직접 만든 키로 바꿨어요. 키와 키 정책을 만들고, 파이프라인 역할 네 개에 복호화 권한을 준 뒤 버킷 설정을 변경했습니다. plan에서 변경 내용을 확인했고 apply도 성공했어요. 변경은 커밋 하나와 ADR 하나에 남겼습니다.</p>
+<p>Terraform이 관리하는 인프라 정보를 담은 파일을 <b>state</b>라고 해요. 저는 이 파일을 Amazon S3에 저장해요. 파일을 담는 버킷의 기본 암호화 설정을 바꾸고 나서 콘솔을 열어 보니 새로 만든 키가 보였어요. 그런데 그 뒤에 저장한 파일의 속성에는 여전히 <code>AES256</code>이 찍혀 있었어요. S3가 관리하는 키로 파일을 암호화했다는 뜻이에요. 이 방식을 SSE-S3라고 해요.</p>
 
-<p>그런 다음 새로 올라간 state 객체의 속성을 열어봤어요. 버킷 설정은 바뀌었는데 <b>객체의 암호화 방식은 이전과 같았습니다.</b></p>
+<p>기본값을 바꾼 뒤에 저장한 파일이 왜 여전히 예전 방식으로 암호화됐을까요? S3에 저장한 파일 하나를 객체라고 하는데요. <b>버킷의 기본값과 객체를 올릴 때 Terraform이 요청한 암호화 방식이 달랐어요.</b></p>
 
-<p>에러나 경고는 없었고, 콘솔의 버킷 속성 화면도 새 키를 가리키고 있었어요. 버킷 설정을 바꾸는 작업은 성공했지만, 그 설정이 새 객체에 적용되는지는 별도로 확인해야 했습니다.</p>
+<p><code>terraform plan</code>으로 변경 계획을 확인해 보니 버킷 설정이 바뀐다고 나왔어요. 이어서 <code>terraform apply</code>로 새 설정을 적용했는데 에러나 경고 없이 성공했어요. 그때 바꾼 설정과 새 객체의 속성을 나란히 놓고 보니 어디를 더 고쳐야 하는지 알 수 있었어요.</p>
 
-<h2>1. 시크릿을 직접 만들지 않아도 state에 값이 남는다</h2>
+<h2>1. 알림 구독을 코드로 관리하면 state에 API 키가 남아요</h2>
 
-<p>첫날에는 시크릿을 콘솔에서 만들고 코드에는 ARN만 참조하기로 했어요. 시크릿 값이 코드와 state에 들어오는 것을 피하려는 규칙이었습니다.</p>
+<p>첫날에는 비밀번호나 API 키처럼 외부에 알려지면 안 되는 값(시크릿)을 AWS 콘솔에서 만들기로 했어요. Terraform 코드에는 그 값 대신 AWS에서 리소스를 구별하는 이름인 ARN만 적어 두면 코드에도 state에도 값이 남지 않을 거라고 봤어요.</p>
 
-<p>하지만 시크릿을 직접 생성하지 않아도 state에 값이 저장될 수 있어요. 데이터 소스와 리소스가 반환하는 속성도 확인해야 했습니다.</p>
+<p>그런데 외부 모니터링 서비스로 알림을 보내려면 구독 설정에 알림을 받을 URL을 넣어야 했어요. 그 URL에 API 키가 들어가거든요. 구독까지 코드로 관리하려면 ARN만으로는 부족했고, URL을 그대로 저장하면 state에도 API 키가 남아요.</p>
 
-<p>파라미터 스토어의 값을 <code>data</code>로 읽으면 그 값이 state에 평문으로 기록돼요. 리소스가 반환한 초기 비밀번호, 인증서, 연결 문자열이나 프로바이더가 저장하는 필드도 대상이 될 수 있습니다. <span class="obsv-mark"><code>sensitive = true</code>는 화면 출력을 가리는 설정이고, state 파일에 저장되는 값을 암호화하지는 않아요.</span></p>
+<p>AWS 파라미터 스토어에 비밀번호를 따로 보관해도 Terraform의 <code>data</code> 블록으로 읽어 오면 state에 평문으로 남아요. AWS와 통신하는 Terraform 플러그인(프로바이더)이 초기 비밀번호나 인증서, 연결 문자열을 받아서 state에 저장할 수도 있고요. <a href="https://developer.hashicorp.com/terraform/language/manage-sensitive-data">Terraform의 민감한 값 관리 문서</a>를 보면 <span class="obsv-mark"><code>sensitive = true</code>로 화면에서 값을 가려도 state 안의 값은 암호화되지 않아요.</span></p>
 
-<p>이번에는 알럿을 외부 모니터링 서비스로 보내는 구독이 계기였어요. 엔드포인트가 <b>URL 안에 API 키를 포함하는 형식</b>이고 실제 값을 넣어야 하므로, 참조만 남기는 방식으로는 구독을 정의할 수 없었습니다. 구독을 코드로 관리하면 state에도 키가 들어와요. 그래서 state에 시크릿이 들어올 수 있다는 전제로 바꾸고, state 자체의 보호 방법을 검토했습니다.</p>
+<h3>9편에서 읽기 권한을 넓힌 역할은 어디까지 볼 수 있을까요?</h3>
 
-<h3>9편에서 넓힌 읽기 권한과 함께 검토하기</h3>
+<p><a href="https://dding-shark.tistory.com/479">9편</a>에서는 변경 계획을 확인할 때 쓰는 AWS 역할(plan 역할)이 버킷 안의 state를 전부 읽을 수 있게 했어요. 그전에는 따로 배포하는 인프라 묶음(스택)이 늘 때마다 읽을 수 있는 파일 목록을 고쳐야 했어요. 그때마다 공통 인프라를 만드는 <code>bootstrap/</code>에서 로컬로 <code>apply</code>를 실행해야 했고요.</p>
 
-<p>9편에서는 plan 역할의 state 읽기 권한을 버킷 전체로 넓혔어요. 파일 이름으로 범위를 지정하니 스택이 늘 때마다 권한을 추가하고, 로컬에서 bootstrap을 apply해야 했기 때문입니다. 운영 부담은 줄었지만 읽을 수 있는 범위가 넓어진 점도 함께 고려해야 했어요.</p>
+<p>그 수고는 덜었지만 이제 state에 API 키가 들어가면 plan 역할로 그 값까지 읽을 수 있어요. 당시 SSE-S3로 저장한 최신 state는 <code>s3:GetObject</code> 권한으로 읽을 수 있었어요.</p>
 
-<p>당시에는 기존 SSE-S3 객체를 <code>s3:GetObject</code> 권한으로 읽을 수 있으므로, 읽기 권한을 넓힌 뒤 시크릿이 들어오면 plan 역할의 열람 범위도 함께 넓어진다고 봤어요.</p>
-
-<p>직접 만든 키를 쓰면 S3 읽기 권한 외에 키 정책으로도 접근을 제한할 수 있다고 판단했어요. 아래 비교도 키 정책을 S3 권한과 독립적으로 감사하고 회수할 수 있다고 본 당시의 판단입니다.</p>
+<p>그래서 AWS의 키 관리 서비스(KMS)에서 직접 키를 만들기로 했어요. 이 고객 관리형 키(CMK)를 쓰면 S3에서 파일을 읽을 권한 외에 키로 복호화할 권한도 필요해요. 당시에는 아래처럼 두 권한을 따로 점검하고 회수할 수 있다고 봤어요. 여기서 IAM은 AWS 사용자나 역할에 어떤 작업을 허용할지 관리하는 서비스예요.</p>
 
 <div class="obsv-code">AWS 관리형 키 (SSE-S3)
   복호화 조건 :  s3:GetObject                     ← 관문 1개
@@ -60,15 +58,19 @@
                  AND  kms:Decrypt (키 정책 통과)   ← 관문 2개
   회수 방법   :  IAM 정책, 또는 키 정책에서 역할 하나만 빼기</div>
 
-<p>다만 실제 키 정책에는 계정 root를 통해 IAM 정책에 권한 부여를 위임하는 항목도 있었어요. 그 경로로 허용되는 역할은 키 정책의 개별 역할 목록에서 빼는 것만으로 차단되지 않습니다. 따라서 위 비교의 "역할 하나만 빼기"는 독립적인 회수를 보장하지 못했고, 키 정책의 위임과 역할의 IAM 권한을 함께 확인해야 했어요.</p>
+<p>위에 적은 ‘AWS 관리형 키’는 S3가 관리하는 키를 가리켜요. 회수 방법을 ‘IAM 정책만’이라고 적었는데, SSE-S3를 써도 <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html">버킷 정책</a>에서 해당 역할의 <code>s3:GetObject</code>를 명시적으로 거부할 수 있어요. SSE-S3에서는 KMS 키 정책으로 복호화 권한을 따로 제한할 수 없어요.</p>
+<p>직접 만든 키를 쓸 때도 <b>키 정책에서 역할 하나만 빼면 된다고 본 건 잘못이었어요.</b> 같은 계정에서는 키 정책에 역할을 직접 지정해 키 사용 권한을 줄 수 있어요. 당시에는 키 정책에 계정의 root ARN도 명시해 둬서 <a href="https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html">IAM 정책으로도 키 사용 권한을 줄 수 있었어요</a>. 그래서 역할을 직접 허용한 항목을 지워도 IAM 정책에서 복호화를 허용하면 여전히 읽을 수 있어요.</p>
 
-<h2>2. 키 생성과 backend 변경을 두 단계로 나눈 이유</h2>
+<h2>2. state를 저장할 때 쓸 키를 먼저 만들고 나서 저장 설정을 바꿨어요</h2>
 
-<p>첫날에는 <b>Terraform으로 state 버킷을 만들려면 state를 저장할 버킷이 먼저 필요하다</b>는 문제가 있었어요. <code>bootstrap/</code> 디렉터리만 로컬 state로 1회 apply한 뒤 원격 버킷을 쓰는 방식으로 시작했습니다.</p>
+<p>첫날에도 순서가 문제였어요. Terraform으로 버킷을 만들어야 하는데 처음부터 그 버킷에 state를 저장할 수는 없잖아요. 그래서 <code>bootstrap/</code>에서 처음 <code>apply</code>를 실행해 버킷을 만들 때만 state를 로컬에 저장했어요. 그다음부터는 S3에 저장했고요.</p>
 
-<p>이번에는 키 생성과 backend 설정의 순서가 문제였어요. 키를 만드는 코드가 <code>bootstrap/</code>에 있는데, <code>bootstrap/</code>의 backend가 아직 없는 키를 가리키면 <code>init</code>이 실패합니다. <code>init</code>이 실패하면 키를 생성할 apply도 실행할 수 없어요. 모든 스택이 같은 버킷을 쓰므로 backend를 먼저 바꾸면 저장소의 CI 체크가 함께 막힙니다.</p>
+<p>이번에는 같은 <code>bootstrap/</code>에서 키를 만들어야 했어요. Terraform에서 state를 어디에 어떻게 저장할지 정하는 설정을 backend라고 해요. 키를 만들기 전에 backend부터 바꾸면 키를 만드는 작업에서조차 아직 없는 키로 state를 저장해야 해요. 로컬에서 실행해도 같은 S3에 쓰니 사정은 같았어요.</p>
 
-<p>로컬에서 실행하더라도 backend가 요구하는 키가 먼저 있어야 해요. 그래서 변경을 두 개의 PR로 나눴습니다. 첫 PR에서 키를 생성하고 apply한 뒤, 두 번째 PR에서 backend가 그 키를 사용하도록 바꿨어요.</p>
+<p>당시에는 <code>terraform init</code>으로 backend를 초기화하지 못하면 <code>terraform apply</code>를 실행해 키를 만들 수도 없다고 봤어요. 모든 스택이 같은 버킷을 써서 코드 변경을 자동으로 검사하는 CI까지 막힐까 우려했어요. 당시 기록에는 모든 스택에서 <code>init</code>이 실패했다는 실행 결과는 없어요.</p>
+
+<p>그래서 코드 변경 요청(PR)을 두 개로 나눴어요. 첫 PR에서 키를 만들고 키 정책으로 누가 쓸 수 있는지 정했어요. 자동화 작업에 쓰는 역할 네 개에 복호화 권한을 주고 버킷 기본값을 바꾸는 데까지가 1단계예요. 변경 내역은 커밋 하나에, 그렇게 결정한 이유는 설계 결정 기록(ADR) 하나에 남겼어요. 1단계를 적용한 뒤 두 번째 PR에서 backend 네 곳에 키를 지정했고요.</p>
+<p>복호화 권한을 준 역할 네 개에는 plan 역할도 포함돼요. 그래서 전환 후에도 최신 state에 API 키가 들어가면 plan 역할로 그 값까지 읽을 수 있어요. 다만 S3 읽기 권한만 있는 역할은 새 키로 암호화한 state를 열 수 없어요. 두 권한을 모두 준 역할에서도 S3 읽기 권한은 그대로 두고 복호화 권한만 따로 회수할 수 있어요.</p>
 
 <div class="obsv-code">1단계 (PR 하나)
   키 생성 + 별칭
@@ -81,10 +83,10 @@
   backend 블록 4곳에 kms_key_id 추가</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 키 정책과 IAM 권한을 함께 변경하기</div>
-  &bull; IAM에 <code>kms</code> 권한이 반드시 별도로 필요하다는 뜻은 아니에요. 같은 계정에서는 키 정책이 역할을 직접 허용할 수도 있고, 계정 root를 통한 IAM 위임 경로를 사용할 수도 있어요. 이번 변경은 키 정책과 IAM 양쪽에 권한을 추가했지만, 실패 여부는 실제 허용 경로와 작업을 대조해야 합니다.<br>
-  &bull; 당시에는 역할이 늘 때 키 정책에도 추가해야 한다고 봤어요. 역할의 state 접근 권한과 함께 확인할 항목으로 남겼습니다.<br>
-  &bull; 로컬에 <code>.terraform/</code> 캐시가 있으면 2단계에서 재구성 프롬프트가 떠요. <code>init -reconfigure</code>로 재구성합니다. CI는 매번 새 체크아웃을 사용하므로 해당하지 않아요.
+  <div class="obsv-ct">⚠️ 역할을 추가할 때는 키 정책과 IAM 정책을 함께 봐요</div>
+  &bull; 당시에는 두 정책에 모두 권한을 추가했고 역할이 늘면 키 정책에도 넣기로 했어요. 같은 계정에서 키 정책이 역할을 직접 허용하면 IAM 정책에 같은 권한을 따로 적을 필요는 없어요.<br>
+  &bull; 위 목록은 당시 변경 내역이에요. <a href="https://developer.hashicorp.com/terraform/language/backend/s3">Terraform S3 backend 문서</a>에는 <code>kms_key_id</code>를 쓸 때 필요한 권한으로 <code>kms:Encrypt</code>, <code>kms:Decrypt</code>, <code>kms:GenerateDataKey</code>가 나와요. 역할별로 어떤 정책에서 각 작업을 허용하는지 확인해요.<br>
+  &bull; 로컬의 <code>.terraform/</code>에 예전 설정이 남아 있으면 2단계에서 다시 설정하라는 안내가 떠요. 이때는 <code>terraform init -reconfigure</code>로 새 설정을 읽어 들여요. 당시 CI에서는 매번 코드를 새로 받아서 이 과정이 필요 없었어요.
 </div>
 
 <div class="obsv-fig">
@@ -101,51 +103,46 @@
 
 <text x="24" y="26" font-size="21" fill="#4a7fb5">첫날 · state 버킷 생성</text>
 <path d="M28 44 C 100 41, 230 47, 310 44 C 313 62, 312 80, 309 96 C 230 99, 100 93, 30 96 C 27 80, 28 62, 28 44 Z" fill="#fffdf7" stroke="#4a7fb5"/>
-<text x="44" y="77" font-size="19" fill="#3d3a34">Terraform 이 버킷을 만든다</text>
+<text x="44" y="77" font-size="19" fill="#3d3a34">Terraform으로 버킷을 만든다</text>
 <path d="M70 100 C 66 114, 68 130, 70 141" stroke="#4a7fb5" marker-end="url(#km1)"/>
 <path d="M268 141 C 272 128, 270 112, 268 101" stroke="#4a7fb5" marker-end="url(#km1)"/>
 <text x="96" y="128" font-size="16" fill="#8a8272">필요한 것</text>
 <path d="M28 145 C 100 142, 230 148, 310 145 C 313 163, 312 181, 309 197 C 230 200, 100 194, 30 197 C 27 181, 28 163, 28 145 Z" fill="#fffdf7" stroke="#4a7fb5"/>
-<text x="44" y="178" font-size="19" fill="#3d3a34">Terraform 은 버킷이 있어야 돈다</text>
-<text x="28" y="226" font-size="18" fill="#8a8272">증상 · 원격 state로 시작 불가</text>
-<text x="28" y="258" font-size="20" fill="#2e6b41">해법 · 사람이 1회 로컬 apply 🙋</text>
-<text x="28" y="286" font-size="17" fill="#8a8272">로컬 state로 버킷부터 생성</text>
+<text x="44" y="178" font-size="19" fill="#3d3a34">S3에 쓰려면 버킷이 필요하다</text>
+<text x="28" y="226" font-size="18" fill="#8a8272">버킷 생성 전에는 S3에 저장 불가</text>
+<text x="28" y="258" font-size="20" fill="#2e6b41">처음 한 번만 로컬에 state를 저장</text>
+<text x="28" y="286" font-size="17" fill="#8a8272">terraform apply로 버킷 생성</text>
 
 <path d="M340 36 C 343 120, 337 230, 340 304" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
-<text x="366" y="26" font-size="21" fill="#b3502f">둘째 날 · 암호화 키 생성</text>
+<text x="366" y="26" font-size="21" fill="#b3502f">이번 작업 · 암호화 키 생성</text>
 <path d="M370 44 C 440 41, 570 47, 672 44 C 675 62, 674 80, 671 96 C 570 99, 440 93, 372 96 C 369 80, 370 62, 370 44 Z" fill="#fbeee7" stroke="#e5533c"/>
-<text x="386" y="77" font-size="19" fill="#3d3a34">backend 가 키를 가리킨다</text>
+<text x="386" y="77" font-size="19" fill="#3d3a34">backend에 쓸 키를 지정한다</text>
 <path d="M412 100 C 408 114, 410 130, 412 141" stroke="#e5533c" marker-end="url(#km2)"/>
 <path d="M630 141 C 634 128, 632 112, 630 101" stroke="#e5533c" marker-end="url(#km2)"/>
 <text x="438" y="128" font-size="16" fill="#8a8272">필요한 것</text>
 <path d="M370 145 C 440 142, 570 148, 672 145 C 675 163, 674 181, 671 197 C 570 200, 440 194, 372 197 C 369 181, 370 163, 370 145 Z" fill="#fbeee7" stroke="#e5533c"/>
-<text x="386" y="178" font-size="19" fill="#3d3a34">키는 bootstrap 이 만든다</text>
-<text x="370" y="226" font-size="18" fill="#8a8272">증상 · 모든 스택의 init 실패 🔒</text>
-<text x="370" y="258" font-size="20" fill="#c07f18">해법 · 단계를 쪼갠다 ⏳</text>
-<text x="370" y="286" font-size="17" fill="#8a8272">1단계 키 생성 → 2단계 backend 지정</text>
+<text x="386" y="178" font-size="19" fill="#3d3a34">bootstrap/에서 키를 만든다</text>
+<text x="370" y="226" font-size="18" fill="#8a8272">우려 · 모든 스택의 init 실패</text>
+<text x="370" y="258" font-size="20" fill="#c07f18">두 번에 나눠 적용</text>
+<text x="370" y="286" font-size="17" fill="#8a8272">1단계 키 생성 → 2단계 backend에 키 지정</text>
 
-<text x="24" y="340" font-size="20" fill="#b3502f">= 버킷은 로컬에서 먼저 생성 · 키는 backend 지정 전에 생성</text>
+<text x="24" y="340" font-size="20" fill="#b3502f">로컬에 state를 두고 버킷부터 만든다. 키도 먼저 만든 뒤 backend에 지정한다</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. 버킷은 로컬 state로 생성하고, 키는 backend를 변경하기 전에 생성해요</div>
 
-<h2>3. 버킷 기본값을 바꿔도 객체는 이전 방식으로 저장됐다</h2>
+<h2>3. Terraform이 업로드할 때 SSE-S3를 지정해서 버킷 기본값을 쓰지 않았어요</h2>
 
-<p>1단계를 apply한 뒤에도 새 state 객체는 이전 방식으로 암호화돼 있었어요. 버킷의 기본값을 바꾸면 backend가 올리는 객체에도 적용될 것이라고 생각한 게 원인이었습니다.</p>
+<p>1단계가 끝나면 새 state부터는 새 키로 암호화될 줄 알았어요. 그런데 <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-bucket-encryption.html">S3 기본 암호화 문서</a>를 보면 <span class="obsv-mark">업로드 요청에 암호화 방식을 지정하지 않았을 때 버킷 기본값을 써요.</span> 요청에 암호화 방식이 들어 있으면 S3는 그 방식대로 저장해요.</p>
 
-<p>S3의 버킷 기본 암호화는 <span class="obsv-mark">요청이 암호화 방식을 지정하지 않았을 때 사용하는 값</span>이에요. 버킷에 올라오는 모든 객체의 암호화 방식을 강제하는 설정은 아닙니다.</p>
+<p>1단계에서는 S3 backend에 <code>encrypt = true</code>가 있었고 사용할 KMS 키는 지정하지 않았어요. 이 조합에서는 Terraform이 state를 올릴 때 요청 헤더에 <code>AES256</code>을 넣어 SSE-S3로 저장해 달라고 해요. S3는 요청대로 저장했으니 당시 에러나 경고도 없었어요.</p>
 
-<p>Terraform의 S3 backend에는 <code>encrypt = true</code>가 설정돼 있었어요. 이 설정으로 backend가 업로드 요청의 헤더에 암호화 방식을 명시하고 있었습니다. <b>요청에 암호화 방식이 있으면 버킷 기본값보다 그 값이 우선해요.</b></p>
+<h3>버킷에는 aws:kms가, 새 객체에는 AES256이 찍혔어요</h3>
 
-<p>그래서 버킷 기본값을 직접 만든 키로 바꿔도 새 객체의 방식은 그대로였어요. backend가 계속 이전 방식을 요청하고 있어 버킷 기본값이 사용되지 않았습니다.</p>
-
-<h3>버킷 설정과 객체 속성을 각각 확인하기</h3>
-
-<p>plan과 apply는 버킷 설정 변경을 확인해 줬고, 버킷 속성 조회도 바뀐 키를 보여줬어요. 다만 이 결과만으로는 실제 객체가 그 키로 저장되는지 알 수 없었습니다.</p>
-
-<p>요청한 방식으로 저장됐으므로 에러나 경고도 없었어요. 실제 적용 여부는 <b>저장된 객체의 암호화 속성</b>을 조회해서 확인해야 했습니다.</p>
+<p>먼저 <code>get-bucket-encryption</code>으로 버킷의 기본 암호화 방식을 조회해요. 버킷 설정을 바꾼 뒤에 저장한 state를 골라 <code>head-object</code>로 객체 속성을 확인해요. 아래 예시에서 버킷 이름은 두 명령에 똑같이 넣고 <code>--key</code>에는 해당 스택의 backend에 적힌 파일 경로를 넣어요.</p>
+<p>아래에 ‘우리 키’라고 적은 건 당시 콘솔에서 버킷에 지정한 키까지 따로 확인했기 때문이에요. <code>SSEAlgorithm</code>이 <code>aws:kms</code>라는 것만으로는 어떤 키인지 알 수 없어요. 명령으로 확인할 때는 <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_ServerSideEncryptionByDefault.html">버킷 기본 암호화 설정</a>의 <code>KMSMasterKeyID</code>가 쓰려던 키를 가리키는지도 대조해요.</p>
 
 <div class="obsv-code"># 버킷 설정 — 바뀌었다
 aws s3api get-bucket-encryption --bucket {state 버킷}
@@ -156,7 +153,9 @@ aws s3api head-object --bucket {state 버킷} \
     --key env/prod/terraform.tfstate
    "ServerSideEncryption": "AES256"   ❌ 옛 방식 그대로</div>
 
-<p>2단계에서 backend에 키를 명시한 뒤에야 새 객체가 그 키로 저장됐어요. 버킷 기본값 변경에 더해, 업로드 요청의 암호화 방식도 바꿔야 했던 것입니다.</p>
+<p>그런데 새 객체의 <code>ServerSideEncryption</code>은 <code>AES256</code>이었으니 이 파일에는 새 키를 쓰지 않은 거예요.</p>
+
+<p>2단계에서 backend에 <code>kms_key_id</code>를 넣고 나서야 새 state가 그 키로 저장됐어요. 같은 방식으로 확인할 때는 <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html">HeadObject 응답</a>에서 <code>ServerSideEncryption</code>이 <code>aws:kms</code>인지 보고, <code>SSEKMSKeyId</code>가 쓰려던 키를 가리키는지도 대조해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 402" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -174,7 +173,7 @@ aws s3api head-object --bucket {state 버킷} \
 <path d="M200 38 C 280 35, 420 41, 500 38 C 503 58, 502 80, 499 98 C 420 101, 280 95, 202 98 C 199 80, 200 58, 200 38 Z" fill="#fffdf7" stroke="#5a9e6f"/>
 <text x="218" y="76" font-size="21" fill="#2e6b41">버킷 기본 암호화 = 우리 키 🔑</text>
 <path d="M350 102 C 347 116, 352 132, 350 146" stroke="#8a8272" stroke-width="2" stroke-dasharray="1 7" marker-end="url(#km3)"/>
-<text x="362" y="130" font-size="16" fill="#8a8272">요청이 지정 안 했을 때만</text>
+<text x="362" y="130" font-size="16" fill="#8a8272">요청에 암호화 방식을 생략한 경우만</text>
 
 <path d="M14 148 C 60 145, 130 151, 182 148 C 185 172, 184 200, 181 220 C 130 223, 60 217, 16 220 C 13 200, 14 172, 14 148 Z" fill="#fbeee7" stroke="#e5533c"/>
 <text x="30" y="180" font-size="19" fill="#b3502f">업로드 요청</text>
@@ -192,37 +191,33 @@ aws s3api head-object --bucket {state 버킷} \
 <text x="14" y="248" font-family="Menlo, monospace" font-size="11" fill="#b3502f">x-amz-server-side-encryption: AES256</text>
 
 <text x="20" y="284" font-size="19" fill="#3d3a34">요청에 명시한 방식 적용 → 버킷 기본값은 사용하지 않음</text>
-<text x="20" y="312" font-size="17" fill="#8a8272">버킷 설정은 바뀌었는데 객체는 안 바뀐다 · 에러 없음 · 실패도 아니다</text>
+<text x="20" y="312" font-size="17" fill="#8a8272">버킷 기본값을 바꾼 뒤에도 새 객체는 오류 없이 SSE-S3로 저장됐다</text>
 
 <path d="M20 330 C 240 327, 470 333, 680 329" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
-<text x="20" y="358" font-size="19" fill="#2e6b41">2단계 · backend 가 키를 명시하면 그제야 우리 키로 저장된다 ✅</text>
+<text x="20" y="358" font-size="19" fill="#2e6b41">2단계 · backend에 키를 지정하자 새 state가 그 키로 암호화됐다 ✅</text>
 
-<text x="20" y="392" font-size="20" fill="#b3502f">= backend의 요청 방식도 바꿔야 새 객체에 적용된다</text>
+<text x="20" y="392" font-size="20" fill="#b3502f">새 객체의 암호화 방식과 키 ID를 함께 확인한다</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. backend가 요청에 명시한 암호화 방식이 버킷 기본값보다 우선해요</div>
 
-<h2>4. 시크릿이 들어오기 전에 전환한 이유</h2>
+<h2>4. 이전 버전은 그대로 남아서 API 키를 저장하기 전에 전환했어요</h2>
 
-<p>당시 state에는 아직 시크릿이 없었어요. 그 상태에서 암호화 전환을 먼저 끝내기로 한 이유는 버킷의 버저닝 설정 때문이었습니다.</p>
+<p>당시 state에는 아직 시크릿이 없었어요. 그런데 구독부터 코드로 관리하면 어떻게 될까요? 이 버킷은 이전 파일을 복구할 수 있도록 버전별로 파일을 보관해요. 이 기능을 버저닝이라고 해요. API 키가 담긴 state를 한 번이라도 SSE-S3로 저장하면 나중에 새 키로 다시 저장해도 <span class="obsv-mark">이전 버전에는 API 키가 SSE-S3로 암호화된 채 남아요.</span></p>
 
-<p>state 버킷에는 이전 버전으로 복구할 수 있도록 <b>버저닝이 켜져 있어요.</b> 버킷 설정이나 backend를 바꿔도 이미 저장된 버전은 바뀌지 않습니다. <span class="obsv-mark">S3가 기존 객체를 자동으로 재암호화하지 않기 때문에, 과거 버전에는 이전 암호화 방식이 남아요.</span></p>
+<p>당시에는 9편에서 넓힌 <code>s3:GetObject</code> 권한으로 그 버전까지 읽을 수 있을까 봐 걱정했어요. 이 부분은 잘못 짚었어요. S3에서 버전 번호를 생략하고 최신 객체를 읽을 때는 <code>s3:GetObject</code>가 필요해요. 이전 버전을 지정해서 읽으려면 <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"><code>s3:GetObjectVersion</code> 권한</a>이 있어야 해요.</p>
 
-<p>시크릿이 들어간 다음에 암호화를 전환하면, 시크릿을 담은 과거 버전은 이전 방식으로 남습니다. 당시에는 그 버전이 9편에서 넓힌 <code>s3:GetObject</code> 권한으로 읽힌다는 점을 우려했어요. 새 버전의 암호화 설정만 확인해서는 과거 버전의 접근 범위를 판단할 수 없었습니다.</p>
-
-<p>그래서 <b>1단계에서 키를 만들고, 2단계에서 backend를 변경한 뒤 시크릿을 담는 리소스를 코드로 관리</b>하기로 했어요. 이 순서를 지키지 않으면 설정 변경 후에도 이전 버전에 시크릿이 남습니다.</p>
+<p>누가 이전 버전을 읽을 수 있는지와 그 버전에 어떤 값이 남는지는 별개예요. 그래서 1단계에서 키를 만들고 2단계에서 backend까지 바꾼 다음에 구독을 코드로 관리하기로 했어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⏳ 설정 변경이 기존 데이터에도 적용되는지 확인하기</div>
-  &bull; 태그 정리, 모듈 리팩터링, 문서 보강은 이후 변경으로 보완할 수 있어요.<br>
-  &bull; 버저닝 · 감사 로그 · 암호화 · 보존 정책은 설정 이전의 데이터가 어떻게 처리되는지 따로 확인해야 해요.<br>
-  &bull; 이번 state 암호화 전환은 시크릿이 저장되기 전에 backend 변경까지 끝내기로 했습니다.
+  <div class="obsv-ct">⏳ 설정을 나중에 바꾸면 기존 데이터도 달라질까요?</div>
+  태그나 모듈, 문서는 나중에 다시 손볼 수 있어요. 버저닝과 감사 로그, 암호화, 보존 정책을 바꿀 때는 이미 쌓인 데이터가 어떻게 되는지도 확인해야 해요. S3에서는 버킷의 기본값을 바꿔도 기존 객체를 다시 암호화하지 않아요.
 </div>
 
-<h2>5. 키 ID 대신 별칭을 사용할 때의 관리 범위</h2>
+<h2>5. 별칭을 쓰면 키를 바꿀 때 backend 네 곳을 고치지 않아도 돼요</h2>
 
-<p>2단계에서 backend에 넣은 값은 키 ID 대신 <b>별칭</b>이에요. 별칭은 사람이 읽을 수 있는 키 이름이고, 다른 키를 가리키도록 바꿀 수 있습니다.</p>
+<p>2단계에서 <code>kms_key_id</code>에 적은 건 키에 붙인 이름, 즉 <b>별칭의 ARN</b>이에요. 별칭은 그대로 두고 그 이름이 가리키는 키를 바꿀 수 있어요.</p>
 
 <div class="obsv-code">backend "s3" {
   bucket  = "{state 버킷}"
@@ -236,28 +231,27 @@ aws s3api head-object --bucket {state 버킷} \
   use_lockfile = true
 }</div>
 
-<p>키를 교체할 때 backend 설정을 바꾸는 곳을 줄이려는 선택이었어요. 키 ID를 직접 적으면 backend 블록 네 곳을 모두 고치고 각 스택을 재구성해야 합니다. 하나를 빠뜨리면 해당 스택은 이전 키를 계속 가리켜요. 별칭을 쓰면 키를 교체해도 backend에 적힌 문자열은 유지할 수 있습니다.</p>
+<p>키 ID를 직접 적었다면 키를 교체할 때 backend 네 곳을 모두 고치고 스택마다 다시 초기화해야 해요. 한 곳이라도 빠뜨리면 그 스택은 계속 예전 키를 써요. 별칭을 쓰면 고칠 곳은 줄지만 별칭이 사라졌을 때는 네 곳 모두 새 state를 암호화할 키를 찾을 수 없어요. 위 주석에 적은 <code>init</code> 실패는 당시 예상한 상황이에요.</p>
 
-<p>대신 <b>그 별칭이 사라지면 같은 별칭을 쓰는 모든 스택의 <code>init</code>이 실패해요.</b> backend 네 곳의 수정은 줄일 수 있지만, 모든 스택이 의존하는 별칭을 관리해야 합니다.</p>
+<p>별칭을 옮기더라도 예전 state를 읽으려면 예전 키가 필요해요. 당시 <a href="https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html">KMS 키 삭제 유예 기간</a>을 최대치인 30일로 뒀어요. 그래도 삭제를 예약해서 <code>PendingDeletion</code> 상태가 되면 그때부터 암호화도 복호화도 할 수 없어요.</p>
 
-<p>키 삭제에도 주의해야 해요. 삭제 유예를 최대치인 30일로 뒀지만, 삭제 예약으로 키가 PendingDeletion 상태가 되면 그때부터 암호화 작업에 사용할 수 없어요. 유예가 끝나 실제 키가 삭제되면 그 키로 암호화한 state의 복호화도 영구적으로 불가능해집니다. 백업도 같은 키로 암호화돼 있다면 읽을 수 없어요. bootstrap에서 <code>terraform destroy</code>를 실행하지 않는다는 기존 규칙에 state 복호화 키를 보존한다는 이유가 추가됐습니다.</p>
+<p>유예 기간이 지나 키가 삭제되면 그 키로 암호화한 state는 영영 읽을 수 없어요. 같은 키로 암호화한 백업도 마찬가지예요.</p>
+<p>이미 <code>bootstrap/</code>에서는 인프라를 삭제하는 <code>terraform destroy</code>를 실행하지 않기로 했어요. 이제 예전 state를 복호화할 키도 남겨 둬야 하니 그 규칙을 지킬 이유가 하나 더 생겼어요.</p>
 
-<h2>6. 전환 완료는 새 객체의 속성으로 확인하기</h2>
+<h2>6. 새 state에 어떤 키를 썼는지 확인해야 전환이 끝나요</h2>
 
-<p>이번 전환에서는 버킷 설정과 객체 속성을 따로 확인해야 했어요. 버킷 기본값 변경만 확인했다면 backend가 이전 방식을 계속 요청한다는 사실을 놓쳤을 겁니다.</p>
+<p>이번에 <code>apply</code>가 성공하고 콘솔에서 새 키가 보였을 때 확인을 멈췄다면 backend가 계속 SSE-S3를 요청한다는 걸 놓쳤을 거예요. 버킷 설정을 바꾼 다음에 쓴 파일을 골라야 요청에 적힌 값이 실제 저장 방식에 어떤 영향을 줬는지 알 수 있었어요.</p>
 
-<p>기본 태그, 보존 기간, 리소스 요청량, 타임아웃도 기본값과 명시한 값의 관계를 확인할 필요가 있어요. 설정 화면의 값과 실제 생성된 결과를 함께 확인하기로 했습니다.</p>
+<p>기본 태그나 보존 기간, 리소스 요청량, 타임아웃을 바꿀 때도 직접 지정한 값이 있는지 살펴보고 실제로 만든 리소스와 설정을 대조하기로 했어요. S3에서는 기본 암호화 설정을 바꿔도 이미 저장한 파일은 예전 방식으로 암호화된 채 남아요. 그래서 언제부터 새 키를 쓸지도 미리 정해야 해요.</p>
 
-<p>버킷 설정만 보고 전환을 끝냈다고 판단하지 않도록, 새로 저장한 객체를 골라 암호화 속성도 조회해야 해요.</p>
-
-<p>버저닝과 감사 로그, 암호화처럼 설정 이전의 데이터에 영향을 주는 항목은 적용 순서도 검토해야 해요. 나중에 설정을 바꿨을 때 기존 데이터까지 달라지는지, 별도 처리가 필요한지 확인해야 합니다.</p>
-
-<p>이번에는 시크릿을 담은 리소스를 추가하기 전에 키 생성과 backend 변경을 끝내는 순서로 정리했어요. 새 객체에 적용되는 암호화 방식과 과거 버전에 남는 방식을 구분한 결정입니다.</p>
+<p><a href="https://dding-shark.tistory.com/485">12편</a>에서는 CloudWatch 지표를 보고 VPN 터널이 언제부터 끊겼는지 잘못 짚었던 이야기를 이어 갈게요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 전환 결과</div>
-  state 버킷의 기본 암호화를 바꾸고 apply도 성공했지만, 새 객체는 이전 방식으로 저장됐어요. backend의 <code>encrypt = true</code>가 업로드 요청에 암호화 방식을 명시하고 있었기 때문입니다. backend에 사용할 키를 지정한 뒤 새 객체의 암호화 방식이 바뀌었어요.<br><br>
-  키를 만드는 bootstrap의 backend가 아직 없는 키를 가리키면 <code>init</code>이 실패하므로, 키 생성과 backend 변경을 두 PR로 나눴습니다. 과거 버전은 설정 변경만으로 재암호화되지 않아, 시크릿을 담는 리소스를 추가하기 전에 두 단계를 끝내는 순서로 진행했어요.
+1단계에서 버킷의 기본 암호화를 바꿨지만 backend에는 <code>encrypt = true</code>만 설정해 둬서 Terraform이 SSE-S3로 저장해 달라고 요청했어요. 그래서 새 state에도 <code>AES256</code>이 찍혔어요. 2단계에서 backend에 키 별칭을 지정한 뒤에야 새 객체에 그 키를 썼어요.<br><br>
+  키를 만드는 작업도 같은 버킷에 state를 저장해서 키 생성과 backend 변경을 두 PR로 나눴어요. 이미 저장한 버전은 다시 암호화되지 않으니 API 키를 담은 구독을 코드로 관리하기 전에 두 단계를 마쳤어요.
+
+
 </div>
 
 </div>
