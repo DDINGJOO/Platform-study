@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
 ============================================================ -->
 <!-- tags: on_missing_data, treat_missing_data, 반복 다운타임, AWS DMS -->
-<!-- lead: 지표가 끊겼을 때 AWS DMS 메모리 알람은 정상으로 처리하고, Datadog 다운 모니터는 온콜을 호출하도록 바꿨어요. 끊김의 원인을 따로 감시하는지에 따라 설정을 나눈 이유와 반복 다운타임을 코드로 옮긴 과정을 살펴봐요. -->
+<!-- lead: AWS의 데이터 복제 서비스(DMS)에서 여유 메모리 값이 끊긴 3분을 메모리 부족으로 잘못 셌어요. 반면 앱에서 요청 수가 끊기면 당번에게 알리기로 했어요. 두 곳에서 장애를 어떻게 알아챌 수 있었는지 비교해 봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -33,33 +33,34 @@
   <b>4편. Datadog과 CloudWatch에서 데이터 없음 알림을 다르게 설정한 이유</b> &larr; 지금 이 글
 </div>
 
-<p>9월 27일 새벽 3시 42분(한국 시각), 데이터 복제 서버의 메모리 부족 알람이 울렸어요. 수신한 메모리 값은 정상이었지만, 값이 들어오지 않은 3분이 위반으로 계산되면서 알람이 울렸어요. 그날 아침 7시 반에 저는 이 알람에서 "지표가 안 들어오면 위반으로 친다"는 설정을 끄는 커밋을 올렸습니다.</p>
-<p>다음 날인 9월 28일 오후에는 데이터 없음에도 알림을 보내도록 커밋 두 개를 올렸어요. 서비스 중단을 감지하는 다운 모니터 3개가 "지표가 안 들어오면 알림을 보내지 않는다"로 설정돼 있었는데, 그걸 "지표가 안 들어오면 온콜(그 시간에 장애 대응을 맡은 당번)을 호출한다"로 바꿨습니다. 같은 데이터 없음 상태에 서로 다른 알림 방식을 적용했어요.</p>
-<p>DMS에는 인스턴스 상태 변경을 감시하는 이벤트 규칙이 따로 있었고, 앱에는 종료를 감지할 다른 신호가 없었어요. 데이터가 끊기는 원인과 대체 감시의 유무를 보고 설정을 다르게 정했습니다.</p>
+<p>9월 27일 새벽 3시 42분(한국 시각)에 메모리 부족 알람이 울렸어요. 알람 대상은 데이터베이스 변경분을 복제하는 AWS 서비스(DMS)의 서버였어요. 그때 기록에 남은 여유 메모리 값은 4.48GB와 4.90GB로 둘 다 기준인 약 1.6GB를 넉넉히 넘었어요. 정작 문제가 된 건 값이 안 들어온 3분이었어요.</p>
+<p>그날 아침 7시 반에 저는 AWS에서 지표를 감시하는 CloudWatch의 알람 설정을 고쳤어요. 값이 빠진 시간을 메모리 부족으로 세지 않도록 코드를 고치고 변경 내역을 커밋 하나로 묶었어요. 그런데 다음 날인 9월 28일 오후에는 앱의 요청 수가 더는 기록되지 않으면 장애 대응 당번(온콜)에게 알림이 가도록 설정을 바꿨어요. 이 변경은 커밋 두 개에 나눠 담았어요.</p>
+<p>똑같이 지표가 끊겼는데 왜 앱 쪽에서만 당번을 부르기로 했을까요? 복제 서버가 고장 나거나 삭제되면 메모리 값을 보지 않고도 알아챌 방법이 있었어요. 당시 앱이 종료됐는지 짐작할 단서는 요청 수가 더는 기록되지 않는다는 것뿐이었어요. 먼저 Datadog에서 서비스 중단을 감시하던 규칙(다운 모니터) 3개를 볼게요.</p>
 
 
-<h2>1. 앱이 종료되면 요청 수 지표도 끊긴다</h2>
+<h2>1. 앱이 멈췄을 때는 요청 수를 셀 수도 없어요</h2>
 
-<p>다운 모니터의 쿼리는 단순했어요. "최근 10분 동안 들어온 요청 수의 합이 1보다 작으면 알람." 요청 수는 APM(앱 안에서 요청 하나하나를 추적하는 Datadog 기능)이 트레이스(요청 하나가 거친 경로와 시간 기록)에서 세어 보내는 지표(<code style="font-family:Menlo,monospace;font-size:14px;">trace.servlet.request.hits</code>)입니다.</p>
+<p><a href="https://dding-shark.tistory.com/544">3편에서 살펴본 요청 범위</a>에는 앱이 응답하는지 주기적으로 확인하는 헬스 체크도 들어가요. Datadog에서 앱의 성능을 추적하는 기능(APM)을 쓰면 요청이 어디를 거쳐 얼마나 걸렸는지 기록이 남아요. 이 기록을 트레이스라고 하는데, 다운 모니터는 트레이스에서 센 요청 수(<code style="font-family:Menlo,monospace;font-size:14px;">trace.servlet.request.hits</code>)를 이렇게 조회했어요.</p>
 
 <div class="obsv-code">query = "sum(last_10m):sum:trace.servlet.request.hits{service:&lt;서비스&gt;}.as_count() &lt; 1"</div>
-<p>&rarr; 해당 서비스로 10분 동안 들어온 요청을 모두 더해서 1건 미만이면 경보를 낸다는 뜻이에요.</p>
+<p>&rarr; 최근 10분간 해당 서비스의 요청 수를 더해서 1건 미만이면 경보 조건에 걸려요.</p>
 
-<p>앱이 실행 중일 때는 이 쿼리에 값이 계속 들어왔어요. 사용자 요청이 없는 시간에도 헬스체크 요청이 꾸준히 들어오고, 그 요청도 트레이스로 잡혀 요청 수에 더해지니까요. 앱이 종료되면 상황이 달라져요. 요청을 받고 트레이스를 만드는 주체가 앱이라서, 앱이 종료되면 헬스체크 요청도 트레이스를 남기지 못하고 0 이라는 값도 오지 않아요. 시계열 자체가 끊깁니다. Datadog 은 이 상태를 "0"이 아니라 "데이터 없음"으로 봐요.</p>
+<p>사용자 요청이 없을 때도 헬스 체크 요청은 꾸준히 기록됐어요. 그런데 앱이 종료되면 헬스 체크를 보내도 그 요청을 기록할 앱이 없어요. 이때는 요청 수가 0이라고 적힌 기록조차 남지 않아요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 데이터 없음 (no data)</div>
-  모니터가 평가하려는 구간에 지표 값이 하나도 들어오지 않은 상태예요. "값이 0"과는 다릅니다. 0 은 누군가 세어서 보낸 결과이고, 데이터 없음은 세어서 보낸 값 자체가 없다는 뜻이에요. 모니터는 이 상태를 경보·정상과 별도로 다루며, 어떻게 다룰지는 설정으로 정합니다.
+  0건이라고 집계한 값이 있으면 그 값을 기준과 비교하면 돼요. 조회한 구간에 값이 하나도 없으면 빈 결과를 어떻게 다룰지 정해야 해요. 설정에 따라 모니터에 표시되는 상태도 달라져요.
 </div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: on_missing_data (Datadog 모니터)</div>
-  Datadog 모니터가 데이터 없음을 어떻게 처리할지 정하는 설정이에요. <code style="font-family:Menlo,monospace;font-size:14px;">show_and_notify_no_data</code> 로 두면 데이터 없음 상태를 표시하고 알림도 보냅니다. 이 글의 모니터 3개는 <code style="font-family:Menlo,monospace;font-size:14px;">default</code> 였고, 이 설정에서는 데이터 없음이 알림으로 나가지 않았어요.
+  세 모니터 모두 빈 결과를 처리하는 옵션이 <code style="font-family:Menlo,monospace;font-size:14px;">default</code>였어요. <a href="https://docs.datadoghq.com/monitors/configuration/#no-data">Datadog의 데이터 없음 설정</a>을 보면 건수를 세는 Count 쿼리는 기본적으로 빈 결과를 0으로 계산해요. 위 조건에 0을 넣으면 1보다 작으니 경보가 날 수 있어요.
 </div>
 
-<p>헬스체크가 있는 동안에는 요청 수가 임계값 아래로 내려갈 일이 거의 없었고, 앱이 종료되어 지표가 끊기면 데이터 없음 설정 때문에 알림이 나가지 않았어요. 9월 27일에 센 모니터 68개를 코드로 편입하던 9월 28일에 이 설정을 발견했어요. 세 모니터 중 하나가 감시하던 배치 서버에서 이 설정이 특히 우려됐어요. 그 서버는 스왑 없이 메모리 여유가 약 0.6GiB 라서 메모리 부족으로 앱이 종료될 수 있었고, 그 경우가 바로 데이터 없음이었습니다. 서비스 중단을 감지하려면 데이터 없음 상태에도 알림을 보내야 했어요.</p>
+<p>9월 27일에 <a href="https://dding-shark.tistory.com/542">Datadog API로 모니터를 세어 보니 68개</a>였어요. 9월 28일에 모니터를 코드로 옮기다가 다운 모니터 3개의 설정을 봤어요. 그때는 지표가 끊기면 당번에게 알림이 가지 않을 거라고 생각했는데, 쿼리를 다시 짚어 보니 그렇게 단정할 수 없어요. 경보 조건에 걸리는 것과 당번이 실제로 알림을 받는 것도 별개예요.</p>
+<p>특히 신경 쓰인 건 여러 건의 작업을 모아 한꺼번에 처리하는 배치 서버였어요. 남은 메모리가 약 0.6GiB인데 메모리 대신 디스크를 쓰는 스왑도 없어서 메모리가 부족하면 앱이 종료될 수 있었거든요. 이때 당번이 받아야 할 메시지는 “요청 0건”보다 “신호 없음”에 가까웠어요.</p>
 
-<p>9월 28일에 배치 서버(#695), 이어서 메인 API 와 에이전트 API(#697)의 다운 모니터를 고쳤어요. 바꾼 것은 두 가지뿐입니다.</p>
+<p>9월 28일에 배치 서버(#695)의 모니터부터 고쳤어요. 이어서 다른 프로그램의 요청을 받는 두 API, 즉 메인 API와 에이전트 API의 모니터(#697)도 같은 방식으로 고쳤어요. 데이터가 없을 때 표시할 상태와 그때 보낼 문구를 함께 바꿨어요.</p>
 
 <div class="obsv-code">on_missing_data = "default"                  # 전
 on_missing_data = "show_and_notify_no_data"  # 후
@@ -68,32 +69,33 @@ message 에 추가:
 {{#is_no_data}}
 [P1] 신호 없음 - 트레이스가 들어오지 않는다 (앱이 죽었을 수 있다)
 {{/is_no_data}}</div>
-<p>&rarr; 데이터 없음도 알림을 보내게 하고, 그때 나가는 메시지에 "요청 0건"이 아니라 "신호 없음"이라고 적어 받는 사람이 두 상황을 구분하게 했다는 뜻이에요.</p>
+<p>&rarr; <code style="font-family:Menlo,monospace;font-size:14px;">show_and_notify_no_data</code>를 고르면 데이터 없음(NO DATA) 상태를 표시하고 알림을 보내요. 그때 쓸 문구를 <code style="font-family:Menlo,monospace;font-size:14px;">is_no_data</code> 안에 넣었어요. P1은 당번에게 전화로 알리는 등급이에요.</p>
 
-<p>쿼리와 알림 채널은 건드리지 않았어요. 1편에서 정한 "import(콘솔에 이미 있는 실물을 Terraform 관리 대상으로 가져오는 절차)와 수정은 PR 을 나누고, 수정은 한 번에 하나씩"을 따른 거예요. 메시지 블록을 따로 둔 이유도 있습니다. 새벽에 호출을 받은 사람이 "요청이 0건"을 보면 트래픽 경로부터 의심하고, "신호가 없다"를 보면 앱 프로세스부터 봐야 해요. 두 상태를 구분하면 대응할 때 먼저 확인할 대상을 정하는 데 도움이 돼요.</p>
+<p>요청이 0건이라면 트래픽이 어디서 막혔는지, 신호가 없다면 앱이 떠 있는지부터 확인할 수 있게 문구를 나눴어요. 쿼리와 알림 채널은 그대로 뒀어요.</p>
+<p><a href="https://dding-shark.tistory.com/542">1편에서 정한 원칙</a>대로 코드 검토 요청(PR)을 작업별로 나눴어요. 기존 설정을 인프라 관리 도구인 Terraform에 등록할 때(import)와 설정을 고칠 때 각각 PR을 올렸어요. 설정은 한 번에 하나씩 고쳤고요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: APM을 끄기 전에 모니터를 정리해야 해요</div>
-  이 모니터들은 APM 지표를 봐요. 그래서 나중에 APM 을 떼면 앱이 정상이어도 트레이스가 끊기고, 이제는 그 데이터 없음이 곧바로 온콜 호출이 됩니다. 데이터 없음을 장애로 보게 한 모니터는 그 지표를 끄기 <b>전에</b> 지우거나 다른 신호로 바꿔야 해요. 이 순서 문제는 5편에서 다룹니다.
+  앱이 멀쩡해도 APM을 끄면 트레이스가 끊겨서 당번에게 알림이 갈 수 있어요. <a href="https://dding-shark.tistory.com/546">5편에서 다룬 두 서비스</a>에서는 다른 방법으로 장애를 감시할 수 있게 준비한 뒤 트레이스 모니터를 <b>먼저</b> 지웠어요.
 </div>
 
-<h2>2. DMS 유지보수 재기동을 메모리 부족으로 판단한 알람</h2>
+<h2>2. DMS를 재기동하면서 빠진 값까지 메모리 부족으로 셌어요</h2>
 
-<p>하루 전인 9월 27일에 고친 알람은 Datadog 이 아니라 AWS CloudWatch 알람이고, 감시 대상은 우리가 띄운 앱이 아니라 AWS 가 운영하는 데이터 복제 서비스(DMS)의 복제 인스턴스 두 대였어요.</p>
+<p>하루 전인 9월 27일에 고친 CloudWatch 알람은 DMS에서 복제를 맡은 서버(인스턴스) 두 대의 여유 메모리를 감시했어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 관리형 서비스 (managed service)</div>
-  서버 운영(패치, 재기동, 장애 교체)을 클라우드 업체가 맡는 서비스예요. DMS 는 DB 의 변경분을 다른 곳으로 계속 복제해 주는 AWS 관리형 서비스이고, AWS 가 정해 둔 유지보수 창에 인스턴스를 재기동합니다. 우리가 그 재기동을 막거나 시각을 정확히 고를 수는 없어요.
+  DMS를 쓰면 AWS가 서버에 패치를 적용하고 필요할 때 서버를 다시 켜거나 고장 난 서버를 교체해 줘요. 이렇게 업체가 서버를 관리하는 서비스를 관리형 서비스라고 해요. 당시에도 AWS가 정기 점검 시간에 복제 인스턴스를 껐다 켰어요. 저희가 이 재기동을 막거나 정확한 시각을 정할 수는 없었어요.
 </div>
 
-<p>알람은 복제 인스턴스의 여유 메모리(<code style="font-family:Menlo,monospace;font-size:14px;">FreeableMemory</code>)가 1.5GiB(약 1.6GB) 아래로 내려가면 울리게 되어 있었어요. 인스턴스 크기를 줄인 뒤 메모리 부족을 감시하려고 둔 알람이에요. 그리고 지표가 안 들어오는 구간은 위반으로 치게 해 뒀어요.</p>
+<p>인스턴스 크기를 줄이고 나서 여유 메모리(<code style="font-family:Menlo,monospace;font-size:14px;">FreeableMemory</code>)가 1.5GiB(약 1.6GB) 아래로 떨어지는지 살폈어요. 1분 단위로 집계한 여유 메모리 값 5개 중 3개 이상이 기준을 밑돌면 알람이 울려요. 이때 메모리 값이 빠진 자리를 어떻게 세느냐가 문제였어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: treat_missing_data (CloudWatch 알람)</div>
-  CloudWatch 알람이 평가 구간에 비어 있는 데이터포인트를 어떻게 셀지 정하는 설정이에요. <code style="font-family:Menlo,monospace;font-size:14px;">breaching</code> 이면 빈칸을 임계 위반으로, <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code> 이면 정상으로 셉니다. 이 저장소의 알람 모듈에서는 <code style="font-family:Menlo,monospace;font-size:14px;">missing_data</code> 라는 이름의 입력값으로 받아요.
+  <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html">CloudWatch의 알람 평가 방식</a>을 보면 앞선 구간까지 조회해 실제 측정값이 충분한지 먼저 확인해요. 그래도 부족할 때 필요한 만큼만 빈자리를 채우는데, <code style="font-family:Menlo,monospace;font-size:14px;">breaching</code>이면 기준을 어겼다고 보고 <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>이면 어기지 않았다고 봐요.
 </div>
 
-<p>이 설정은 알람 모듈의 주석을 따른 것이었어요. 모듈에는 이 값의 기본값이 일부러 없고, 주석에 고르는 규칙이 적혀 있습니다.</p>
+<p>저희가 여러 알람에 함께 쓰던 Terraform 코드(모듈)에서는 이 옵션을 <code style="font-family:Menlo,monospace;font-size:14px;">missing_data</code>로 받았어요. 알람을 추가할 때마다 직접 고르도록 기본값을 비워 두고 주석에 기준을 적었어요. 여유 메모리처럼 현재 상태를 계속 재는 지표를 게이지라고 해요.</p>
 
 <div class="obsv-code"># modules/cw-alarm/variables.tf (요지)
 # 기본값을 주지 않는다. 알람을 추가할 때마다 판단을 강제하기 위해서다.
@@ -104,24 +106,25 @@ message 에 추가:
 # 일괄 breaching 을 적용하면 야간에 오탐이 난다:
 #   새벽 3시, 트래픽 0 -&gt; Lambda 호출 없음 -&gt; Throttles 메트릭 미발행
 #   -&gt; breaching -&gt; ALARM -&gt; P1 전화</div>
-<p>&rarr; 항상 값이 나와야 하는 지표(상태 게이지)는 빈칸을 이상으로, 일이 있을 때만 나오는 지표(이벤트 카운터)는 빈칸을 정상으로 보라는 규칙이에요.</p>
+<p>&rarr; 예를 들어 새벽 3시에 Lambda를 호출한 적이 없으면 호출 제한에 걸린 횟수(Throttles)도 안 들어올 수 있어요. 이때 빈자리를 위반으로 세면 아무도 호출하지 않은 시간에 당번에게 전화가 갈 수 있어요.</p>
 
-<p>여유 메모리는 인스턴스가 떠 있는 한 계속 보고되는 상태 게이지예요. 규칙대로라면 <code style="font-family:Menlo,monospace;font-size:14px;">breaching</code> 이 맞고, 실제로 그렇게 설정돼 있었습니다. 이 규칙에는 관리형 서비스의 정기 유지보수 재기동이 고려되지 않았어요. 커밋(#673)에 두 번의 오탐을 남겼습니다.</p>
+<p>반대로 여유 메모리는 인스턴스가 떠 있으면 계속 값이 들어오니까 <code style="font-family:Menlo,monospace;font-size:14px;">breaching</code>으로 뒀어요. 여기서 빠뜨린 게 정기 점검이었어요. 당시 커밋(#673)에 남긴 두 번의 오탐 기록을 보면 알람이 울린 시각이 눈에 띄어요.</p>
 
 <div class="obsv-code">복제 인스턴스 A  9월 24일  APP_SHUTDOWN 20:01 -&gt; APP_RESTART 20:11   ALARM 20:12 ~ OK 20:30 (UTC)
 복제 인스턴스 B  9월 26일  APP_SHUTDOWN 18:30 -&gt; APP_RESTART 18:40   ALARM 18:42 ~ OK 18:45 (UTC)</div>
-<p>&rarr; AWS 정기 유지보수로 인스턴스가 약 10분 동안 재기동했고, 재기동이 끝난 직후 알람이 울렸다가 잠시 뒤 정상으로 돌아왔다는 기록이에요.</p>
+<p>&rarr; 두 대 모두 재기동에 약 10분이 걸렸고 다시 뜬 직후에 알람이 울렸어요. B의 9월 26일 18시 42분(UTC)이 한국 시각으로는 글 첫머리에 나온 9월 27일 새벽 3시 42분이에요.</p>
 
-<p>인스턴스 B 의 경우, 알람이 판정한 5분 가운데 받은 값은 2개(4.48GB, 4.90GB)뿐이었어요. 임계값은 약 1.6GB였으니 둘 다 정상 범위였어요. 알람은 "5개 중 3개가 위반이면 경보"로 설정돼 있었는데, 비어 있던 3분이 위반으로 계산되면서 3개가 채워졌어요. 스왑은 14일 동안 0 이었고, 복제 태스크 둘도 계속 돌고 있었습니다. 재기동 동안 수집하지 못한 값이 위반으로 처리된 오탐이었어요.</p>
+<p>인스턴스 B의 메모리 알람이 울렸을 때 5분치 기록에는 측정값이 4.48GB와 4.90GB 두 개뿐이었어요. 둘 다 정상인데 빈자리 3개를 위반으로 세면서 경보 조건인 5개 중 3개를 채웠어요. 스왑 사용량은 14일 동안 0이었어요. 당시 기록에는 복제 작업 두 개가 모두 실행 중이었다고 나와요. 언제 상태를 확인했는지는 적혀 있지 않아 재기동 내내 복제가 이어졌는지는 알 수 없어요.</p>
+<p>같은 기록에 <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>을 대입해 보면 빈자리 3개가 위반에서 빠져요. 실제 측정값 중에는 약 1.6GB보다 작은 값이 없으니 이 기록으로는 메모리 부족 알람이 울리지 않아요.</p>
 
-<p>9월 27일, 이 알람을 <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code> 으로 바꿨습니다. 평가 구간을 늘려 재기동 중의 데이터 누락을 처리하는 방법도 검토했지만 쓰지 않았어요. 재기동 시간은 정해져 있지 않았고, 인스턴스 A 는 재기동 뒤에도 18분 동안 지표가 드문드문 들어왔기 때문입니다. 평가 구간을 얼마나 늘려야 충분한지 정할 근거가 없었어요.</p>
+<p>평가 시간을 늘려서 재기동이 끝날 때까지 기다리는 방법도 생각했어요. 그런데 재기동에 걸리는 시간이 일정하지 않은 데다 A는 다시 뜬 뒤에도 18분 동안 값이 드문드문 들어왔어요. 얼마나 늘리면 될지 정하기 어려워서 9월 27일에 <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>으로 바꿨어요.</p>
 
-<h2>3. 데이터 끊김의 원인을 감시하는 다른 신호</h2>
+<h2>3. DMS 인스턴스의 실패와 삭제는 상태 변경 이벤트로 따로 감시했어요</h2>
 
-<p>이 변경에는 확인해야 할 조건이 있었어요. <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code> 으로 바꾸면, 복제 인스턴스가 실패하거나 삭제되어 지표가 끊겨도 이 알람은 울리지 않습니다. 1절의 다운 모니터에서 막으려던 바로 그 상황이에요. DMS에서도 이 상태를 감지할 방법이 필요했어요.</p>
-<p>DMS 쪽에는 이미 다른 감시가 있었어요. 복제 서비스는 인스턴스와 태스크의 상태가 바뀔 때마다 이벤트를 발행하고, 알람 스택에는 그 이벤트를 받아 알림을 보내는 규칙이 따로 있었습니다. 이 규칙은 유지보수 재기동이 만드는 <code style="font-family:Menlo,monospace;font-size:14px;">APP_SHUTDOWN</code>, <code style="font-family:Menlo,monospace;font-size:14px;">APP_RESTART</code>, 재개 이벤트만 이름으로 빼고 나머지는 모두 통과시켜요. 그래서 인스턴스 실패, 삭제, 태스크 중단은 이벤트 규칙으로 감시하고 있었어요.</p>
-<p>그러니 메모리 알람이 데이터 없음을 위반으로 처리하는 것은 중복 감시였고, 그 중복이 이벤트 규칙이 일부러 걸러 낸 재기동을 지표 쪽에서 다시 알람으로 만들고 있었어요. 커밋 주석에는 이렇게 적었습니다. "이 알람은 값만 본다."</p>
-<p>다운 모니터에는 앱 종료를 감지할 다른 신호가 없었어요. 앱은 관리형 서비스가 아니라서 "앱이 종료됐다"는 이벤트가 따로 발행되지 않고, 트레이스가 끊긴 것 자체가 유일한 증상이었어요. <span class="obsv-mark">데이터가 끊겼을 때의 알림 방식은 원인을 따로 감시하는 신호가 있는지까지 확인하고 정했어요.</span></p>
+<p>유지보수 때든 인스턴스가 고장 났을 때든 메모리 값은 똑같이 끊겨요. <code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>으로 바꾸면 인스턴스가 실패하거나 삭제돼도 값이 끊겼다는 이유로는 알람이 울리지 않아요. 그러면 1절에서 걱정한 것처럼 장애를 놓칠 수도 있지 않을까요?</p>
+<p>DMS에서는 인스턴스나 복제 작업(태스크)의 상태가 바뀌면 이벤트가 나와요. 당시 저희는 이 이벤트를 받아 인스턴스 실패와 삭제, 태스크 중단을 알리도록 따로 설정해 뒀어요. 정기 점검 때도 나오는 종료(<code style="font-family:Menlo,monospace;font-size:14px;">APP_SHUTDOWN</code>), 재시작(<code style="font-family:Menlo,monospace;font-size:14px;">APP_RESTART</code>), 재개 이벤트만 이름으로 걸렀어요.</p>
+<p>정기 점검으로 서버를 다시 켤 때는 상태 변경 알림이 가지 않도록 해 뒀는데, 그때 메모리 부족 알람이 울린 거예요. 그래서 메모리 알람의 역할을 커밋 주석에 이렇게 적었어요. “이 알람은 값만 본다.”</p>
+<p>앱 쪽에는 종료를 알려 주는 이벤트가 따로 없었어요. 트레이스가 끊겼다고 앱이 죽었다고 단정할 수는 없어도 당번이 확인할 이유는 충분했어요. <span class="obsv-mark">지표가 끊겼을 때 다른 경로로 장애를 알아챌 수 있느냐에 따라 알림 설정을 달리했어요.</span></p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 390" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -131,18 +134,18 @@ message 에 추가:
       </marker>
     </defs>
 
-    <text x="30" y="36" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#4a7fb5">다운 모니터 (Datadog) · 앱이 보내는 요청 수</text>
+    <text x="30" y="36" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#4a7fb5">다운 모니터 (Datadog) · 앱이 받은 요청 수</text>
     <path d="M40 110 C 120 108, 200 112, 280 110" fill="none" stroke="#4a7fb5" stroke-width="3" stroke-linecap="round"/>
     <path d="M280 110 C 300 111, 310 109, 318 110" fill="none" stroke="#4a7fb5" stroke-width="3" stroke-linecap="round"/>
     <path d="M322 96 L 330 110 L 322 124" fill="none" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="300" y="80" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">앱 종료</text>
     <path d="M340 110 C 400 112, 460 108, 520 110" fill="none" stroke="#8a8272" stroke-width="2.4" stroke-dasharray="1 7" stroke-linecap="round"/>
-    <text x="370" y="140" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">시계열이 끊김 = 데이터 없음</text>
+    <text x="370" y="140" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">요청 수 기록이 끊김</text>
     <path d="M528 106 C 548 100, 560 96, 574 92" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#nd4a)"/>
     <path d="M580 64 C 620 62, 660 65, 682 63 C 684 80, 683 100, 682 116 C 650 118, 610 115, 580 117 C 578 100, 579 80, 580 64 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
-    <text x="631" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">호출 📟</text>
-    <text x="631" y="108" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">다른 신호 없음</text>
-    <text x="40" y="170" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">앱 종료를 따로 잡는 신호가 없다. 끊김 자체가 유일한 증상</text>
+    <text x="631" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">데이터 없음</text>
+    <text x="631" y="108" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">당번에게 알림</text>
+    <text x="40" y="170" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">당시에는 앱 종료를 따로 알려 주는 신호가 없었다</text>
 
     <path d="M30 196 C 250 198, 450 194, 670 197" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
@@ -150,39 +153,39 @@ message 에 추가:
     <path d="M40 300 C 110 298, 180 302, 230 300" fill="none" stroke="#e5a33c" stroke-width="3" stroke-linecap="round"/>
     <path d="M238 300 C 280 302, 330 298, 372 300" fill="none" stroke="#8a8272" stroke-width="2.4" stroke-dasharray="1 7" stroke-linecap="round"/>
     <path d="M380 300 C 440 298, 500 302, 560 300" fill="none" stroke="#e5a33c" stroke-width="3" stroke-linecap="round"/>
-    <text x="236" y="332" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">유지보수 재기동 약 10분</text>
+    <text x="236" y="332" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272">APP_SHUTDOWN → APP_RESTART (약 10분)</text>
     <path d="M226 268 C 290 264, 330 265, 384 268 C 386 276, 385 282, 384 288 C 330 290, 290 289, 226 288 C 225 282, 225 276, 226 268 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2"/>
-    <text x="305" y="283" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#c07f18">APP_SHUTDOWN / RESTART</text>
+    <text x="305" y="283" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#c07f18">점검 중 종료·재시작</text>
     <path d="M388 270 C 440 250, 520 250, 574 256" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#nd4a)"/>
     <path d="M580 232 C 620 230, 660 233, 682 231 C 684 250, 683 270, 682 290 C 650 292, 610 289, 580 291 C 578 270, 579 250, 580 232 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
-    <text x="631" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">이벤트 규칙이</text>
-    <text x="631" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">이상을 잡는다</text>
-    <text x="40" y="360" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">메모리 값은 알람이, 인스턴스 실패·삭제는 이벤트가 감시</text>
+    <text x="631" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">두 이벤트</text>
+    <text x="631" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">알림 제외</text>
+    <text x="40" y="360" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">인스턴스 실패와 삭제는 상태 변경 이벤트로 따로 감시했다</text>
 
-    <text x="350" y="384" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">데이터 없음 처리: 대체 감시가 있으면 정상으로, 없으면 호출</text>
+    <text x="350" y="384" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">앱 신호가 끊기면 당번에게 알리고, DMS 메모리 값 누락은 위반으로 세지 않는다</text>
   </svg>
 </div>
 <div class="obsv-figcap">그림 1. 데이터 끊김의 원인을 별도로 감시하는지에 따라 알림 방식을 나눴어요</div>
 
-<p>모듈 주석의 "상태 게이지는 breaching"이라는 규칙을 적용할 때는 지표가 끊길 수 있는 정상적인 상황도 확인해야 했어요. 이 관리형 서비스에서는 업체가 예정된 작업으로 인스턴스를 내렸다 올리고, 그동안 지표가 끊기는 것은 정상 동작이에요. 그래서 이 알람의 주석에는 "상태 게이지이긴 하지만 유지보수 중에는 지표가 끊긴다"를 적어 두었습니다.</p>
+<p>그래서 DMS 메모리 알람의 주석에 공용 모듈의 규칙과 다르게 설정한 이유를 남겼어요. DMS 여유 메모리는 평소엔 꾸준히 들어오지만 유지보수 중에는 끊길 수 있다고요.</p>
 
-<h2>4. 반복 다운타임을 코드로 관리한 이유</h2>
+<h2>4. 야간에 알림을 멈추는 시간도 코드로 검토하기로 했어요</h2>
 
-<p>데이터가 들어와도 표본이 너무 적어 안정적으로 판단하기 어려운 경우도 있었어요. 인증 관련 모니터 몇 개가 그랬어요. 밤 8시부터 아침 8시까지는 인증 시도 표본이 너무 적어서, 비율이나 "지난주 대비 변화율"로 판정하면 숫자 몇 개에 결과가 크게 흔들렸습니다. 기록된 근거를 보면 21시대부터 지난주 대비 -70% 이하가 14일 동안 9번 관측됐고, 전부 야간에 들어가는 구간이었어요.</p>
-<p>이 모니터들은 반복 다운타임으로 야간 알림을 멈추고 있었어요. 다운타임 중에도 모니터 상태는 계속 평가됩니다.</p>
+<p>밤 8시부터 아침 8시까지는 인증 시도가 드물어서 몇 건만 차이 나도 지난주 대비 변화율이 크게 달라져요. 야간 알림을 멈춘 이유는 반복 일정 <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code>의 메시지에 남겨 뒀어요(#795). 당시 14일 동안 인증 시도 횟수가 지난주보다 70% 이상 줄어든 적이 9번 있었는데, 모두 밤 9시 이후였어요.</p>
+<p>이럴 땐 데이터 없음 설정을 바꿔도 소용이 없어요. 인증 알림은 우선순위(P1, P2)에 따라 다르게 설정했어요. P2 모니터로는 인증 시도 횟수의 지난주 대비 변화율을 계속 확인하되 인증 시도가 드문 시간대에만 알림을 멈췄어요. 인증 P1은 밤에도 알림을 받을 수 있게 주간용과 야간용 모니터를 번갈아 썼어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 다운타임 (Datadog downtime)</div>
-  정해진 시간 동안 모니터의 알림을 멈추는 Datadog 기능이에요. 점검 한 번에 쓰는 일회성 다운타임과, 매일 같은 시각에 되풀이되는 반복 다운타임이 있습니다. 대상 모니터는 ID 나 태그로 고르고, 여기서는 <code style="font-family:Menlo,monospace;font-size:14px;">window:night</code> 같은 태그를 붙인 모니터가 다운타임 대상이 돼요.
+  <a href="https://docs.datadoghq.com/monitors/downtimes/">Datadog 다운타임</a>을 걸어 두면 모니터가 경보 조건을 계속 평가해도 그동안 새 경보 알림은 보내지 않아요. 점검할 때 한 번만 쓰거나 매일 같은 시각에 반복할 수 있어요. 대상은 모니터 ID로 고르거나 <code style="font-family:Menlo,monospace;font-size:14px;">window:night</code> 같은 태그로 묶어요.
 </div>
 
-<p>9월 30일 기준으로 반복 다운타임은 3개였어요.</p>
+<p>9월 30일에 확인한 반복 다운타임은 3개였어요. 아래 시간은 한국 시각(KST)으로 알림을 <b>멈추는</b> 구간이에요.</p>
 
 <div class="obsv-code">다운타임         대상 태그        알림을 멈추는 시간(KST)   쓰는 모니터
 window_day      window:day      23~07시                  인증 P1 (주간용)
 window_night    window:night    07~23시                  인증 P1 (야간용)
 silence_night   silence:night   20~08시                  인증 P2, 서비스 기본 모니터의 트래픽 급감</div>
-<p>&rarr; 같은 인증 모니터를 주간용과 야간용으로 나눠 서로 다른 시간에 알림을 보내게 하고, 표본이 적은 야간에는 급감 알림을 멈추는 시간대라는 뜻이에요.</p>
+<p>&rarr; 인증 P1은 아침 7시부터 밤 11시까지 주간용 모니터가, 나머지 시간에는 야간용 모니터가 알림을 맡아요. 인증 P2와 트래픽 급감 알림은 밤 8시부터 다음 날 아침 8시까지 쉬어요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 258" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -209,15 +212,16 @@ silence_night   silence:night   20~08시                  인증 P2, 서비스 �
     <path d="M327 157 C 420 155, 520 159, 583 157" fill="none" stroke="#e5a33c" stroke-width="12" stroke-linecap="round"/>
     <path d="M587 157 C 620 156, 650 158, 670 157" fill="none" stroke="#bfb6a3" stroke-width="12" stroke-dasharray="6 5" stroke-linecap="butt"/>
 
-    <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">색칠한 구간에서 알림 · 점선은 다운타임</text>
-    <text x="350" y="250" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">= 창이 바뀌면 같은 경보 상태에서도 알림 여부가 바뀐다</text>
+    <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">색칠한 구간은 알림을 보낼 수 있는 시간 · 점선은 다운타임</text>
+    <text x="350" y="250" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">다운타임에도 경보 조건은 계속 평가한다</text>
   </svg>
 </div>
-<div class="obsv-figcap">그림 2. 반복 다운타임 3개가 정한 하루 중 알림 시간 (KST)</div>
+<div class="obsv-figcap">그림 2. 태그별로 경보 알림을 보내는 시간과 멈추는 시간(KST)</div>
 
-<p>이 반복 다운타임들은 콘솔에만 있었어요. 1편에서 정한 정책(ADR-0054, ADR 은 설계 결정과 그 이유를 적어 두는 문서)이 다운타임을 코드 밖에 두기로 했기 때문입니다. 이유는 일회성 다운타임에 있었어요. 종료 시각이 있는 다운타임을 코드가 들고 있으면 만료된 뒤 매일 drift(코드와 실제 설정이 어긋난 상태)로 뜨고, 누군가 apply(코드를 실제 설정에 반영하는 명령)를 다시 돌리면 끝난 음소거가 되살아납니다. 당시 반복 다운타임도 함께 검토했지만 "대상이 0개라 생기면 그때 다룬다"로 남겨 두었어요. 그런데 9월 30일에 다시 세어 보니 3개가 있었습니다. 셋 다 9월 22~23일부터 있었는데, v1 API 로는 v2 로 만든 반복 스케줄이 보이지 않아 첫 집계(9월 27일)에서 빠졌어요.</p>
-<p>이 3개는 매일 같은 시간대에 알림을 멈추는 운영 조건이었어요. 누가 콘솔에서 <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code> 를 지우면 야간 오탐 알림이 발생할 수 있는데, 모니터 코드는 한 줄도 바뀌지 않았으니 git 이력에서 원인을 찾을 수 없어요. 임계값은 PR 리뷰를 거치는데 "야간에는 알림을 보내지 않는다"는 조건은 리뷰 밖에 있던 거예요.</p>
-<p>그래서 9월 30일 ADR-0057에서 관리 범위를 바꿨어요. 반복 다운타임은 코드로 편입하고(#795), 일회성 다운타임은 계속 코드 밖에 둡니다. 반복 스케줄 자체에는 종료 시각이 없어서, ADR-0054에서 우려한 만료 뒤 drift와 재적용 문제가 생기지 않기 때문이에요. 창을 여러 스택의 모니터가 쓰므로 공용 알람 스택에 두었고, <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code> 의 근거 문장도 다운타임 메시지째로 코드에 들어왔습니다.</p>
+<p>그런데 이 시간표는 Datadog 콘솔에만 있었어요. 누군가 콘솔에서 <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code>를 지우면 밤에 다시 급감 알림이 갈 수 있어요. 이때 모니터 코드는 그대로라 Git 이력을 뒤져도 왜 밤에 알림이 오기 시작했는지 알 수 없어요.</p>
+<p>1편에서 설계 결정과 이유를 적은 문서(ADR-0054)를 보면 다운타임을 코드 밖에 두기로 했어요. 일회성 점검이 끝나도 코드에 일정이 남아 있으면 매일 실제 설정과 코드가 다르다고 나와요. 이런 차이를 드리프트(drift)라고 해요. 코드를 실제 환경에 반영하는 명령(apply)을 다시 실행하면 점검이 끝난 뒤에도 알림이 다시 꺼질 수 있었어요.</p>
+<p>당시 반복 일정은 “대상이 0개라 생기면 그때 다룬다”고 적었는데, 집계가 틀렸어요. 9월 27일에 조회할 때 쓴 v1 API에서는 v2로 만든 일정이 안 보였어요. 9월 30일에 다시 확인해 보니 세 일정 모두 9월 22일이나 23일에 이미 등록돼 있었어요.</p>
+<p>세 일정 모두 매일 같은 시간대에 알림을 멈추도록 설정했고 반복을 끝낼 날짜는 정하지 않았어요. ADR-0054에서 걱정한 것처럼 기한이 지난 일정이 코드에 남을 일이 없었어요. 그래서 9월 30일에 반복 일정은 임계값처럼 PR에서 검토하고 일회성은 계속 콘솔에서 관리하기로 했어요(ADR-0057). 여러 모니터가 함께 쓰는 공용 알람 코드에 세 일정을 추가했어요(#795).</p>
 
 <div class="obsv-code">resource "datadog_downtime_schedule" "silence_night" {
   scope = "*"
@@ -231,85 +235,89 @@ silence_night   silence:night   20~08시                  인증 P2, 서비스 �
     }
   }
 }</div>
-<p>&rarr; <code style="font-family:Menlo,monospace;font-size:14px;">silence:night</code> 태그가 붙은 모니터는 매일 서울 시각 20시부터 12시간 동안 알림을 멈춘다는 뜻이에요.</p>
+<p>&rarr; 대상 태그는 <code style="font-family:Menlo,monospace;font-size:14px;">silence:night</code>예요. 서울 시각으로 매일 밤 8시(20시)부터 다음 날 아침 8시까지 12시간 동안 알림을 멈춰요.</p>
 
-<p>편입 방식은 모니터 때와 같았어요. import 블록(가져올 실물을 적는 코드)으로 실물을 state(Terraform 이 관리하는 자원과 실물 ID 를 적어 두는 파일)에 가져오고, PR 의 plan(반영하면 무엇이 바뀌는지 미리 보여 주는 명령)으로 코드와 실물을 대조했습니다. 이 대조에서 콘솔의 반복 규칙에 <code style="font-family:Menlo,monospace;font-size:14px;">BYHOUR</code> 가 붙어 있다는 것과 <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code> 에 근거 메시지가 달려 있다는 것을 확인해 코드에 맞췄어요. 3개를 import 한 뒤 import 블록은 다음 PR(#796)에서 지웠습니다.</p>
+<p>기존 일정을 등록할 때는 코드에 가져올 대상부터 적었어요(<code style="font-family:Menlo,monospace;font-size:14px;">import</code> 블록). 그런 다음 PR에서 Terraform의 <code style="font-family:Menlo,monospace;font-size:14px;">plan</code>으로 코드를 반영하면 기존 설정이 어떻게 달라질지 확인했어요. 콘솔의 반복 규칙에 시작 시각을 지정하는 <code style="font-family:Menlo,monospace;font-size:14px;">BYHOUR</code>가 있었고 <code style="font-family:Menlo,monospace;font-size:14px;">silence_night</code>에는 밤에 알림을 멈추는 이유도 적혀 있어서 둘 다 코드에 옮겼어요.</p>
+<p>Terraform이 관리할 대상과 실제 ID를 기록하는 파일(state)에 3개를 등록한 뒤 다음 PR(#796)에서 import 블록을 지웠어요. 이때 대조한 건 일정과 메시지예요. 시간대별로 당번이 어떤 알림을 받았는지는 plan으로 알 수 없어요.</p>
 
-<h2>5. 다운타임 조회 때문에 읽기 키의 권한을 넓혔어요</h2>
+<h2>5. 알림 시간표를 대조하려면 다운타임을 변경할 권한도 필요했어요</h2>
 
-<p>같은 날 먼저 편입한 일회성 다운타임 때문에 plan 이 403 으로 멈췄어요. 1편에서 키를 둘로 나눠 두었습니다. PR 의 plan 과 매일 도는 drift 검사는 읽기 키로, 실제 반영(apply)은 쓰기 키로요. 읽기 키로는 그 다운타임을 조회할 수 없었고, 이어서 편입할 반복 다운타임에도 같은 권한이 필요했어요.</p>
+<p>4절처럼 시간표를 코드와 비교하려면 우선 Datadog에 등록된 일정을 읽을 수 있어야 해요. 9월 30일 작업 기록을 보면 반복 일정에 앞서 일회성 다운타임을 Terraform에 편입했어요. plan으로 그 일정을 조회하다가 권한이 없다는 오류(403)가 나서 작업이 멈췄어요. 이후에도 그 일회성 일정을 코드로 관리했는지는 기록만으로 알 수 없어요. 반복 일정에도 같은 권한이 필요했어요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 스코프 (API 키)</div>
-  API 키가 할 수 있는 일의 범위예요. Datadog 의 애플리케이션 키는 스코프를 골라 발급할 수 있고, 목록에 없는 API 를 부르면 403 으로 거절됩니다. 읽기 키에는 조회 스코프만, 쓰기 키에는 변경 스코프까지 주는 식으로 나눠요.
+  <div class="obsv-tt">📖 용어: 애플리케이션 키의 권한 범위(스코프)</div>
+  Datadog에서 애플리케이션 키를 발급할 때 어떤 작업을 허용할지 정할 수 있어요. 1편에서는 PR에서 plan을 실행하고 매일 드리프트를 검사할 때 쓸 읽기 키와 실제 설정을 바꿀 때 쓸 쓰기 키를 나눴어요.
 </div>
 
-<p>원인은 API 버전이었어요. Terraform 의 <code style="font-family:Menlo,monospace;font-size:14px;">datadog_downtime_schedule</code> 은 v2 다운타임 API 를 쓰는데, v2 는 조회에도 <code style="font-family:Menlo,monospace;font-size:14px;">monitors_downtime</code> 스코프를 요구합니다. 이 스코프는 "읽기 전체"에 들어 있지 않아요. v1 API 는 읽기 스코프로 읽히지만, v2 로 만든 반복 스케줄은 v1 에서 보이지 않았습니다. 9월 30일에 이 스코프를 읽기 키에 더해 plan 을 다시 돌게 했어요.</p>
+<p>Terraform의 <code style="font-family:Menlo,monospace;font-size:14px;">datadog_downtime_schedule</code>은 <a href="https://docs.datadoghq.com/api/latest/downtimes/">Datadog 다운타임 API</a> v2를 썼어요. 당시 v1은 읽기 키로 조회할 수 있었지만 4절의 반복 일정이 빠졌어요. v2로 조회하려면 읽기 권한을 전부 줘도 <code style="font-family:Menlo,monospace;font-size:14px;">monitors_downtime</code>이 더 필요했어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 이 스코프는 읽기와 쓰기가 나뉘지 않는다</div>
-  <code style="font-family:Menlo,monospace;font-size:14px;">monitors_downtime</code> 은 조회 권한만 따로 떼어 줄 수 없어요. 이 스코프를 읽기 키에 넣으면 조회에 쓰기 권한이 함께 따라옵니다. 1편에서 쓰기 권한을 apply 잡에만 두려고 키를 나눴는데, 이 스코프는 읽기 키에도 쓰기 권한을 허용해야 했어요.
+  <div class="obsv-ct">⚠️ 읽기 키로도 다운타임을 바꿀 수 있었어요</div>
+  9월 30일에 읽기 키에 <code style="font-family:Menlo,monospace;font-size:14px;">monitors_downtime</code>을 추가해서 plan을 다시 돌릴 수 있었어요. 당시에는 이 권한에서 조회만 떼어 줄 수 없어서 다운타임을 바꿀 권한도 함께 줬어요.
 </div>
 
-<p>그래도 읽기 키를 넓히는 쪽을 택했어요. 알림 시간대 3개가 리뷰 밖에 있는 위험이 더 컸다고 봤고, 읽기 키는 PR plan 과 매일 도는 drift 검사에서 쓰는 저장소 시크릿이라 외부로 나가는 경로가 좁았기 때문입니다. 대신 ADR 에 다시 볼 조건을 두 개 적었어요. 읽기 키가 PR 밖(외부 기여, 포크)으로 노출될 경로가 생기면 이 결정을 다시 봅니다. 그리고 Datadog 이 v2 다운타임 조회를 읽기 스코프로 열어 주면 이 스코프를 뗍니다. 권한 확대 이유와 회수 조건을 ADR에 함께 남겼어요.</p>
+<p>저는 알림 시간대 3개가 검토에서 빠지는 쪽이 더 위험하다고 봤어요. 읽기 키는 저장소에 비밀값으로 보관했고 PR의 plan과 매일 돌리는 드리프트 검사에 써서 외부로 노출될 경로가 적었어요.</p>
+<p>대신 ADR에 두 가지 조건을 남겼어요. 외부 기여자가 올린 PR이나 원본 저장소의 복사본(포크)에서 키가 노출될 가능성이 생기면 권한을 다시 검토하기로 했어요. Datadog에서 읽기 권한으로 v2 일정을 조회할 수 있게 되면 추가한 권한을 빼기로 했고요.</p>
 
-<h2>6. 상황별 데이터 없음 처리와 확인 기준</h2>
+<h2>6. 값이 끊겼을 때 장애를 알릴 다른 신호부터 찾아봐요</h2>
 
-<p>9월 27일부터 30일까지의 판단을 한 표로 모으면 이렇게 됩니다. 데이터가 끊기는 원인과 대체 감시 여부를 함께 비교했어요.</p>
+<p>9월 27일부터 30일까지 살펴본 설정을 한데 모았어요. 앞의 세 줄은 값이 빠졌을 때의 판단이고, 뒤의 두 줄은 표본이 적거나 트레이스 수집을 직접 중단할 때의 대응이에요.</p>
 
 <table style="width:100%;border-collapse:collapse;font-size:15px;margin:0 0 18px;background:#fffdf7;">
   <tr style="background:#f3edd9;">
-    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">누가 안 보냈나</th>
-    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">왜</th>
-    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">그 원인을 따로 잡는 신호</th>
-    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">판정</th>
+    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">감시 대상</th>
+    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">상황</th>
+    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">다른 감시 수단</th>
+    <th style="border:1.5px solid #d8cfba;padding:8px;text-align:left;">당시 설정과 조치</th>
   </tr>
   <tr>
     <td style="border:1.5px solid #d8cfba;padding:8px;">우리 앱 (다운 모니터)</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">앱이 종료됐다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">없다. 끊김이 유일한 증상</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>장애로 호출</b> (<code style="font-family:Menlo,monospace;font-size:13px;">show_and_notify_no_data</code>)</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">앱이 종료되면 요청 기록도 끊겨요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">앱 종료를 따로 알릴 신호가 없었어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>데이터 없음으로 당번에게 알려요</b></td>
   </tr>
   <tr>
     <td style="border:1.5px solid #d8cfba;padding:8px;">관리형 서비스 (DMS 메모리)</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">예정된 유지보수 재기동</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">있다. 상태 변경 이벤트 규칙</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>정상으로 센다</b> (<code style="font-family:Menlo,monospace;font-size:13px;">notBreaching</code>), 알람은 값만 본다</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">점검 중 재기동으로 값이 빠졌어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">실패와 삭제는 상태 변경 이벤트로 감시해요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">빈자리는 위반으로 세지 않아요 (<code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>)</td>
   </tr>
   <tr>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">이벤트 카운터 (Throttles, 5XX)</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">집계할 이벤트가 없었다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">필요 없다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>정상으로 센다</b> (<code style="font-family:Menlo,monospace;font-size:13px;">notBreaching</code>)</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">이벤트 카운터 (호출 제한 횟수인 Throttles, 서버 오류 응답인 5XX)</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">집계할 이벤트가 없으면 값이 안 들어올 수 있어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">해당 없어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">빈자리는 위반으로 세지 않아요 (<code style="font-family:Menlo,monospace;font-size:14px;">notBreaching</code>)</td>
   </tr>
   <tr>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">사용자 (야간 인증)</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">표본이 너무 적어 판정할 수 없다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">해당 없음</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>알림을 멈추는 시간</b>을 두고, 그 스케줄을 코드로 관리</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">인증 시도 횟수 급감(P2)</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">몇 건만 달라져도 비율이 크게 바뀌어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">해당 없어요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;"><b>경보 알림을 멈출 시간</b>을 코드로 정해요</td>
   </tr>
   <tr>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">우리 자신 (APM 제거)</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">수집을 일부러 껐다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">대체 감시를 먼저 세운다</td>
-    <td style="border:1.5px solid #d8cfba;padding:8px;">데이터 없음을 호출하는 모니터를 <b>먼저 지운다</b> (5편)</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">APM 제거</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">트레이스 수집을 직접 중단해요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">다른 감시 수단부터 준비해요</td>
+    <td style="border:1.5px solid #d8cfba;padding:8px;">APM을 끄기 전에 트레이스 모니터를 <b>먼저 지워요</b> (5편)</td>
   </tr>
 </table>
-<p>&rarr; 같은 "값이 없다"도 보내는 쪽이 누구이고 왜 멈췄는지에 따라 호출, 무시, 알림 억제, 선행 삭제로 갈린다는 정리예요.</p>
+<p>&rarr; 데이터가 없어도 당번을 부를지, 데이터는 있지만 경보를 전달하지 않을 시간대를 둘지는 따로 정해야 해요.</p>
 
-<p>기존 설정에는 나름의 근거가 있었어요. <code style="font-family:Menlo,monospace;font-size:14px;">default</code> 는 대부분의 지표 모니터에 무난한 값이고, <code style="font-family:Menlo,monospace;font-size:14px;">breaching</code> 은 모듈 규칙이 권하는 값이었어요. 하지만 이 지표가 끊기는 원인과 다른 감시 수단까지 확인하지 않은 점은 부족했어요. 알람 모듈이 <code style="font-family:Menlo,monospace;font-size:14px;">missing_data</code> 에 기본값을 두지 않은 이유도 이것이에요. 알람을 추가할 때마다 데이터가 끊길 수 있는 원인을 확인하고 설정을 고르게 하려는 의도였어요.</p>
+<p>Datadog에서는 먼저 쿼리에 0을 넣어 경보 조건에 걸리는지 보세요. 조회 결과가 비었을 때도 0으로 계산해 경보 조건을 따지는지, 데이터 없음 상태로 표시하는지 확인해 보세요.</p>
+<p>CloudWatch에서는 앞선 구간까지 조회해 실제 측정값을 몇 개 확보했는지부터 살펴보세요. 평가에 필요한 개수보다 적다면 부족한 만큼을 위반으로 세는지도 확인하세요.</p>
+<p>마지막으로 경보가 나면 누구에게 어떤 문구로 알리는지, 그 시간에 알림을 멈춰 뒀는지도 확인해 보세요. Datadog에서 데이터 없음 알림을 따로 보낸다면 그때 쓸 문구와 수신 채널도 살펴보세요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 데이터 없음 설정을 고를 때 묻는 세 가지</div>
-  &bull; 이 지표를 보내는 주체는 누구인가 (우리 앱, 클라우드 업체, 사용자 트래픽, 우리가 켠 수집기)<br>
-  &bull; 그 주체가 멈추는 경우 중 정상인 것이 있는가 (예정된 재기동, 호출 0, 야간 트래픽 감소)<br>
-  &bull; 멈춘 것이 이상일 때, 그 이상을 이 모니터 말고 잡는 신호가 있는가. 없으면 이 모니터가 데이터 없음을 호출해야 한다
+  <div class="obsv-ct">💡 지표가 끊겼을 때 확인할 세 가지</div>
+  &bull; 누가 값을 기록하나요? 앱이 직접 남기나요, 클라우드 업체가 보내나요?<br>
+  &bull; 예정된 재기동이나 호출 0건처럼 정상일 때도 값이 끊기나요?<br>
+  &bull; 실제로 앱이나 서버가 멈췄다면 이 지표 말고 무엇으로 알아챌 수 있나요?
 </div>
 
 <div class="obsv-summary">
-  <div class="obsv-st2">✍️ 설정 변경과 남은 조건</div>
-  9월 27일에는 DMS 메모리 알람의 데이터 없음을 정상으로 처리하고, 28일에는 다운 모니터 3개가 데이터 없음에도 온콜을 호출하도록 바꿨어요. DMS 상태 변경은 이벤트 규칙이 따로 감시하고 있었지만 앱 종료에는 대체 신호가 없었기 때문이에요.<br><br>
-  9월 30일에는 반복 다운타임 3개를 코드로 옮겨 PR plan으로 기존 설정과 대조하고 import했어요. 조회에 필요한 다운타임 스코프를 읽기 키에 더했으며, 키의 노출 범위가 넓어지거나 조회 전용 권한이 제공되면 재검토하기로 했어요.
+  <div class="obsv-st2">✍️ 메모리 값이 빠졌을 때와 앱의 신호가 끊겼을 때</div>
+  9월 27일에는 DMS 메모리 값이 빠진 시간을 위반으로 세지 않기로 했어요. 서버 실패와 삭제는 별도로 감시하고 있었거든요. 앱은 종료를 알려 줄 다른 신호가 없어서 28일에 다운 모니터 3개가 데이터 없음을 당번에게 따로 알리도록 바꿨어요.<br><br>
+  9월 30일에는 경보 알림을 멈추는 시간대까지 검토할 수 있게 반복 일정 3개를 코드로 옮겼어요. 콘솔과 대조하려고 읽기 키에 다운타임 변경 권한까지 줘야 해서 언제 권한을 다시 검토하고 회수할지도 함께 적었어요.
 </div>
 
 </div>
