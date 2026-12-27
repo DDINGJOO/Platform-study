@@ -1,5 +1,5 @@
 <!-- tags: Spring Cloud Config, refresh-rate, 웹훅, monitor 엔드포인트, JGit -->
-<!-- lead: Spring Cloud Config Server에 refresh-rate를 걸면 웹훅 알림 뒤에도 이전 커밋을 받을 수 있어요. 만료 대상을 해당 저장소로 좁힌 과정을 적고, Bitbucket Server 샘플을 모든 페이로드로 일반화했던 설명을 정정했어요. -->
+<!-- lead: 설정이 바뀌었다는 알림을 받고도 왜 이전 커밋을 받았을까요? Spring Cloud Config Server에서 웹훅이 가리킨 저장소만 갱신 주기를 기다리지 않고 다시 확인하도록 고친 과정을 적었어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -27,19 +27,22 @@
   2편. 매칭은 느슨하게, lastRefresh는 그대로 둔 이유
 </div>
 
-<p>설정 저장소에 커밋을 푸시합니다. Git 호스팅 서비스가 Config Server의 <code>/monitor</code>로 웹훅을 보내고, Config Server는 그 설정을 쓰는 애플리케이션들에게 "설정이 바뀌었으니 다시 받아 가라"고 알립니다. 애플리케이션은 곧바로 설정을 다시 요청해요. 그런데 돌려받은 설정이 방금 푸시한 커밋이 아니라 그 이전 커밋일 수 있습니다.</p>
-<p><code>spring.<wbr>cloud.<wbr>config.<wbr>server.<wbr>git.<wbr>refresh-rate</code>를 켜 둔 서버에서 생기는 일이에요. 이 글은 <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342">spring-cloud/spring-cloud-config #3342</a>의 회고 1편입니다. <b>웹훅을 받으면 refresh-rate를 만료시키는 첫 구현을 어떻게 만들었고, "모든 저장소를 만료시키지 말라"는 설계 지적을 받아 웹훅이 가리킨 저장소만 고르도록 어떻게 바꿨는지</b>를 적었어요.</p>
+<p>설정이 바뀌었다는 알림을 받고 곧바로 설정을 다시 요청했는데도 이전 설정이 돌아올 수 있어요. Spring Cloud Config Server에서 원격 Git 저장소를 확인하는 간격(<code>refresh-rate</code>)을 0보다 크게 설정하면 그 시간이 지나기 전에는 서버에 남아 있는 설정을 보내거든요. 그럼 여러 저장소 중에서 설정이 바뀐 곳만 다음 요청 때 바로 확인하려면 어떻게 해야 할까요?</p>
+<p>애플리케이션과 Config Server는 웹에서 요청과 응답을 주고받는 규약인 HTTP를 써요. 애플리케이션이 설정을 요청하면 Config Server가 Git 저장소에서 읽은 설정을 응답으로 보내 줘요.</p>
+<p>Git에서는 설정 파일을 고친 내역을 커밋으로 기록해요. 이 커밋을 원격 저장소에 올릴 때(푸시할 때) Git 호스팅 서비스가 Config Server의 <code>/monitor</code>로 변경 내용을 보내도록 설정할 수 있어요. 이렇게 푸시 같은 일이 생겼을 때 미리 정한 주소로 보내는 요청을 웹훅이라고 해요. 여기서는 서버에 처리할 데이터를 보내는 HTTP 요청 방식인 POST를 써요. 서버는 어떤 파일이 바뀌었는지 보고 해당 애플리케이션에 설정을 다시 받아 가라고 알려요. 그런데 <b>서버가 알림을 보낼 때까지도 정작 서버에 있는 설정은 그대로일 수 있어요.</b></p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: Spring Cloud Config Server</div>여러 애플리케이션의 설정 파일을 Git 저장소 같은 곳에 모아 두고 HTTP로 나눠 주는 서버예요. 애플리케이션은 기동할 때나 갱신 알림을 받았을 때 이 서버에 설정을 요청합니다.</div>
+<p><a href="https://github.com/spring-cloud/spring-cloud-config/issues/2249">이슈 #2249</a>를 올린 분은 Bitbucket 서버에 보내는 요청을 줄이고 싶어 했어요. 다만 특정 커밋에 태그를 붙여 버전 이름을 정하고 그 태그를 푸시하면 곧바로 그 버전의 설정을 쓸 수 있어야 했어요. 푸시 직후에 새 파드(쿠버네티스에서 컨테이너를 실행하는 단위)에서 애플리케이션이 시작될 수 있거든요.</p>
+<p>이슈 끝에는 이미 실행 중인 애플리케이션도 웹훅으로 갱신 알림을 받고 나서 이전 설정을 받을 수 있지 않느냐는 질문이 있었어요. 제가 고친 부분은 이때 서버가 원격 저장소를 다시 확인하는 조건이에요. 6절의 통합 테스트에서는 웹훅으로 저장소 주소를 받았다고 가정했어요. 저장소 주소가 웹훅으로 받은 주소와 일치할 때만 조회 간격이 이미 지난 걸로 처리했어요. 그런 다음 기존 <code>master</code> 브랜치에서 설정을 다시 읽었어요. 브랜치는 Git에서 커밋을 이어 가는 작업 갈래예요. 새 파드가 새 태그의 설정을 받아 오는 과정은 이 테스트에서 다루지 않았어요.</p>
 
-<p>이 PR은 이슈 gh-2249와 관련된 작업이고, 2026-10-09에 열었어요. 2026-10-23(UTC 기준) 재확인에서도 열림(OPEN)이고, 변경 요청(CHANGES_REQUESTED)이 남아 있으며 아직 머지되지 않았습니다. 글의 주된 구현·검증 기록은 <code>3ba94c12</code> 시점이에요. 이후 URL 매칭과 메서드 반환값은 달라졌고, Bitbucket 설명도 정정했어요. 최신 대응은 2편에 구분해 적었습니다.</p>
+<p>2026-10-09에 <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342">Spring Cloud Config 수정안(PR #3342)</a>을 올렸어요. 1편에서는 첫 리뷰를 받고 웹훅이 가리킨 저장소만 다시 확인하도록 고친 커밋 <code>3ba94c12</code>까지 다뤄요. Bitbucket Server 설명은 이후에 정정한 내용도 함께 적었어요.</p>
+<p>2026-10-23(UTC 기준)에 확인했을 때 PR은 열려 있었고(<code>OPEN</code>) 리뷰어가 수정을 요청했어요(<code>CHANGES_REQUESTED</code>). 당시에는 수정안이 프로젝트 코드에 합쳐지기 전이었어요. 이렇게 변경 내용을 기존 코드에 합치는 일을 머지라고 해요.</p>
 
-<h2>1. 웹훅은 왔는데 설정은 이전 커밋</h2>
-<p>Config Server가 Git 저장소를 쓰면, 설정 요청이 올 때마다 원격 저장소에서 fetch할지를 먼저 판단해요. refresh-rate를 0보다 크게 주면 마지막 fetch 뒤로 그 시간이 지나기 전에는 원격에 가지 않습니다. 요청이 많은 서버에서 원격 호출을 줄이려는 설정이에요.</p>
+<h2>1. 알림이 와도 다음 조회 시각이 되기 전엔 원격 저장소를 건너뛰어요</h2>
+<p>Config Server는 설정 요청을 받을 때 원격 저장소에서 변경 내용을 가져올지 결정해요. Git에서 이렇게 변경 내용을 가져오는 작업을 <code>fetch</code>라고 해요. 요청이 잦으면 매번 원격에 접속하는 부담이 크니 <code>refresh-rate</code>로 조회 간격을 정할 수 있어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: refresh-rate</div><code>spring.<wbr>cloud.<wbr>config.<wbr>server.<wbr>git.<wbr>refresh-rate</code>, 초 단위예요. 마지막 fetch 이후 이 시간이 지나야 다음 요청에서 원격 저장소를 다시 fetch합니다. 음수면 fetch를 아예 하지 않아요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 원격 저장소를 얼마나 자주 확인할까요?</div><a href="https://docs.spring.io/spring-cloud-config/reference/server/environment-repository/git-backend.html">Spring Cloud Config의 Git 설정 문서</a>를 보면 <code>spring.<wbr>cloud.<wbr>config.<wbr>server.<wbr>git.<wbr>refresh-rate</code>는 초 단위로 지정해요. 0보다 크면 마지막 fetch 이후 그만큼 시간이 지날 때까지 다음 fetch를 미뤄요. 음수로 두면 fetch를 하지 않아요.</div>
 
-<p>판단은 <code>JGitEnvironmentRepository.shouldPull()</code>이 해요. 마지막 fetch 시각을 담은 필드가 <code>lastRefresh</code>입니다.</p>
+<p>당시 <code>JGitEnvironmentRepository</code>의 <code>shouldPull()</code> 코드를 볼게요. 현재 시각에서 마지막으로 fetch한 시각인 <code>lastRefresh</code>를 빼요. 이렇게 구한 시간이 설정한 간격보다 짧으면 <code>false</code>를 반환해요.</p>
 
 <div class="obsv-code">protected boolean shouldPull(Git git) throws GitAPIException {
     boolean shouldPull;
@@ -50,7 +53,7 @@
     }
     ...</div>
 
-<p>여기에 웹훅이 끼어들면 순서가 어긋나요. 푸시 직후 웹훅이 오면 Config Server는 애플리케이션에 갱신 알림을 보내지만, 자기 자신은 아직 refresh-rate 안에 있어서 원격을 fetch하지 않습니다. 알림을 받고 설정을 다시 요청한 애플리케이션은 서버가 가진 이전 커밋을 받아요. 첫 커밋 메시지에 적은 문제가 바로 이것이었습니다.</p>
+<p>여기서 마지막으로 fetch한 직후에 새 커밋을 푸시하면 어떻게 될까요? 애플리케이션이 서버가 보낸 갱신 알림을 받고 바로 설정을 요청해도 <code>lastRefresh</code>는 방금 전 시각이에요. 그러니 서버는 원격을 확인하지 않고 로컬에 있는 이전 커밋의 설정을 돌려줘요. 첫 커밋 메시지에도 이 순서를 적었어요.</p>
 
 <div class="obsv-code">When spring.cloud.config.server.git.refresh-rate is set, the config
 server does not fetch from the remote until the refresh rate has
@@ -58,10 +61,10 @@ elapsed. A webhook sent to /monitor notifies the applications, which
 then fetch their configuration from the config server, but the config
 server may still serve the previous commit to them.</div>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: /monitor 엔드포인트</div><code>spring-cloud-config-monitor</code> 모듈이 여는 웹훅 수신 주소예요. GitHub·GitLab·Bitbucket 같은 서비스가 보낸 푸시 페이로드에서 바뀐 파일 경로를 뽑고, 그 경로로 영향을 받는 애플리케이션 이름을 추정해 갱신 알림을 보냅니다. 코드에서는 <code>PropertyPathEndpoint</code> 클래스예요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 갱신 알림은 어디로 보낼까요?</div><a href="https://docs.spring.io/spring-cloud-config/reference/server/push-notifications-and-bus.html">웹훅과 Spring Cloud Bus 설정 문서</a>에 나온 대로 <code>spring-cloud-config-monitor</code> 모듈을 추가하고 Spring Cloud Bus를 켜면 <code>/monitor</code>로 웹훅을 받을 수 있어요. 여기서 살펴볼 웹훅은 항목 이름과 값을 짝지어 적는 JSON 형식으로 변경 내용을 보내요. 이때 요청 본문에 담아 보낸 데이터를 페이로드라고 해요. 웹훅 요청을 처리하는 <code>PropertyPathEndpoint</code>는 페이로드에서 바뀐 파일의 경로를 뽑아 어느 애플리케이션에 알릴지 정해요.</div>
 
-<h2>2. 첫 구현: lastRefresh를 0으로</h2>
-<p>해결 방향은 단순했어요. 웹훅을 받으면 <code>lastRefresh</code>를 0으로 되돌려서, 다음 요청의 <code>shouldPull()</code>이 refresh-rate가 지났다고 판단하게 만들면 됩니다. 2026-10-09 첫 커밋 <code>3d9beb42</code>의 핵심은 아래와 같아요.</p>
+<h2>2. 알림을 보내기 전에 lastRefresh를 0으로 되돌렸어요</h2>
+<p>2026-10-09에 올린 첫 커밋 <code>3d9beb42</code>에서는 웹훅이 오면 <code>lastRefresh</code>를 0으로 바꿨어요. 그러면 다음 설정 요청 때 <code>shouldPull()</code>에서 시간을 계산해도 이미 조회 간격이 지난 걸로 나와요. 이 글에서 저장소를 만료시킨다고 할 때 바꾸는 값은 이 시각이에요.</p>
 
 <div class="obsv-code">// JGitEnvironmentRepository
 +	public void expireRefreshRate() {
@@ -81,16 +84,16 @@ server may still serve the previous commit to them.</div>
 +					repository.expireRefreshRate();
 +				}</div>
 
-<p>만료를 알림보다 먼저 호출한 것은 의도한 순서예요. 애플리케이션이 알림을 받고 설정을 요청할 때 서버는 이미 만료된 상태여야 하기 때문입니다. 커밋 메시지에는 <code>Fixes gh-2249</code>를 달았어요.</p>
+<p>애플리케이션은 시작할 때도 설정을 요청하고 갱신 알림을 받자마자 다시 요청할 수도 있어요. 그래서 <code>PropertyPathEndpoint</code>에서 먼저 <code>expireRefreshRate()</code>를 호출한 뒤 알림을 보냈어요. 이때는 커밋 메시지에 <code>Fixes gh-2249</code>라고 적었어요.</p>
 
-<h2>3. "모든 저장소를 만료시키지 마라"</h2>
-<p>2026-10-20에 메인테이너 ryanjbaxter가 코드를 보기 전에 설계부터 이야기하자는 코멘트를 남겼어요. 요지는 이 한 문장이었습니다.</p>
+<h2>3. A에 푸시했는데 B와 C까지 다시 확인할 필요는 없었어요</h2>
+<p>2026-10-20에 메인테이너 ryanjbaxter가 코드를 보기 전에 설계부터 이야기하자고 했어요. 바뀐 저장소만 만료시켜야 한다는 지적이었어요.</p>
 
 <div class="obsv-code">We should really only be expiring the refresh for the repo that was updated.</div>
 
-<p>첫 구현에서는 웹훅 한 건이 들어오면 Config Server에 설정된 Git 저장소를 전부 만료시켜요. Config Server는 기본 저장소 하나만 쓰는 게 아니라, 애플리케이션 이름 패턴마다 다른 저장소를 붙이거나 URI에 <code>{application}</code> 같은 자리표시자를 넣어 저장소를 여러 개 다룰 수 있습니다. 저장소 A에 푸시가 들어왔는데 B와 C까지 다음 요청에서 원격을 fetch하게 되는 셈이에요. refresh-rate를 켠 이유가 원격 호출을 줄이려는 것이니, 웹훅이 잦은 환경에서는 웹훅이 올 때마다 그 설정과 상관없는 저장소까지 원격을 다시 fetch하게 됩니다.</p>
+<p>앞의 코드를 보면 <code>super.expireRefreshRate()</code>로 기본 저장소를 만료시킨 다음 <code>repos</code>와 <code>placeholders</code>에 있는 저장소까지 전부 만료시켜요. 기본 저장소 A에만 푸시해도 서버는 나중에 B나 C의 설정을 요청받을 때 해당 원격 저장소를 다시 확인할 수 있어요. 푸시가 잦으면 원격 호출을 줄이려고 조회 간격을 둔 효과가 그만큼 줄어들어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 패턴 저장소와 자리표시자 저장소</div><code>MultipleJGitEnvironmentRepository</code>가 다루는 두 가지 추가 저장소예요. 패턴 저장소(<code>repos</code>)는 애플리케이션 이름이 패턴에 맞을 때 쓰는 저장소이고, 자리표시자 저장소(<code>placeholders</code>)는 <code>{application}</code> 같은 자리표시자가 든 URI를 요청마다 실제 값으로 풀어서 만든 저장소예요. 자리표시자 저장소는 요청이 올 때마다 새로 생길 수 있습니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 B와 C는 어디서 생겼을까요?</div>Config Server에서는 애플리케이션 이름이 특정 패턴에 맞으면 별도 저장소를 쓰도록 지정할 수 있어요. 이렇게 지정한 패턴 저장소가 <code>repos</code>에 들어가요. 저장소 주소에 <code>{application}</code> 같은 자리표시자를 쓰면 요청이 올 때 실제 이름을 넣어 주소를 완성해요. 그 주소로 만든 저장소는 <code>placeholders</code>에 보관해요.</div>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -103,9 +106,9 @@ server may still serve the previous commit to them.</div>
   <text x="525" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#2e6b41">리뷰 후 (3ba94c12)</text>
   <path d="M350 18 C 351 100, 349 200, 350 318" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="8 8"/>
   <path d="M70 48 C 120 46, 230 50, 280 48 C 282 62, 281 74, 280 86 C 230 88, 120 85, 72 87 C 69 74, 70 60, 70 48 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4"/>
-  <text x="175" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">📟 웹훅: 저장소 A에 푸시</text>
+  <text x="175" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">A에 푸시한 뒤 웹훅 도착</text>
   <path d="M420 48 C 470 46, 580 50, 630 48 C 632 62, 631 74, 630 86 C 580 88, 470 85, 422 87 C 419 74, 420 60, 420 48 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4"/>
-  <text x="525" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">📟 웹훅: 저장소 A에 푸시</text>
+  <text x="525" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">A에 푸시한 뒤 웹훅 도착</text>
   <path d="M130 92 C 110 120, 90 140, 75 165" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#scc1a)"/>
   <path d="M175 92 C 176 120, 174 140, 175 165" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#scc1a)"/>
   <path d="M220 92 C 240 120, 260 140, 275 165" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#scc1a)"/>
@@ -116,30 +119,30 @@ server may still serve the previous commit to them.</div>
   <text x="175" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">패턴 B</text>
   <text x="175" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">만료</text>
   <path d="M232 172 C 262 170, 292 173, 320 171 C 322 190, 321 205, 320 222 C 292 224, 262 221, 234 223 C 231 205, 232 190, 232 172 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
-  <text x="276" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">자리표시자 C</text>
+  <text x="276" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">동적 C</text>
   <text x="276" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">만료</text>
-  <text x="175" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">다음 요청에서 셋 다 원격 fetch 🔥</text>
-  <text x="175" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">= 푸시와 무관한 B, C의 refresh-rate도 사라진다</text>
+  <text x="175" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">B와 C의 lastRefresh도 0으로 초기화</text>
+  <text x="175" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">저장소별로 다음 요청 때 원격 확인 가능</text>
   <path d="M480 92 C 460 120, 440 140, 425 165" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#scc1a)"/>
   <path d="M380 172 C 410 170, 440 173, 468 171 C 470 190, 469 205, 468 222 C 440 224, 410 221, 382 223 C 379 205, 380 190, 380 172 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
   <text x="424" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">기본 A</text>
-  <text x="424" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">URL 일치, 만료</text>
+  <text x="424" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">만료</text>
   <path d="M481 172 C 510 170, 540 173, 569 171 C 571 190, 570 205, 569 222 C 540 224, 510 221, 483 223 C 480 205, 481 190, 481 172 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2"/>
   <text x="525" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">패턴 B</text>
   <text x="525" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">그대로</text>
   <path d="M582 172 C 612 170, 642 173, 670 171 C 672 190, 671 205, 670 222 C 642 224, 612 221, 584 223 C 581 205, 582 190, 582 172 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2"/>
-  <text x="626" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">자리표시자 C</text>
+  <text x="626" y="196" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">동적 C</text>
   <text x="626" y="215" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">그대로</text>
-  <text x="525" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">페이로드의 저장소 URL과 맞는 것만</text>
-  <text x="525" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">= 맞는 URL이 없으면 아무것도 만료하지 않는다</text>
+  <text x="525" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">웹훅의 주소와 일치하는 저장소만 만료</text>
+  <text x="525" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">일치하는 주소가 없으면 조회 시각 유지</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 웹훅 한 건이 만료시키는 범위를 "전부"에서 "페이로드가 가리킨 저장소"로 줄였어요</div>
+<div class="obsv-figcap">그림 1. 리뷰를 받고 나서 A에 푸시해도 B와 C의 마지막 조회 시각은 그대로 두었어요.</div>
 
-<p>지적이 맞았어요. 그래서 2026-10-21 커밋 <code>3ba94c12</code>에서 방향을 바꿨습니다. 웹훅 페이로드에 들어 있는 저장소 URL을 꺼내고, 그 URL이 각 저장소에 설정된 원격 URL과 같을 때만 만료시킵니다. 메서드 시그니처도 <code>expireRefreshRate(String repositoryUri)</code>로 바뀌었어요.</p>
+<p>그래서 2026-10-21 커밋 <code>3ba94c12</code>에서는 <code>expireRefreshRate(String repositoryUri)</code>처럼 저장소 주소를 인자로 받도록 고쳤어요. 웹훅에서 읽은 주소를 넘기면 각 저장소에 설정해 둔 원격 주소와 비교해서 일치할 때만 만료시켜요.</p>
 
-<h2>4. 웹훅마다 저장소 URL이 다른 곳에 있다</h2>
-<p>"페이로드에서 저장소 URL을 꺼낸다"는 말은 쉽지만, 서비스마다 그 URL을 두는 자리가 달랐어요. <code>/monitor</code>는 이미 GitHub, GitLab, Bitbucket, Gitea, Gitee, Gogs의 페이로드를 각각 해석하는 추출기를 갖고 있습니다. 그런데 기존 추출기들은 바뀐 파일 경로만 뽑았고 저장소 URL은 보지 않았어요. <code>3ba94c12</code>에서 읽도록 만든 위치를 정리하면 아래와 같아요. Bitbucket Server 푸시 행은 뒤에 확인한 clone 링크 유무를 반영해 정정했습니다.</p>
+<h2>4. 웹훅에서 저장소 주소를 못 찾아도 갱신 알림은 보내요</h2>
+<p>어느 애플리케이션에 알릴지는 바뀐 파일 경로로 짐작할 수 있지만 어느 저장소를 만료시킬지 정하려면 주소가 필요했어요. 그래서 서비스별로 파일 경로를 뽑던 코드를 고쳐서 저장소를 복제할 때 쓰는 주소(clone URL)도 읽게 했어요. 같은 저장소라도 HTTP로 복제할 때와 SSH로 복제할 때 쓰는 주소가 달라요. SSH를 쓰면 원격 서버와 암호화된 연결을 맺어요. 아래는 <code>3ba94c12</code>에서 살펴본 필드예요. Bitbucket Server 푸시 항목에는 나중에 확인한 내용도 반영했어요.</p>
 
 <div class="obsv-code">GitHub, Gitea, Gitee, Gogs   repository.clone_url / ssh_url / git_url
 GitLab                       project.git_http_url / git_ssh_url
@@ -148,22 +151,23 @@ Bitbucket Cloud              repository.links.html.href   (clone 링크 없음)
 Bitbucket Server pr:merged   pullRequest.toRef.repository.links.clone[].href
 Bitbucket Server 푸시        repository.links.clone[].href (있을 때만)</div>
 
-<p>까다로운 지점이 두 군데 있었어요. 첫째는 <code>repository.url</code>이에요. 레거시 GitLab 페이로드에서는 이 필드가 clone URL이지만, GitHub 페이로드에서는 같은 이름의 필드가 API 주소입니다. 그래서 이 필드는 <code>X-Gitlab-Event: Push Hook</code> 헤더가 있을 때만 읽었어요. 둘째는 Bitbucket이에요. Bitbucket Cloud 샘플에는 clone URL 대신 저장소 웹 페이지 주소가 있었고, 당시 본 Bitbucket Server 푸시 샘플에는 clone 링크가 없었습니다. 이 샘플 하나를 근거로 Server 푸시 전체에 저장소 URL이 없다고 판단한 것은 잘못이었어요.</p>
+<p>같은 <code>repository.url</code>이라도 예전 GitLab 웹훅에는 clone URL이 들어 있고 GitHub 웹훅에는 프로그램이 GitHub에 저장소 정보를 요청할 때 쓰는 주소(API 주소)가 들어 있어요. 그래서 요청 헤더에 <code>X-Gitlab-Event: Push Hook</code>이 있을 때만 이 필드를 읽었어요. Bitbucket Cloud 샘플에는 clone 링크가 없어서 저장소 웹 페이지 주소를 썼어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 웹훅 페이로드 (webhook payload)</div>Git 호스팅 서비스가 푸시 같은 이벤트가 일어났을 때 지정한 주소로 POST하는 JSON 본문이에요. 어떤 저장소의 어떤 커밋에서 어떤 파일이 바뀌었는지가 들어 있지만, 필드 이름과 위치는 서비스마다 다릅니다.</div>
+<p>당시 제가 본 Bitbucket Server 푸시 샘플에는 저장소를 대조할 링크가 없었어요. 이럴 때 모든 저장소를 만료시키면 A에 푸시해도 B와 C까지 만료되던 문제가 그대로 남아요.</p>
 
-<p>URL이 없는 페이로드를 어떻게 다룰지가 실제 결정이었어요. 선택지는 두 가지였습니다. URL을 못 찾으면 예전처럼 전부 만료시키거나, 아무것도 만료시키지 않거나요. 앞쪽을 고르면 리뷰에서 지적받은 동작이 Bitbucket Server에서는 그대로 남아요. 그래서 뒤쪽을 골랐습니다. <span class="obsv-mark">저장소를 식별할 수 없으면 만료는 하지 않고, 애플리케이션 알림은 예전대로 보냅니다.</span> 애플리케이션 이름이나 저장소 이름의 끝부분으로 저장소를 짐작하는 방식도 쓰지 않았어요.</p>
+<p>그래서 <span class="obsv-mark">주소를 찾지 못하면 어느 저장소도 만료시키지 않고 애플리케이션에는 원래대로 알림을 보내기로 했어요.</span> 애플리케이션 이름이나 저장소 이름의 끝부분만 보고 주소를 추측하지도 않았어요.</p>
 
-<p>당시에는 원래 이슈에 들어 있던 Bitbucket Server 사례 전체를 해결했다고 주장할 수 없다고 판단했어요. 그래서 커밋과 PR 본문의 이슈 연결을 <code>Fixes gh-2249</code>에서 <code>Related to gh-2249</code>로 바꾸고, 문서에 이 한계를 적었습니다. 리뷰어에게 남긴 답에도 같은 내용을 쓰고, 저장소 정보가 부족한 서비스를 어떻게 다루면 좋을지 의견을 물었어요.</p>
+<p>이렇게 하면 원래 이슈에 나온 Bitbucket Server 사례를 다 해결했다고 보기 어려웠어요. 커밋과 PR 본문에서 <code>Fixes gh-2249</code>를 <code>Related to gh-2249</code>로 바꾸고 문서에 한계를 적었어요. 리뷰어에게도 저장소 정보가 부족하면 어떻게 처리할지 의견을 물었어요. 다만 아래 답글에서 <b>Bitbucket Server 푸시에는 저장소 URL이 없다고 단정한 건 제 실수였어요.</b></p>
 
 <div class="obsv-code">One limitation worth calling out is that native Bitbucket Server push
 payloads do not include a repository URL. I documented that limitation
 and changed the issue link from "Fixes" to "Related to" ...</div>
 
-<p>위 코멘트는 당시 남긴 설명이지만, 모든 Bitbucket Server 푸시에 URL이 없다는 부분은 과도한 일반화였어요. 2026-10-22(UTC 기준) <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348914110">문서와 추출기가 어긋난다는 새 리뷰</a>를 받고, <a href="https://github.com/jenkinsci/atlassian-bitbucket-server-integration-plugin/blob/41c40fcdcf852fe9f3b3d7897780a281b8d1a590/src/test/resources/webhook/refs_changed_body.json#L29-L39">Atlassian 지원 Jenkins 플러그인의 푸시 샘플</a>에는 HTTP·SSH clone 링크가 있다는 것을 확인했습니다. <a href="https://github.com/spring-cloud/spring-cloud-config/commit/f6c23d31cfd52a38d2395c4b126b718be1d70a93">2026-10-23 커밋 <code>f6c23d31</code></a>에서 문서를 정정하고 링크가 있는 경우의 테스트도 추가했어요. 현재 구현은 <code>repo:refs_changed</code>에서 <code>repository.links.clone[].href</code>를 읽고, <code>pr:merged</code>에서는 <code>pullRequest.toRef.repository</code>의 <code>links.clone[].href</code>를 읽습니다. 링크가 설정 저장소와 일치하면 만료할 수 있고, 링크가 없으면 만료 없이 애플리케이션 알림만 보냅니다. 원래 사례 전체가 해결되었다거나 이슈가 닫혔다는 뜻은 아니에요.</p>
+<p>2026-10-22(UTC 기준)에 <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348914110">문서의 설명과 추출기의 동작이 다르다는 리뷰</a>를 받았어요. 그래서 <a href="https://github.com/jenkinsci/atlassian-bitbucket-server-integration-plugin/blob/41c40fcdcf852fe9f3b3d7897780a281b8d1a590/src/test/resources/webhook/refs_changed_body.json#L29-L39">Atlassian이 지원하는 Jenkins 플러그인의 푸시 샘플</a>을 살펴보니 HTTP·SSH clone 링크가 있었어요. <a href="https://github.com/spring-cloud/spring-cloud-config/commit/f6c23d31cfd52a38d2395c4b126b718be1d70a93">2026-10-23 커밋 <code>f6c23d31</code></a>에서 문서를 정정하고 링크가 있는 경우의 테스트도 추가했어요.</p>
+<p>당시 PR에서는 푸시(<code>repo:refs_changed</code>)라면 <code>repository.<wbr>links.<wbr>clone[].href</code>를 읽어요. 병합(<code>pr:merged</code>)이라면 병합 대상인 <code>pullRequest.<wbr>toRef.<wbr>repository</code>에서 같은 필드를 찾아요. 링크가 있어도 그 주소가 서버에 설정한 주소와 일치할 때만 해당 저장소를 만료시켜요. 이 테스트로는 원래 이슈에 나온 새 태그 문제까지 해결됐는지 알 수 없어요.</p>
 
-<h2>5. 저장소 쪽: 기본, 패턴, 자리표시자</h2>
-<p>아래는 <code>3ba94c12</code> 당시 코드예요. 받는 쪽에서는 <code>MultipleJGitEnvironmentRepository</code>가 자기 자신(기본 저장소)과 패턴 저장소, 이미 만들어진 자리표시자 저장소에 같은 URL을 넘겨요. 각 저장소는 자기 원격 URL과 비교해서 맞을 때만 <code>lastRefresh</code>를 0으로 만듭니다.</p>
+<h2>5. 세 종류의 저장소에 같은 주소를 넘기고 일치할 때만 만료시켰어요</h2>
+<p>다시 <code>3ba94c12</code>로 돌아가 볼게요. <code>MultipleJGitEnvironmentRepository</code>에서 웹훅으로 받은 주소를 기본 저장소와 패턴 저장소에 넘겨요. 자리표시자를 실제 이름으로 바꿔서 이미 만들어 둔 저장소에도 같은 주소를 넘겨요.</p>
 
 <div class="obsv-code">-	private Map&lt;String, JGitEnvironmentRepository&gt; placeholders = new LinkedHashMap&lt;&gt;();
 +	private Map&lt;String, JGitEnvironmentRepository&gt; placeholders = new ConcurrentHashMap&lt;&gt;();
@@ -180,11 +184,11 @@ and changed the issue link from "Fixes" to "Related to" ...</div>
 -		return this.placeholders.get(key);
 +		return this.placeholders.computeIfAbsent(key, uri -&gt; getRepository(repository, uri));</div>
 
-<p>자리표시자 저장소 맵을 <code>ConcurrentHashMap</code>으로 바꾼 이유도 여기서 생겼어요. 웹훅을 처리하는 스레드가 이 맵을 순회하는 동안 설정 요청을 처리하는 스레드가 새 항목을 넣을 수 있기 때문입니다. PR 본문에는 이 변경을 "설정 요청이 항목을 만드는 동안에도 자리표시자 캐시를 안전하게 순회할 수 있게 했다"고 적었어요. 이 커밋에서 <code>lastRefresh</code>도 <code>volatile</code>로 선언해서 웹훅 스레드가 쓴 0을 요청 스레드가 보게 했습니다.</p>
+<p>서버 안에서 코드를 실행하는 단위를 스레드라고 해요. 웹훅을 처리하는 스레드가 <code>placeholders</code>에 있는 저장소를 하나씩 읽는 동안에도 설정 요청을 처리하는 스레드가 여기에 새 저장소를 추가할 수 있어요. 그래서 동시에 읽고 쓸 수 있는 <code>ConcurrentHashMap</code>으로 바꿨어요. <code>computeIfAbsent()</code>를 쓰면 해당 주소의 저장소가 이미 있는지 확인하고 없을 때 새로 넣는 일까지 한 번에 처리할 수 있어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: volatile</div>Java 필드에 붙이는 키워드예요. 한 스레드가 쓴 값을 다른 스레드가 바로 읽을 수 있도록 보장합니다. 여기서는 웹훅을 처리하는 스레드가 쓴 <code>lastRefresh = 0</code>을 설정 요청을 처리하는 스레드가 놓치지 않게 하려고 썼어요.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 lastRefresh에도 volatile을 붙인 이유</div>저장소를 찾고 나면 두 스레드가 같은 <code>lastRefresh</code> 값을 읽고 써요. 웹훅 쪽에서 0을 쓴 뒤 설정 요청 쪽에서 이 필드를 읽을 때 바뀐 값이 보이도록 Java의 <code>volatile</code>을 붙였어요.</div>
 
-<p>URL 비교 규칙은 이 커밋에서 일부러 엄격하게 잡았어요. 기본 포트와 HTTP 자격 증명, HTTP URL 끝의 <code>.git</code>은 무시했지만, SSH 사용자 이름과 경로의 대소문자, 프로토콜과 기본이 아닌 포트는 다르면 다른 저장소로 봤습니다. 이 규칙은 두 번째 리뷰에서 다시 논의됐습니다.</p>
+<p>그럼 주소가 어디까지 같아야 같은 저장소로 볼까요? 이 커밋에서는 기본 포트와 HTTP 인증 정보, HTTP 주소 끝의 <code>.git</code>은 비교에서 뺐어요. 반면 SSH 사용자 이름이나 경로의 대소문자가 다르면 별개로 봤어요. 프로토콜이나 기본값이 아닌 포트가 달라도 마찬가지였어요. 두 번째 리뷰에서 다시 논의한 부분이에요.</p>
 
 <div class="obsv-code">	private URIish normalizeRepositoryUri(String uri) throws URISyntaxException {
 		URIish parsed = new URIish(uri).setPass(null);
@@ -197,9 +201,9 @@ and changed the issue link from "Fixes" to "Related to" ...</div>
 		if (path.endsWith("/")) {
 		...</div>
 
-<h2>6. 무엇으로 확인했나</h2>
-<p><code>3ba94c12</code>에는 회귀 테스트를 여럿 붙였어요. 저장소가 여러 개일 때 맞는 것만 만료되는지, 기본·패턴·자리표시자 저장소 각각에서 동작하는지, 만료가 알림보다 먼저 일어나는지, 페이로드에 저장소 정보가 없거나 형식이 깨졌을 때 아무것도 만료하지 않는지를 확인합니다. 서비스별 URL 필드와 무시 경로, 음수 refresh-rate도 테스트에 넣었어요.</p>
-<p>실제 Git 저장소를 쓰는 통합 테스트도 하나 추가했어요. refresh-rate를 60초로 둔 상태에서 원격에 새 커밋을 만든 뒤, 다른 저장소 URL로 만료를 부르면 이전 커밋이 그대로 나오고 같은 URL로 부르면 새 커밋을 가져오는지 봅니다.</p>
+<h2>6. 다른 주소를 넘기면 이전 커밋이, 같은 주소를 넘기면 새 커밋이 나왔어요</h2>
+<p>모든 저장소를 만료시키던 첫 구현으로도 새 커밋을 가져올 수 있어요. 만료를 요청할 때 다른 저장소의 주소를 넘겨도 서버가 불필요하게 fetch하는지 확인해야 했어요. 그런데 조회할 저장소에 새 커밋이 없으면 fetch를 해도 같은 버전이 나와요. 그래서 조회할 원격 저장소에 서버가 아직 가져오지 않은 커밋을 미리 만들어 뒀어요.</p>
+<p><code>3ba94c12</code>에 추가한 통합 테스트에서는 실제 Git 저장소를 써요. <code>refresh-rate</code>를 60초로 두고 <code>master</code> 브랜치에서 처음 읽은 커밋의 ID를 기록한 다음 원격의 같은 브랜치에 새 커밋을 만들어요. 60초가 지나기 전에 먼저 원래 주소 끝에 <code>-other</code>를 붙여 만료를 요청하고 <code>findOne()</code>으로 설정을 다시 읽어요. 이때 <code>getVersion()</code>이 반환한 커밋 ID는 처음 기록한 커밋 ID와 같아야 해요.</p>
 
 <div class="obsv-code">+		repository.expireRefreshRate(repository.getUri() + "-other");
 +		environment = repository.findOne("bar", "staging", "master");
@@ -207,12 +211,15 @@ and changed the issue link from "Fixes" to "Related to" ...</div>
 +
 +		repository.expireRefreshRate(repository.getUri());</div>
 
-<p>PR 본문에 남긴 이 시점의 검증 결과는 Java 21에서 client·server·monitor 모듈을 함께 돌려 1,370개 테스트 통과(스킵 16), 이어서 Git 저장소·엔드포인트·추출기 관련 테스트만 골라 다시 돌려 282개 통과(스킵 5)였어요. 두 번 모두 실패와 오류는 0건이었고, 포맷과 Checkstyle 검사도 통과했습니다. 같은 날(UTC 기준) 저녁에 리뷰가 다시 왔어요. 이번에는 변경 요청 여섯 건이었습니다.</p>
+<p>이번에는 같은 저장소 주소를 그대로 넘긴 뒤 다시 조회해요. 이때는 새 커밋이 나와야 해요. 두 번 다 새 커밋이 나오면 다른 주소를 넘기고 설정을 다시 읽을 때 이미 60초가 지났는지부터 확인해 보세요. 그 시간이 지났다면 다른 주소를 넘겼을 때도 원격을 다시 확인할 수 있으니까요.</p>
+<p>기본·패턴·자리표시자 저장소별로 주소가 맞는 곳만 만료되는지, 알림보다 만료가 앞서는지도 테스트했어요. 저장소 정보가 빠졌거나 형식이 잘못됐을 때는 어느 저장소도 만료되지 않아야 해요. 서비스별 URL 필드와 알림에서 제외한 경로, 음수로 설정한 <code>refresh-rate</code>도 확인했어요.</p>
+<p>당시 PR 본문에 남긴 기록을 보면 Java 21에서 client·server·monitor 모듈을 함께 돌렸을 때 테스트 1,370개가 통과했고 16개는 건너뛰었어요. Git 저장소와 웹훅 수신·추출 코드 관련 테스트를 골라 다시 돌렸을 때는 282개가 통과했고 5개는 건너뛰었어요. 두 번 모두 실패와 오류는 0건이었고 포맷과 Checkstyle 검사도 통과했어요.</p>
+<p><code>3ba94c12</code>를 올린 2026-10-21(UTC 기준) 저녁에 리뷰어가 여섯 가지 수정을 요청했어요. 4절에서 다룬 Bitbucket Server 문서에 관한 지적은 그다음 날 받은 리뷰에 있었어요. 이후 주소 비교 규칙과 메서드 반환값을 어떻게 바꿨는지는 <a href="https://dding-shark.tistory.com/699">2편. 매칭은 느슨하게, lastRefresh는 그대로 둔 이유</a>에 적었어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>refresh-rate 안에서는 웹훅 알림을 받은 애플리케이션이 이전 커밋을 받을 수 있어서, 알림 전에 <code>lastRefresh</code>를 0으로 만드는 만료를 넣었어요.</b><br><br>
-  첫 구현은 웹훅 한 건에 모든 저장소를 만료시켰고, 리뷰를 받아 페이로드가 가리킨 저장소만 만료하도록 바꿨습니다. 저장소 URL이 서비스마다 다른 자리에 있고 아예 없는 경우도 있어서, 찾지 못하면 만료하지 않는다는 원칙을 세우고 그 한계를 문서와 이슈 연결에 그대로 적었어요. 만료 범위를 좁히는 일은 결국 "어떤 저장소가 바뀌었는지를 누가 확실히 아는가"를 정하는 일이었습니다.
+  <b>설정을 다시 받아 가라고 알리기 전에, 바뀐 저장소의 <code>lastRefresh</code>를 0으로 되돌렸어요.</b> 그래야 애플리케이션이 곧바로 설정을 요청해도 조회 간격 때문에 원격 확인을 건너뛰지 않아요.<br><br>
+  처음에는 웹훅 한 건에 모든 저장소를 만료시켰어요. 리뷰를 받고 나서는 웹훅에 담긴 주소와 일치하는 저장소만 만료시켰어요. 주소를 알 수 없으면 알림은 보내되 마지막 조회 시각은 그대로 둬요. 그래서 테스트에서도 주소가 다를 때 이전 커밋이 그대로 나오는지부터 확인했어요.
 </div>
 
 </div>

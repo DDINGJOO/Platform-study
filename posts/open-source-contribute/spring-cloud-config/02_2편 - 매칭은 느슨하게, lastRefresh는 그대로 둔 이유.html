@@ -1,5 +1,5 @@
 <!-- tags: Spring Cloud Config, 코드 리뷰, 경쟁 조건, lastRefresh, 웹훅 -->
-<!-- lead: Spring Cloud Config PR에서 URL 매칭과 lastRefresh에 관한 변경 요청을 받았어요. 당시 판단과 테스트를 보존하고, 후속 리뷰에서 추가한 미매칭 로그와 Bitbucket Server 설명 정정을 최신 커밋 기준으로 나눠 적었어요. -->
+<!-- lead: 설정을 바꿨다는 알림을 받고도 이전 커밋을 돌려줄 때가 있어요. Spring Cloud Config에서 저장소 주소를 비교하는 규칙을 바꾸고 마지막으로 갱신을 시도한 시각은 그대로 fetch 전에 기록한 이유를 살펴봐요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -27,13 +27,17 @@
   <b>2편. 매칭은 느슨하게, lastRefresh는 그대로 둔 이유</b> &larr; 지금 이 글
 </div>
 
-<p>웹훅이 가리킨 저장소만 만료시키도록 고친 커밋을 올린 날, 메인테이너 ryanjbaxter가 변경 요청(CHANGES_REQUESTED) 리뷰를 두 번 남겼어요. 코드 줄에 단 인라인 코멘트가 다섯 건, 리뷰 본문이 한 건이었습니다.</p>
-<p>다섯 건은 받아들였어요. 그중 저장소 URL 매칭 규칙에 대한 지적은 규칙의 방향 자체를 바꾸게 만들었습니다. 리뷰 본문의 한 건은 따르지 않았어요. <b>왜 매칭을 엄격에서 관대로 뒤집었는지, 그리고 <code>lastRefresh</code>를 fetch가 성공한 뒤에 쓰자는 제안을 따르면 왜 오히려 그 제안이 막으려던 상황이 생기는지</b>를 이 글에 적었어요. 대상 PR은 <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342">spring-cloud/spring-cloud-config #3342</a>입니다.</p>
+<p>설정 파일을 고쳐서 Git에 푸시했다고 해 볼게요. 설정 변경 알림을 받은 애플리케이션이 곧바로 설정을 다시 요청해도 이전 커밋의 설정을 받을 수 있어요. 설정을 나눠 주는 Spring Cloud Config Server에서 <a href="https://docs.spring.io/spring-cloud-config/reference/server/environment-repository/git-backend.html">원격 저장소를 다시 확인할 때까지 기다리는 시간(<code>refresh-rate</code>)</a>을 정해 뒀다면요.</p>
+<p>여기서는 <a href="https://docs.spring.io/spring-cloud-config/reference/server/push-notifications-and-bus.html">Spring 공식 문서의 안내</a>대로 Config Server에 <code style="overflow-wrap:anywhere">spring-cloud-config-monitor</code> 의존성을 추가하고 서버와 애플리케이션 양쪽에서 Spring Cloud Bus를 켰다고 할게요. Git 호스팅 서비스에 푸시 알림을 받을 주소로 Config Server의 <code>/monitor</code>를 등록해요. 그러면 푸시할 때마다 그 주소로 알림이 와요. 이 알림이 웹훅이에요.</p>
+<p>그런데 설정에 적힌 주소와 웹훅에 실린 주소가 다르면 <b>두 주소가 같은 저장소를 가리킨다는 걸 어떻게 알 수 있을까요?</b></p>
+<p><a href="https://dding-shark.tistory.com/698">1편</a>에서는 서버가 웹훅을 받으면 해당 저장소의 대기 시간을 먼저 만료시키고 Spring Cloud Bus로 대상 애플리케이션에 설정 변경을 알리도록 고쳤어요. 그러면 애플리케이션이 설정을 다시 요청할 때 서버가 원격 저장소에서 변경 내용을 가져와요. 이 작업이 <code>fetch</code>예요. <b>이미 fetch가 진행 중일 때 웹훅이 오면 다음 요청에서도 변경 내용을 다시 가져올까요?</b></p>
+<p><a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342">spring-cloud/spring-cloud-config #3342</a>에서 받은 변경 요청 여섯 건 가운데 두 가지가 이 두 질문과 관련이 있어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: CHANGES_REQUESTED</div>GitHub 리뷰의 상태 중 하나로, 리뷰어가 "이대로는 머지하기 어렵고 수정이 필요하다"고 표시한 것이에요. 작성자가 수정을 올려도 리뷰어가 다시 승인하거나 리뷰를 해제하기 전까지 이 상태가 남습니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 이번 편에서 다룰 질문</div>저장소 주소는 어디까지 같아야 할까요? (1~2절)<br>마지막으로 fetch를 시도한 시각(<code>lastRefresh</code>)을 성공한 뒤에 기록하면 어떤 문제가 생길까요? (3~5절)<br>테스트로 어디까지 확인했고 후속 리뷰에서는 무엇을 고쳤을까요? (6~8절)</div>
 
-<h2>1. 변경 요청 여섯 건</h2>
-<p>처음 받은 여섯 건을 먼저 정리하면 아래와 같아요. 이때 받아들인 다섯 건의 수정과 6번에 대한 테스트는 2026-10-22 커밋 <code>53b59abc</code>에 모았습니다. 1~7절의 코드와 실행 결과는 이 시점 기록이고, 이후 받은 세 건과 최신 대응은 8절에 구분했어요.</p>
+<h2>1. 변경 요청 여섯 건 중 다섯 건을 반영했어요</h2>
+<p>웹훅에 적힌 저장소만 만료시키도록 고친 커밋을 올린 날, 프로젝트를 관리하는 ryanjbaxter가 두 번에 걸쳐 수정을 요청했어요. GitHub에서 이런 리뷰를 <code>CHANGES_REQUESTED</code>로 표시해요. 코드에 직접 달린 의견 다섯 건은 반영했고 리뷰 본문에 있던 6번은 기존 동작을 확인하는 테스트를 추가했어요.</p>
+<p>1~7절은 이 작업을 모아 올린 2026-10-22 커밋 <code>53b59abc</code> 기준이에요. 이후에 받은 세 건은 8절에서 따로 다룰게요. 아래는 당시 리뷰를 요약한 내용이에요. 여기서 URI는 저장소 주소를, NPE는 값이 <code>null</code>인 상태에서 메서드를 호출할 때 나는 예외를 가리켜요. 6번에서 우려한 순서가 실제 코드와 어떻게 다른지는 3절에서 살펴봐요.</p>
 
 <div class="obsv-code">1  PropertyPathEndpoint     URI 추출 로직을 PropertyPathNotificationExtractor 구현으로 옮겨라
 2  JGitEnvironmentRepository  NPE가 날 수 있다
@@ -44,13 +48,14 @@
 6  리뷰 본문                lastRefresh 를 fetch 전에 now 로 써서, fetch 도중 들어온 만료가 덮어써진다.
                               fetch 성공 뒤에 써라</div>
 
-<p>1번은 구조에 대한 지적이었어요. 1편의 구현은 <code>PropertyPathEndpoint</code>가 페이로드 원문과 헤더를 직접 뒤져 저장소 URL을 찾았습니다. 그런데 서비스별로 페이로드를 해석하는 추출기가 이미 따로 있었어요. 그래서 <code>PropertyPathNotification</code>에 <code>repositoryUris</code> 필드를 추가하고, 각 추출기가 자기 서비스의 페이로드에서 그 필드를 채우게 옮겼습니다. 기본 구현은 <code>repository</code>와 <code>project</code>의 clone URL 필드를 읽고, GitLab은 레거시 <code>repository.url</code>을, Bitbucket은 Cloud의 HTML 링크와 Server의 clone 링크를 추가로 읽어요. 엔드포인트는 이제 <code>notification.getRepositoryUris()</code>만 부릅니다.</p>
+<p>1편에서는 웹훅을 받는 <code>PropertyPathEndpoint</code>에서 요청 헤더와 본문(페이로드)을 직접 읽어 저장소 주소를 찾았어요. 그런데 GitHub나 GitLab 같은 서비스마다 형식이 다른 웹훅 본문을 해석하는 코드가 이미 있었어요. 1번은 주소도 거기서 찾자는 제안이었어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 추출기 (PropertyPathNotificationExtractor)</div><code>/monitor</code>가 받은 웹훅 페이로드를 서비스별로 해석하는 인터페이스예요. GitHub, GitLab, Bitbucket 등 서비스마다 구현이 하나씩 있고, 헤더를 보고 자기 서비스의 요청인지 판단한 뒤 바뀐 파일 경로를 담은 <code>PropertyPathNotification</code>을 돌려줍니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 웹훅에서 바뀐 파일을 찾는 추출기</div>서비스별로 <code style="overflow-wrap:anywhere">PropertyPathNotificationExtractor</code>를 구현해요. 헤더를 보고 어느 서비스에서 보낸 요청인지 판단한 뒤 바뀐 파일 경로를 <code style="overflow-wrap:anywhere">PropertyPathNotification</code>에 담아 돌려줘요.</div>
+<p>그래서 <code style="overflow-wrap:anywhere">PropertyPathNotification</code>에 <code>repositoryUris</code>를 추가해 파일 경로와 저장소 주소를 함께 넘겼어요. 기본 구현에서는 <code>repository</code>와 <code>project</code>에서 저장소를 복제할 때 쓰는 주소(clone URL)를 찾아요. GitLab에서는 예전 형식인 <code>repository.url</code>도 읽고 Bitbucket에서는 Cloud의 HTML 링크와 Server의 clone 링크도 읽어요. 이제 주소가 필요할 때는 <code>PropertyPathEndpoint</code>에서 <code style="overflow-wrap:anywhere">notification.getRepositoryUris()</code>만 부르면 돼요.</p>
 
-<p>2번의 NPE는 실제로 있었어요. 1편에서 만든 정규화 메서드는 <code>parsed.getPath()</code>의 결과에 바로 <code>endsWith</code>를 불렀는데, <code>https://github.com</code>처럼 경로가 없는 URI에서는 이 값이 null입니다. 새 코드는 경로가 없으면 비교 키를 만들지 않고 null을 돌려줘요. 테스트 입력에 <code>https://github.com</code>과 <code>https://github.com/</code>을 추가했습니다.</p>
+<p>2번에서 지적한 예외는 <code>https://github.com</code>처럼 호스트만 있고 경로가 없을 때 났어요. <code>parsed.getPath()</code>가 <code>null</code>을 돌려줬는데 곧바로 <code>endsWith</code>를 불렀거든요. 경로가 없으면 비교에 쓸 문자열을 만들지 않고 <code>null</code>을 돌려주도록 고쳤어요. 끝에 <code>/</code>가 붙은 <code>https://github.com/</code>도 테스트에 넣었어요.</p>
 
-<p>4번과 5번은 지적대로 고쳤어요. 저장소마다 만료 호출을 try/catch로 감싸서, 하나가 실패해도 warn 로그를 남기고 나머지 저장소와 알림은 계속 진행합니다. 페이로드에 저장소 URL이 없으면 debug 로그를 남기는데, Git 저장소가 설정돼 있을 때만 남겨요. Git 저장소가 없으면 애초에 만료할 대상이 없기 때문입니다.</p>
+<p>4번과 5번은 만료에 실패해도 애플리케이션에 알림을 보내고 원인을 로그로 확인할 수 있게 고쳤어요. 저장소마다 만료 코드를 <code>try/catch</code>로 감싸서 예외가 나면 경고(<code>warn</code>)를 남기고 다음 저장소로 넘어가요. 웹훅에 주소가 빠졌을 때는 Git 저장소를 설정해 둔 경우에만 디버그(<code>debug</code>) 로그를 남겨요. Git 저장소가 없으면 만료할 대상도 없으니까요.</p>
 
 <div class="obsv-code">for (String repositoryUri : repositoryUris) {
     for (JGitEnvironmentRepository repository : this.gitRepositories) {
@@ -63,16 +68,16 @@
     }
 }</div>
 
-<h2>2. 엄격했던 매칭을 관대하게 바꾼 이유</h2>
-<p>3번은 두 가지 예를 들었어요. 하나는 설정에 <code>https://github.com/Org/Repo</code>라고 적었는데 페이로드가 <code>https://github.com/org/repo</code>를 주면 맞지 않는다는 것이고, 다른 하나는 같은 저장소의 두 SSH 표기가 서로 다르게 정규화된다는 것이었습니다.</p>
+<h2>2. 같은 저장소를 놓치면 이전 설정을 줄 수 있어 호스트와 경로만 비교했어요</h2>
+<p>3번에서 지적받은 첫 번째 예는 대소문자였어요. 설정에는 <code style="overflow-wrap:anywhere">https://github.com/Org/Repo</code>라고 썼는데 웹훅에는 <code style="overflow-wrap:anywhere">https://github.com/org/repo</code>라고 오면 다른 저장소로 봤어요. 두 번째는 SSH로 접속할 때 쓰는 주소였어요. SSH는 원격 서버와 암호화된 연결을 맺는 통신 방식인데, 같은 저장소라도 주소를 두 가지로 적을 수 있어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: scp 표기</div><code>git@github.com:org/repo.git</code>처럼 <code>ssh://</code> 없이 <code>사용자@호스트:경로</code>로 쓰는 SSH 저장소 주소예요. 같은 저장소를 <code>ssh://git@github.com/org/repo.git</code>로도 쓸 수 있는데, JGit의 <code>URIish</code>로 파싱하면 앞쪽은 경로가 <code>org/repo.git</code>, 뒤쪽은 <code>/org/repo.git</code>으로 나옵니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: scp 표기</div><code style="overflow-wrap:anywhere">git@github.com:org/repo.git</code>처럼 <code>ssh://</code> 없이 <code>사용자@호스트:경로</code>로 쓰는 SSH 저장소 주소예요. 같은 저장소의 주소를 <code style="overflow-wrap:anywhere">ssh://git@github.com/org/repo.git</code>로 적을 수도 있어요. 자바로 Git을 구현한 JGit에는 저장소 주소를 호스트와 경로 등으로 나눠 읽는 <code>URIish</code> 클래스가 있어요. 이 클래스로 두 주소를 읽어 보면 scp 표기에서는 경로가 <code>org/repo.git</code>으로, <code>ssh://</code> 표기에서는 <code>/org/repo.git</code>으로 나와요.</div>
 
-<p>1편에 적은 대로 처음 규칙은 일부러 엄격했어요. 대소문자를 구분했고, scp 표기의 상대 경로는 다른 저장소로 취급했고, 프로토콜이나 포트, SSH 사용자가 다르면 불일치로 봤습니다. 기존 테스트의 CSV에도 이런 쌍이 "불일치"로 들어 있었어요. 지적받은 두 사례만 예외로 풀어 줄 수도 있었지만, 엄격하게 잡은 이유를 다시 따져 봤습니다.</p>
+<p>1편에서는 경로의 대소문자를 일부러 구분했어요. scp 표기에서 상대 경로를 쓴 경우도 따로 구분했고 프로토콜이나 포트, SSH 사용자가 달라도 다른 저장소로 봤어요. 테스트에도 <a href="#uri-csv">두 주소와 예상 결과를 쉼표로 구분한 입력값(CSV)</a>을 넣고 이런 쌍은 <code>false</code>로 표시했어요. 지적받은 두 사례만 예외로 둘지 정하려면 먼저 엉뚱한 저장소를 만료시켰을 때 무슨 일이 생기는지 따져 봐야 했어요.</p>
 
-<p>만료는 "다음 요청에서 한 번 더 fetch하라"는 신호일 뿐이에요. 잘못 맞으면 상관없는 저장소가 fetch를 한 번 더 합니다. 반대로 같은 저장소를 못 알아보면 그 저장소의 설정은 refresh-rate가 지날 때까지 이전 커밋에 머물러요. 이 기능이 고치려던 증상이 바로 그것입니다. <span class="obsv-mark">틀린 일치의 비용은 fetch 한 번이고, 놓친 일치의 비용은 refresh-rate만큼 낡은 설정이라서, 관대한 쪽으로 기울이는 것이 맞다고 판단했어요.</span></p>
+<p>엉뚱한 저장소까지 만료시키면 그 저장소에 다음 요청이 왔을 때 fetch를 한 번 더 해요. 반대로 같은 저장소를 못 알아보면 대기 시간이 끝날 때까지 이전 설정을 줄 수 있어요. <span class="obsv-mark">애초에 고치려던 문제가 알림을 받고도 이전 설정을 받는 거였으니, 차라리 fetch를 한 번 더 하는 쪽을 택했어요.</span></p>
 
-<p>새 규칙은 호스트와 저장소 경로만 비교해요. 대소문자를 무시하고, 프로토콜·자격 증명·SSH 사용자·포트도 무시하며, 경로 앞뒤의 <code>/</code>와 끝의 <code>.git</code>을 떼어 냅니다.</p>
+<p>그래서 주소에서 호스트와 경로만 남겼어요. 프로토콜이나 인증 정보, SSH 사용자, 포트는 비교하지 않아요. 경로 앞뒤에서 <code>/</code>를 떼고 끝에 소문자 <code>.git</code>이 있으면 지워요. 그다음 호스트와 경로를 소문자로 바꿔 비교해요.</p>
 
 <div class="obsv-code">static String repositoryKey(String uri) {
     ...
@@ -91,7 +96,7 @@
     return host + "/" + path.toLowerCase(Locale.ROOT);
 }</div>
 
-<p>테스트 CSV에서는 불일치로 적혀 있던 기대값 8개를 일치로 뒤집고, HTTPS와 scp 표기에 대소문자가 섞인 경우를 추가해서 모두 20개 쌍이 됐어요. 호스트가 다른 쌍은 여전히 불일치입니다.</p>
+<p id="uri-csv">기존 CSV에서 주소 8개 쌍의 기댓값을 <code>false</code>에서 <code>true</code>로 바꿨어요. 각 쌍의 두 주소가 같은 저장소를 가리킨다고 본 거예요. HTTPS와 scp 표기에 대소문자를 섞은 예까지 더해 모두 20개 쌍을 검사했어요. 호스트가 다르면 여전히 다른 저장소로 봐요.</p>
 
 <div class="obsv-code">-	"git@git.example.com:team/config.git, ssh://git@git.example.com/team/config.git, false",
 -	"alice@git.example.com:team/config.git, bob@git.example.com:team/config.git, false",
@@ -101,21 +106,21 @@
 +	"alice@git.example.com:team/config.git, bob@git.example.com:team/config.git, true",
  	"https://github.com/team/config.git, https://gitlab.com/team/config.git, false"</div>
 
-<p>문서도 같이 고쳤어요. <code>push-notifications-and-bus.adoc</code>가 이전의 엄격한 규칙을 그대로 설명하고 있었기 때문입니다. 그중 Bitbucket Cloud 문장은 규칙이 바뀌면서 틀린 말이 됐어요. 예전에는 "HTML 링크로는 HTTPS 저장소만 식별할 수 있다"고 적었지만, 이제는 HTML 링크의 호스트와 경로만으로 SSH로 설정한 저장소도 맞출 수 있습니다.</p>
+<p><code style="overflow-wrap:anywhere">push-notifications-and-bus.adoc</code>에도 예전 비교 규칙이 남아 있었어요. 특히 Bitbucket Cloud의 HTML 링크로는 HTTPS로 설정한 저장소만 찾을 수 있다고 썼던 부분을 고쳤어요. 이제는 호스트와 경로가 같으면 SSH로 설정한 저장소도 찾을 수 있거든요.</p>
 
-<h2>3. lastRefresh를 fetch 성공 뒤에 쓰자는 제안</h2>
-<p>리뷰 본문의 6번은 이렇게 시작했어요.</p>
+<h2>3. lastRefresh에 현재 시각을 기록하는 코드는 원격 통신을 시작하기 전 한 군데에만 있어요</h2>
+<p>웹훅을 처리할 때는 <code>lastRefresh</code>를 0으로 바꿔서 대기 시간을 만료시켜요. 리뷰어는 fetch 도중에 이렇게 0을 써도 곧 덮어쓸 수 있다고 봤어요. 그래서 6번에서 fetch에 성공한 뒤에 시각을 기록하자고 제안했어요.</p>
 
 <div class="obsv-code">lastRefresh is set to now (line 573) before the fetch runs, so a webhook that calls
 expireRefreshRate during an in-flight fetch has its reset overwritten, and the new
 window starts from before the push was visible. It could be fixed by setting
 lastRefresh after a successful fetch.</div>
 
-<p>요지는 이래요. fetch가 진행 중일 때 웹훅이 와서 <code>lastRefresh</code>를 0으로 만들어도, 그 값이 덮어써지니 fetch를 성공한 뒤에 시각을 쓰자는 것입니다. 이 지적은 이번 PR이 새로 만든 코드가 아니라 원래 있던 코드에 대한 것이었고, 만료를 저장소별로 좁히면서 더 중요해졌다는 맥락이었어요.</p>
+<p>시각을 기록하는 코드는 이번에 손댄 부분은 아니었어요. 다만 만료 대상을 저장소별로 좁히면서 웹훅이 써 둔 0이 언제 사라지는지가 더 중요해졌어요.</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 경쟁 조건 (race condition)</div>둘 이상의 스레드가 같은 값을 읽고 쓸 때, 실행 순서에 따라 결과가 달라지는 상황이에요. 여기서는 fetch를 하는 요청 스레드와 웹훅을 처리하는 스레드가 둘 다 <code>lastRefresh</code>에 씁니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 경쟁 조건 (race condition)</div>둘 이상의 스레드가 같은 값을 읽고 쓸 때, 실행 순서에 따라 결과가 달라지는 상황이에요. 여기서는 fetch를 하는 요청 스레드와 웹훅을 처리하는 스레드가 둘 다 <code>lastRefresh</code>에 값을 써요.</div>
 
-<p>먼저 <code>lastRefresh</code>에 쓰는 곳을 main 소스 전체에서 찾았어요. 쓰는 곳은 <code>JGitEnvironmentRepository.fetch()</code> 안, <code>fetch.call()</code> 바로 앞 한 곳뿐이었습니다. 만료(<code>expireRefreshRate</code>)는 이 쓰기보다 나중에 일어날 수 있는 별도의 쓰기예요.</p>
+<p>그래서 main 소스 전체에서 <code>lastRefresh</code>에 현재 시각을 기록하는 곳을 찾았어요. <code style="overflow-wrap:anywhere">JGitEnvironmentRepository.fetch()</code> 안에 한 군데 있었어요. <code>refreshRate</code>가 0보다 크면 시각을 기록하고 <code style="overflow-wrap:anywhere">configureCommand(fetch)</code>를 거쳐 <code>fetch.call()</code>을 호출해요. 웹훅을 받아 0을 쓰는 곳은 <code>expireRefreshRate</code>예요.</p>
 
 <div class="obsv-code">protected FetchResult fetch(Git git, String label) {
     FetchCommand fetch = git.fetch();
@@ -137,10 +142,10 @@ lastRefresh after a successful fetch.</div>
     }
 }</div>
 
-<p>리뷰가 말한 "fetch 도중"은 <code>fetch.call()</code>이 원격과 통신하는 구간이에요. 이 구간은 now를 쓴 다음에 시작합니다. 그러니 그 사이에 들어온 만료의 0이 마지막 쓰기가 되어야 해요. 두 순서를 시간순으로 나란히 놓아 보면 차이가 보입니다.</p>
+<p><code>fetch.call()</code>에서 원격과 통신할 때는 이미 시각을 기록한 뒤예요. 그렇다면 그사이에 웹훅이 쓴 0을 나중에 누가 덮어쓸까요?</p>
 
-<h2>4. 순서대로 따라가 보기</h2>
-<p>상황은 같아요. refresh-rate가 켜진 서버에서 요청 하나가 refresh-rate가 지난 것을 보고 fetch를 시작했고, fetch가 원격과 통신하는 동안 누군가 푸시해서 웹훅이 들어옵니다. 진행 중이던 fetch는 이미 원격의 ref 목록을 받은 뒤일 수 있어서, 방금 들어온 푸시를 못 봤을 수 있어요.</p>
+<h2>4. 성공한 뒤에 시각을 쓰면 웹훅이 남긴 0을 덮어써요</h2>
+<p>대기 시간이 지나서 설정 요청을 처리하던 중에 fetch를 시작했다고 해 볼게요. 원격과 통신하는 사이에 새 커밋이 올라오고 웹훅이 도착해요. 새 커밋이 올라오기 전에 원격 브랜치가 어느 커밋을 가리키는지 이미 받아 왔다면 이번 fetch에서는 새 커밋을 놓칠 수 있어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -149,7 +154,7 @@ lastRefresh after a successful fetch.</div>
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#2e6b41">현재 코드: fetch.call() 직전에 lastRefresh = now</text>
+  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#2e6b41">기존 코드에서는 원격 통신 전에 lastRefresh를 기록한다</text>
   <text x="20" y="100" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">fetch 스레드</text>
   <text x="20" y="170" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">웹훅</text>
   <text x="20" y="240" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">lastRefresh</text>
@@ -163,7 +168,7 @@ lastRefresh after a successful fetch.</div>
   <text x="400" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">③ fetch.call() 진행 중</text>
   <path d="M540 86 C 541 92, 539 100, 540 106" fill="none" stroke="#3d3a34" stroke-width="2.6" stroke-linecap="round"/>
   <text x="545" y="52" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">⑤ fetch 끝</text>
-  <text x="540" y="128" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">푸시를 못 봤을 수 있음</text>
+  <text x="540" y="128" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">새 커밋을 놓쳤을 수 있음</text>
   <path d="M640 86 C 641 92, 639 100, 640 106" fill="none" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round"/>
   <text x="640" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">⑥ 다음 요청</text>
   <path d="M410 156 C 411 162, 409 170, 410 176" fill="none" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round"/>
@@ -176,14 +181,14 @@ lastRefresh after a successful fetch.</div>
   <text x="178" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">이전 값</text>
   <text x="320" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">T1</text>
   <text x="548" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">0, ⑤ 이후에도 그대로</text>
-  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">⑥ 0을 보고 다시 fetch해서 푸시를 가져온다 ✅</text>
+  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">⑥ 0을 보고 다시 fetch하면 새 커밋을 가져올 수 있다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 시각을 fetch 앞에서 쓰면, fetch 도중 들어온 만료(0)가 마지막 쓰기로 남아요</div>
+<div class="obsv-figcap">그림 1. 원격과 통신하기 전에 시각을 기록하면 fetch가 끝나도 0이 남아요.</div>
 
-<p>현재 코드에서는 ②에서 T1을 쓰고, ③에서 fetch가 원격과 통신하는 동안 ④의 웹훅이 0을 써요. ⑤에서 fetch가 끝나도 <code>lastRefresh</code>를 다시 쓰는 코드는 없습니다. 그래서 ⑥의 다음 요청은 0을 보고 refresh-rate가 지났다고 판단해서 다시 fetch하고, 이번 fetch는 웹훅 뒤에 시작했으니 푸시를 가져와요. 리뷰가 걱정한 "만료가 덮어써지는" 일은 이 순서에서 일어나지 않습니다.</p>
+<p>②에서 시작 시각 T1을 기록한 뒤 ③에서 원격 저장소와 통신을 시작해요. ④에서는 통신 도중에 웹훅이 도착해 <code>lastRefresh</code>에 0을 써요. ⑤에서 fetch가 끝날 때는 <code>lastRefresh</code>에 아무것도 쓰지 않아요. 그러니 ⑥에서 다음 요청이 오면 0을 보고 다시 fetch해요. 이번에는 푸시한 뒤에 시작하니 새 커밋을 가져올 수 있어요.</p>
 
-<p>이제 제안대로 시각을 fetch가 성공한 뒤에 쓴다고 해 볼게요. 상황은 그대로입니다.</p>
+<p>같은 상황에서 리뷰 제안대로 시각을 쓰는 순서만 바꿔 볼게요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -192,7 +197,7 @@ lastRefresh after a successful fetch.</div>
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#b3502f">제안: fetch가 성공한 뒤에 lastRefresh = now</text>
+  <text x="350" y="28" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#b3502f">리뷰 제안대로라면 fetch 성공 후에 lastRefresh를 기록한다</text>
   <text x="20" y="100" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">fetch 스레드</text>
   <text x="20" y="170" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">웹훅</text>
   <text x="20" y="240" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">lastRefresh</text>
@@ -204,7 +209,7 @@ lastRefresh after a successful fetch.</div>
   <text x="330" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">② fetch.call() 진행 중</text>
   <path d="M480 86 C 481 92, 479 100, 480 106" fill="none" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
   <text x="490" y="52" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">④ 성공, lastRefresh = now (T2)</text>
-  <text x="400" y="128" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">푸시를 못 봤을 수 있음</text>
+  <text x="400" y="128" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">새 커밋을 놓쳤을 수 있음</text>
   <path d="M640 86 C 641 92, 639 100, 640 106" fill="none" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
   <text x="640" y="74" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">⑤ 다음 요청</text>
   <path d="M330 156 C 331 162, 329 170, 330 176" fill="none" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round"/>
@@ -216,25 +221,26 @@ lastRefresh after a successful fetch.</div>
   <path d="M482 236 C 560 234, 620 238, 685 236" fill="none" stroke="#e5533c" stroke-width="5" stroke-linecap="round"/>
   <text x="228" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">이전 값</text>
   <text x="405" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">0</text>
-  <text x="585" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">T2, 만료가 덮임</text>
-  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">⑤ T2부터 refresh-rate 안이라 fetch하지 않고 이전 커밋을 준다</text>
+  <text x="585" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">T2로 0을 덮어씀</text>
+  <text x="350" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">⑤ 대기 시간이 지나기 전에는 이전 커밋의 설정을 줄 수 있다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 시각을 fetch 뒤에서 쓰면, 진행 중이던 fetch가 끝나며 만료를 덮어써요</div>
+<div class="obsv-figcap">그림 2. 성공 시각 T2를 기록하면 다음 요청은 T2부터 대기 시간을 계산해요.</div>
 
-<p>②에서 fetch가 시작될 때는 아무것도 쓰지 않아요. ③에서 웹훅이 0을 씁니다. 그런데 ④에서 진행 중이던 fetch가 성공으로 끝나면서 now(T2)를 써요. 이 fetch는 ③의 푸시를 못 봤을 수 있는데도 그렇습니다. ⑤의 다음 요청은 T2를 보고 아직 refresh-rate 안이라고 판단해서 fetch하지 않아요. 애플리케이션은 웹훅 알림을 받고 설정을 다시 요청했지만 이전 커밋을 받습니다. <span class="obsv-mark">제안대로 옮기면, 리뷰가 막으려던 "fetch 도중 들어온 만료가 덮어써지는" 상황이 오히려 생깁니다.</span></p>
+<p>②에서 fetch를 시작하고 ③에서 웹훅이 0을 쓴 데까지는 아직 문제가 없어요. 그런데 ④에서 fetch가 성공하면 새 커밋을 놓쳤더라도 성공 시각 T2를 기록해요. <span class="obsv-mark">그때 웹훅이 써 둔 0이 사라져요.</span> T2부터 대기 시간이 지나기 전에 ⑤의 요청이 오면 다시 fetch하지 않으니 애플리케이션은 이전 커밋을 받을 수 있어요.</p>
 
-<p>현재 코드에도 만료가 덮어써지는 구간이 하나 남아 있어요. ①의 <code>shouldPull</code> 판단과 ②의 쓰기 사이에 웹훅이 들어오면, 0을 쓴 직후에 T1이 덮어씁니다. 다만 이때 시작하는 fetch는 웹훅보다 뒤에 시작하므로 푸시를 이미 볼 수 있어요. PR 코멘트에도 이 구간을 그대로 적었습니다.</p>
+<p>기존 코드에서도 0이 사라질 때가 있어요. ①에서 <code>shouldPull()</code>로 원격을 다시 확인할지 결정하고 ②에서 T1을 쓰기 전에 웹훅이 오면 T1으로 0을 덮어써요. 다만 이때는 웹훅이 온 뒤에 원격과 통신을 시작하니 새 커밋을 볼 수 있어요. 리뷰 답글에도 이 차이를 적었어요.</p>
 
-<h2>5. 실패한 fetch의 back-off</h2>
-<p>제안에는 하나가 더 걸렸어요. 시각을 "성공한 뒤에만" 쓰면, fetch가 실패했을 때는 아무것도 쓰지 않게 됩니다.</p>
+<h2>5. 성공할 때만 시각을 쓰면 실패 직후에도 다시 fetch해요</h2>
+<p>원격 저장소가 응답하지 않을 때도 두 방식의 차이가 드러나요. 설정 요청이 올 때마다 계속 원격에 접속을 시도하게 될까요?</p>
 
-<div class="obsv-term"><div class="obsv-tt">📖 용어: back-off</div>실패한 작업을 바로 다시 시도하지 않고 일정 시간 기다리는 동작이에요. 현재 코드에서는 fetch가 실패해도 시작 전에 쓴 <code>lastRefresh</code>가 남아 있어서, refresh-rate 동안은 원격에 다시 가지 않습니다.</div>
+<div class="obsv-term"><div class="obsv-tt">📖 실패한 뒤 잠시 기다리는 이유</div>작업에 실패했을 때 곧바로 재시도하지 않고 잠시 기다리는 동작을 back-off라고 해요. 여기서는 fetch를 시작할 때 기록한 시각을 기준으로 얼마나 더 기다릴지 정해요.</div>
 
-<p>현재 <code>fetch()</code>는 <code>fetch.call()</code>에서 예외가 나면 경고를 남기고 null을 돌려줘요. 시각은 이미 앞에서 썼으니 다음 refresh-rate 동안은 <code>shouldPull()</code>이 false를 돌려줍니다. 원격 저장소가 응답하지 않을 때 요청마다 원격에 다시 fetch하지 않는 것은 이 순서 덕분이에요. 시각을 성공 뒤로 옮기면 원격이 죽어 있는 동안에는 <code>lastRefresh</code>가 갱신되지 않으니, 설정 요청이 올 때마다 fetch를 다시 시도하게 됩니다.</p>
+<p><code>fetch.call()</code>에서 예외가 나면 <code>fetch()</code>는 경고를 남기고 <code>null</code>을 돌려줘요. 그래도 시작 시각은 남아 있어요. 따로 만료시키지 않는 한 그 시각부터 <code>refresh-rate</code>가 지나기 전까지는 <code>shouldPull()</code>이 <code>false</code>를 돌려줘요.</p>
+<p>성공했을 때만 시각을 기록하면 실패한 뒤에도 대기 시간이 이미 지난 상태예요. 원격이 계속 응답하지 않으면 설정을 요청할 때마다 fetch를 다시 시도하게 돼요.</p>
 
-<h2>6. 두 동작을 테스트로 고정하기</h2>
-<p>말로만 설명하지 않으려고, 지금의 두 동작을 테스트로 남겼어요. 첫 번째 테스트는 <code>fetch.call()</code>을 흉내 내는 mock 안에서 만료를 호출해서, "fetch 도중에 웹훅이 온" 상황을 그대로 만듭니다.</p>
+<h2>6. 통신 도중에 만료시켰을 때는 0이, 만료 없이 통신에 실패했을 때는 양수가 남았어요</h2>
+<p>첫 번째 테스트에서는 실제로 웹훅을 보내는 대신 <code>fetch.call()</code>을 흉내 내는 코드(mock) 안에서 <code>expireRefreshRate</code>를 불렀어요. 이렇게 하면 원격과 통신하는 도중에 만료시킬 수 있어요. fetch가 끝난 뒤에도 <code>lastRefresh</code>가 0인지 확인했어요.</p>
 
 <div class="obsv-code">@Test
 public void expireRefreshRateDuringFetchIsNotOverwritten() throws Exception {
@@ -253,7 +259,7 @@ public void expireRefreshRateDuringFetchIsNotOverwritten() throws Exception {
     assertThat(repo.getLastRefresh()).isZero();
 }</div>
 
-<p>두 번째 테스트는 <code>fetch.call()</code>이 <code>TransportException</code>을 던지게 하고, 실패한 뒤에도 <code>lastRefresh</code>가 0보다 크고 <code>shouldPull()</code>이 false인지 확인해요.</p>
+<p>두 번째 테스트에서는 따로 만료시키지 않았어요. 통신에 실패한 상황을 만들려고 <code>fetch.call()</code>에서 <code>TransportException</code>을 던졌어요. 실패한 뒤에도 <code>lastRefresh</code>가 0보다 크고 <code>shouldPull()</code>이 <code>false</code>인지 확인했어요.</p>
 
 <div class="obsv-code">@Test
 public void failedFetchKeepsRefreshRateBackoff() throws Exception {
@@ -269,16 +275,17 @@ public void failedFetchKeepsRefreshRateBackoff() throws Exception {
     assertThat(repo.shouldPull(git)).isFalse();
 }</div>
 
-<p>두 테스트는 지금의 동작을 고정하는 테스트예요. 제안대로 코드를 옮긴 상태에서 이 테스트들이 실패하는지까지 돌려 본 기록은 없어서, 여기서는 현재 코드에서 통과한 결과만 적습니다.</p>
+<p>두 테스트는 시각을 먼저 기록하는 기존 코드에서만 돌려 봤어요. 성공 뒤에 쓰면 어떻게 될지는 코드 순서를 따라가며 따져 봤어요. 실제로 옮겨서 두 테스트가 실패하는지까지 확인하진 않았어요.</p>
 
-<h2>7. JDK 17로 돌린 결과와 기대값 실수</h2>
-<p>아래는 <code>53b59abc</code>를 올리기 전에 CI와 같은 JDK 17로 돌린 기록이에요. 저장소의 <code>.sdkmanrc</code>와 CI 설정의 <code>java-version</code>이 둘 다 17이었습니다. 이번 변경과 관련된 테스트 클래스만 골라 server와 monitor 모듈을 실행했어요.</p>
+<h2>7. JDK 17에서 Gogs 테스트의 기댓값을 고치자 monitor 모듈의 테스트 62개가 모두 통과했어요</h2>
+<p><code>53b59abc</code>를 올리기 전에 저장소의 <code>.sdkmanrc</code>와 자동 검사(CI)의 <code>java-version</code>을 확인했어요. 둘 다 17이라 저도 JDK 17로 맞췄어요. 직접 돌려 보려면 <a href="https://github.com/spring-cloud/spring-cloud-config/commit/53b59abc">커밋 <code>53b59abc</code></a>의 소스에서 <code>mvnw</code>가 있는 최상위 폴더로 이동하세요. 아래 명령에서 <code>&lt;temurin-17&gt;</code>은 JDK를 설치한 경로로 바꿔 주세요. <code>-pl</code>로 server와 monitor 모듈을 고르고 <code>-Dtest</code>로 이번 변경과 관련 있는 테스트 클래스만 골랐어요.</p>
 
 <div class="obsv-code">JAVA_HOME=&lt;temurin-17&gt; ./mvnw -B -q -pl spring-cloud-config-server,spring-cloud-config-monitor -am \
   -Dtest='JGitEnvironmentRepositoryTests,MultipleJGitEnvironmentRepositoryTests,JGitEnvironmentRepositoryIntegrationTests,PropertyPathEndpointTests,*PropertyPathNotificationExtractorTests,EnvironmentMonitorAutoConfigurationTests' \
   -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false install</div>
 
-<p>첫 실행에서 server 모듈은 128개가 통과(스킵 2)했고, monitor 모듈은 62개 중 1개가 실패했어요.</p>
+<p>이 명령은 지정한 테스트를 찾지 못해도 빌드가 성공할 수 있어요. 실행한 뒤에는 <code style="overflow-wrap:anywhere">spring-cloud-config-server/target/surefire-reports</code>의 XML 보고서에서 6절의 두 테스트 <code style="overflow-wrap:anywhere">expireRefreshRateDuringFetchIsNotOverwritten</code>과 <code style="overflow-wrap:anywhere">failedFetchKeepsRefreshRateBackoff</code>가 실제로 실행돼 통과했는지 확인해 주세요.</p>
+<p>아래 실패 로그는 Gogs 테스트를 고치기 전 기록이에요. <code>53b59abc</code>에는 이미 수정한 기댓값이 들어 있어요. 당시 첫 실행 기록을 보면 server 모듈에서는 테스트 128개가 통과했고 2개는 건너뛰었어요. monitor에서 실패한 1개는 Gogs 웹훅에서 저장소 주소를 찾는 테스트였어요.</p>
 
 <div class="obsv-code">[ERROR] org.springframework.cloud.config.monitor.GogsPropertyPathNotificationExtractorTests.gogsSample
 Expecting actual:
@@ -292,29 +299,34 @@ but some elements were not expected:
   ["git://github.com/baxterthehacker/public-repo.git"]
 [ERROR] Tests run: 62, Failures: 1, Errors: 0, Skipped: 0</div>
 
-<p>추출기가 실제로 뽑은 URL은 세 개인데 테스트가 기대한 것은 두 개라는 뜻이에요. 추출기는 맞게 동작했습니다. Gogs 샘플 페이로드에는 <code>git_url</code>이 들어 있는데, 샘플을 훑을 때 출력이 6줄에서 잘려서 기대값에 그 필드를 빠뜨렸어요. 테스트 기대값에 <code>git://</code> URL을 추가하고 monitor 모듈을 다시 돌려 62개가 모두 통과했습니다. 각 서비스 추출기 테스트에는 이번에 실제 웹훅 샘플(<code>pathsamples/*.json</code>) 기준의 저장소 URL 단언을 붙였는데, 이 실패는 그 단언이 제 역할을 한 사례이기도 했어요. Bitbucket Server 샘플에는 clone 링크가 없어서 빈 배열을 단언했습니다.</p>
+<p>이번에 서비스별 추출기 테스트에 웹훅 샘플에서 어떤 저장소 주소를 찾아야 하는지 적어 뒀어요. Gogs 샘플에서 추출기는 주소를 세 개 찾았는데 저는 두 개만 나올 거라고 적어 뒀어요. 서비스별 웹훅 샘플(<code>pathsamples/*.json</code>)을 확인할 때 출력이 6줄에서 잘려서 Gogs의 <code>git_url</code>을 못 봤거든요. 기댓값에 <code>git://</code> 주소를 추가하고 monitor 모듈의 테스트를 다시 돌리니 62개가 모두 통과했어요.</p>
+<p>Bitbucket Server 샘플에는 clone 링크가 없어서 빈 배열이 나오는지 확인했어요. 이 샘플 한 건을 보고 문서에 어디까지 써도 되는지는 후속 리뷰에서 다시 짚었어요.</p>
 
-<p><code>spring-javaformat:validate</code>도 통과한 뒤 커밋 <code>53b59abc</code>를 올렸어요. 인라인 코멘트 다섯 건에는 각각 어떻게 고쳤는지 답글을 달았고, 6번은 PR 코멘트로 따로 답했습니다.</p>
+<p>코드 형식 검사(<code style="overflow-wrap:anywhere">spring-javaformat:validate</code>)까지 통과한 뒤 <code>53b59abc</code>를 올렸어요. 코드에 달린 의견 다섯 건에는 각각 수정 내용을 답했고 6번은 PR에 따로 댓글을 남겼어요.</p>
 
-<h2>8. 지금 상태</h2>
-<p>6번에 남긴 코멘트는 위의 순서를 그대로 적은 것이에요. 쓰기가 한 곳뿐이라 fetch 도중의 만료는 보존되고, 제안대로 옮기면 진행 중이던 fetch가 그 만료를 덮어쓰며, 실패한 fetch의 back-off도 사라진다는 내용입니다. 두 테스트 이름을 근거로 붙이고, 마지막 문장은 이렇게 남겼어요.</p>
+<h2>8. 후속 리뷰 세 건을 반영했지만 당시 PR은 승인 전이었어요</h2>
+<p>6번 답글에는 두 테스트 이름과 함께 시각을 쓰는 순서를 적었어요. 성공한 뒤로 옮기면 웹훅이 남긴 0을 덮어쓸 수 있고 실패 직후에도 다시 fetch하게 된다고 설명했어요. 마지막에는 제가 놓친 순서가 있다면 고치겠다고 덧붙였어요.</p>
 
 <div class="obsv-code">The remaining window is between `shouldPull` and that assignment, but a fetch
 that starts after the webhook already sees the push. I'm happy to change it if
 I'm missing a path.</div>
 
 <h3>후속 리뷰 세 건과 f6c23d31</h3>
-<p>위 답글 뒤인 2026-10-22 13:24~13:29 UTC에 새 인라인 지적 세 건이 왔고, 13:31 UTC에 변경 요청 리뷰가 남았어요. <a href="https://github.com/spring-cloud/spring-cloud-config/commit/f6c23d31cfd52a38d2395c4b126b718be1d70a93">2026-10-23 커밋 <code>f6c23d31</code></a>에 대응을 모아 각 항목에 답했습니다. 날짜와 시각은 이 절에서 모두 UTC 기준이에요.</p>
-<p>첫째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348858407">URI 공통 헬퍼를 별도 클래스 대신 인터페이스에 두자는 요청</a>을 받아들였어요. <code>WebhookRepositoryUris</code>를 삭제하고 <code>addCloneUris</code>와 <code>addUri</code>를 <code>PropertyPathNotificationExtractor</code>의 정적 메서드로 옮겼습니다. 추출기들은 자신들이 구현하는 인터페이스의 메서드를 호출해요.</p>
-<p>둘째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348888372">URI는 있는데 설정 저장소와 하나도 맞지 않을 때도 debug 로그를 남기라는 요청</a>이었어요. <code>expireRefreshRate(String)</code>가 일치 여부를 <code>boolean</code>으로 반환하도록 바꿨습니다. <code>MultipleJGitEnvironmentRepository</code>는 기본·패턴·이미 만들어진 자리표시자 저장소를 모두 순회하며 <code>|=</code>로 결과를 누적해요. 하나가 일치했다고 뒤쪽 호출을 생략하면 같은 원격을 쓰는 다른 저장소가 만료되지 않을 수 있기 때문입니다. 엔드포인트는 하나도 일치하지 않았고 예외도 없었을 때만 미매칭 debug를 남겨요. 예외가 나면 기존 warn을 남기고, 그 실패를 미매칭이라고 단정하는 debug는 추가하지 않습니다.</p>
-<p>셋째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348914110">Bitbucket Server 문서와 추출기 코드가 어긋난다는 지적</a>이었어요. 당시 샘플에 clone 링크가 없었던 것을 Server 푸시 전체의 성질로 일반화한 문서가 잘못됐습니다. <a href="https://github.com/jenkinsci/atlassian-bitbucket-server-integration-plugin/blob/41c40fcdcf852fe9f3b3d7897780a281b8d1a590/src/test/resources/webhook/refs_changed_body.json#L29-L39">Atlassian 지원 Jenkins 플러그인 샘플</a>에는 clone 링크가 있어요. 문서를 링크 유무에 따라 설명하도록 고치고, <code>repo:refs_changed</code>에 HTTP·SSH clone 링크가 있는 경우를 검사하는 테스트를 추가했습니다. 기존의 링크 없는 샘플은 빈 URI 배열을 기대하는 테스트로 남겼어요. <code>pr:merged</code>는 대상 저장소인 <code>pullRequest.toRef.repository</code>의 clone 링크를 읽고, 링크가 없으면 역시 만료 없이 알림만 보냅니다. 이 변경은 링크 처리 전체를 처음 구현한 것이 아니라 기존 처리에 맞게 문서를 정정하고 테스트를 보강한 것입니다.</p>
-<p>2026-10-23 재확인에서 최신 head는 <code>f6c23d31</code>이고, PR은 열림(OPEN), 리뷰 상태는 CHANGES_REQUESTED이며 승인은 없어요. 최신 head에 공개된 체크는 DCO 성공 한 개뿐이었습니다. <a href="https://github.com/dcoapp/app#how-it-works">DCO는 기여 권리를 선언하는 <code>Signed-off-by</code> 표기를 확인하는 검사</a>예요. 코드 테스트나 암호학적 서명 검증 결과는 아닙니다. 7절의 테스트 수치는 <code>53b59abc</code> 당시 결과이고, 새 head에서 전체 테스트를 직접 다시 돌린 기록은 이번 확인에 포함하지 않았어요. PR 본문에는 예전의 엄격한 URL 비교 설명이 남아 있어서, 현재 동작은 최신 코드와 위 수정 커밋을 기준으로 적었습니다.</p>
-<p><code>lastRefresh</code> 배치에 관한 답글에는 새 승인이나 반박이 없어요. 이후 리뷰가 왔다는 사실과 그 논점에 대한 합의 여부는 별개입니다. 제가 따라가 본 경로 밖에서 만료가 덮어써지는 길이 있다면 코드를 바꾸겠다고 남겨 두었고, 이 판단이 받아들여졌다고 결론 내리지는 않습니다.</p>
+<p>답글을 올린 뒤인 2026년 10월 22일 13시 24분부터 13시 29분 사이에 코드에 의견이 세 건 더 달렸어요. 13시 31분에는 변경 요청 리뷰가 올라왔어요. 세 건을 <a href="https://github.com/spring-cloud/spring-cloud-config/commit/f6c23d31cfd52a38d2395c4b126b718be1d70a93">2026-10-23 커밋 <code>f6c23d31</code></a>에 반영하고 각각 답했어요. 이 절의 날짜와 시각은 모두 UTC 기준이에요.</p>
+<p>첫째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348858407">URI 공통 헬퍼를 별도 클래스 대신 인터페이스에 두자는 요청</a>을 받아들였어요. 저장소 주소를 모을 때 함께 쓰는 <code>addCloneUris</code>와 <code>addUri</code>를 <code style="overflow-wrap:anywhere">PropertyPathNotificationExtractor</code>의 정적 메서드로 옮겼어요. 추출기에서 이 메서드를 바로 부를 수 있으니 따로 뒀던 <code>WebhookRepositoryUris</code>는 삭제했어요.</p>
+<p>둘째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348888372">URI는 있는데 설정 저장소와 하나도 맞지 않을 때도 debug 로그를 남기라는 요청</a>을 받았어요. 그래서 <code style="overflow-wrap:anywhere">expireRefreshRate(String)</code>를 고쳐서 주소가 일치하면 <code>true</code>를, 일치하지 않으면 <code>false</code>를 돌려주게 했어요.</p>
+<p>여러 설정이 같은 원격 저장소를 가리킬 수 있어요. 웹훅에 실린 주소와 일치하는 저장소를 하나 찾았더라도 나머지까지 확인해야 해요. 그래서 <code style="overflow-wrap:anywhere">MultipleJGitEnvironmentRepository</code>에서 기본 저장소와 패턴별 저장소, 자리표시자를 실제 값으로 바꿔 이미 만든 저장소를 모두 확인해요. <code>|=</code>를 쓰면 앞에서 일치한 결과를 유지하면서 뒤에 있는 저장소에도 만료 메서드를 호출할 수 있어요.</p>
+<p>끝까지 일치하는 곳이 없고 예외도 없을 때만 <code>debug</code> 로그를 남겨요. 예외가 났다면 비교에 실패한 건지 실제로 주소가 다른지 알 수 없어서 기존 <code>warn</code>만 남겨요.</p>
+<p>셋째, <a href="https://github.com/spring-cloud/spring-cloud-config/pull/3342#discussion_r4348914110">Bitbucket Server 문서와 추출기 코드가 어긋난다는 지적</a>을 받았어요. 제가 본 샘플에 clone 링크가 없어서 Bitbucket Server가 보내는 푸시에는 링크가 없다고 문서에 썼어요. 그런데 <a href="https://github.com/jenkinsci/atlassian-bitbucket-server-integration-plugin/blob/41c40fcdcf852fe9f3b3d7897780a281b8d1a590/src/test/resources/webhook/refs_changed_body.json#L29-L39">Atlassian이 지원하는 Jenkins 플러그인의 웹훅 예시</a>에는 링크가 있었어요.</p>
+<p>기존 추출기 코드에 맞춰 문서를 고치고 푸시 이벤트(<code>repo:refs_changed</code>)에 HTTP와 SSH clone 링크가 들어 있는 경우를 테스트에 추가했어요. 링크가 없는 샘플에서 빈 배열을 기대하는 테스트도 남겨 뒀어요. 병합 이벤트(<code>pr:merged</code>)에서는 병합 대상 저장소인 <code style="overflow-wrap:anywhere">pullRequest.toRef.repository</code>에서 clone 링크를 찾아요. 링크가 없으면 대기 시간을 만료시키지 않고 애플리케이션에 알림만 보내요.</p>
+<p>2026-10-23에 확인했을 때 PR의 마지막 커밋은 <code>f6c23d31</code>이었어요. PR은 열려 있었고(OPEN) 변경 요청(CHANGES_REQUESTED)이 남아 있었어요. 승인을 받거나 원본 저장소에 병합된 상태는 아니었어요. PR 본문에는 처음에 쓴 엄격한 주소 비교 규칙이 남아 있어서 실제 동작은 수정한 커밋을 기준으로 적었어요.</p>
+<p>이 커밋에 공개된 검사 결과는 DCO 통과 한 건뿐이었어요. <a href="https://github.com/dcoapp/app#how-it-works">DCO는 기여 권리를 선언하는 <code>Signed-off-by</code> 표기를 확인하는 검사</a>예요. DCO 검사에서는 코드를 테스트하거나 암호학적 서명을 검증하지 않아요. 7절에는 <code>53b59abc</code>를 올리기 전에 관련 테스트만 골라서 돌린 결과를 적었어요. <code>f6c23d31</code>에서 전체 테스트를 다시 돌렸는지는 확인하지 않았어요.</p>
+<p>후속 리뷰 세 건에서는 <code>lastRefresh</code>를 기록하는 시점을 다시 다루지 않았어요. 제 답글에도 승인이나 반박은 없었어요. 당시 기록만으로는 리뷰어가 제 판단에 동의했는지 알 수 없어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>변경 요청 여섯 건 중 다섯 건은 고쳤고, 매칭 규칙은 지적받은 두 사례를 넘어 "호스트와 경로만, 대소문자 무시"로 방향을 바꿨어요.</b> 틀린 일치는 fetch 한 번의 비용이지만 놓친 일치는 refresh-rate만큼 낡은 설정이기 때문입니다.<br><br>
-  <code>lastRefresh</code>를 fetch 성공 뒤에 쓰자는 제안은 따르지 않았어요. 시간순으로 따라가 보면 그렇게 옮길 때 진행 중이던 fetch가 끝나며 만료를 덮어쓰고, 실패한 fetch의 back-off도 사라진다는 결론이 나왔어요. 코드를 제안대로 옮겨 돌려 보지는 않았습니다. 지금 코드의 두 동작을 테스트로 고정해 근거와 함께 답했고, 놓친 경로가 있으면 바꾸겠다고 남긴 채 응답을 기다리고 있어요. 리뷰 제안을 따르지 않을 때는 그 제안이 지키려던 것을 제 코드가 이미 지키고 있다는 것을 순서와 테스트로 보여 줘야 했습니다.
+  <b>저장소 주소를 비교할 때는 호스트와 경로만 남기고 대소문자를 구분하지 않기로 했어요.</b> 다른 저장소까지 만료시키면 fetch를 한 번 더 하지만 같은 저장소를 놓치면 대기 시간이 끝날 때까지 이전 설정을 줄 수 있으니까요.<br><br>
+  처음 받은 변경 요청 여섯 건 중 다섯 건을 반영하고 <code>lastRefresh</code>는 원격과 통신하기 전에 기록하도록 뒀어요. 첫 번째 테스트에서 통신 도중에 대기 시간을 만료시키니 fetch가 끝나도 0이 남았어요. 따로 만료시키지 않고 통신에 실패한 두 번째 테스트에서는 <code>lastRefresh</code>가 양수였고 <code>shouldPull()</code>은 <code>false</code>였어요. 시작 시각부터 대기 시간이 지나기 전이라 다시 시도하지 않는 거예요. 성공한 뒤에 기록하면 두 동작이 왜 달라지는지는 실행 순서를 따라가며 설명했어요. 제안대로 코드를 바꿔 돌려 보진 않았어요. 리뷰 제안을 따르지 않기로 한 만큼, 원격과 통신하는 동안 웹훅이 쓴 0이 왜 그대로 남는지 실행 순서와 테스트로 보여 줘야 했어요.
 </div>
 
 </div>
