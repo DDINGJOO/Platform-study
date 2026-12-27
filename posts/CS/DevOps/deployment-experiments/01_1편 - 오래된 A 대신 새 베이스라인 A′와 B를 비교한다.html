@@ -1,5 +1,5 @@
 <!-- tags: Kayenta, Spinnaker, 카나리 분석, 베이스라인, Grafana -->
-<!-- lead: 같은 코드도 캐시와 프로세스 나이가 다르면 지연이 달라져요. 새 베이스라인 A′와 새 B의 조건을 맞추고, 실제 Kayenta 판정과 Spinnaker Deck·Grafana 화면으로 비교를 검증했어요. -->
+<!-- lead: 새 버전을 띄웠더니 응답이 느려졌다면, 기존 버전도 새로 띄워서 비교해 보세요. 같은 코드로도 캐시가 비어 있을 때와 다 찼을 때 처리 시간이 얼마나 달라지는지 재 봤어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -24,14 +24,15 @@
   <div class="obsv-st">📚 배포 관측과 A/B 실험 · 1편</div>
   <b>1편. 오래된 A 대신 새 베이스라인 A′와 B를 비교한다</b> &larr; 지금 이 글<br>
 </div>
-<p>같은 v1 코드를 실행했는데, 먼저 띄워 둔 A는 약 13ms이고 새로 띄운 A′는 약 78ms였어요. 이 차이만으로 코드 변경에 따른 회귀라고 단정할 수 없어요. 이번에는 새 프로세스의 빈 캐시가 원인이었어요.</p>
-<p>이 차이를 먼저 확인하고, 새 A′와 새 B를 같은 조건으로 실행했어요. 실제 HTTP 요청을 보내고 Prometheus로 수집한 값을 Netflix Kayenta에 넣었어요. Spinnaker Deck의 실제 판정 화면까지 연결하면서 <b>무엇을 비교해야 배포 영향을 구분할 수 있는지</b> 확인했어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 카나리 분석 (canary analysis)</div>변경본에 일부 요청을 보내고 기준 버전과 지표를 비교하는 절차예요. 이 실습에서는 로컬 요청을 별도로 보내며, 운영 트래픽 분할은 구현하지 않아요.</div>
+<p>먼저 띄워 둔 A는 요청 한 건을 처리하는 데 평균 약 13ms가 걸렸는데 새로 띄운 A′는 약 78ms나 걸렸어요. 둘 다 똑같은 v1 코드를 돌렸는데 왜 이렇게 차이가 났을까요?</p>
+<p>이 서비스는 한 번 요청받은 항목의 번호를 메모리에 저장해 뒀다가 다음 요청이 오면 같은 번호가 있는지 찾아봐요. 이렇게 잠시 데이터를 보관하는 곳을 캐시라고 하고, 항목을 찾을 때 쓰는 번호를 키라고 해요. A에는 이미 모든 키가 들어 있었지만 A′는 빈 캐시로 시작했어요.</p>
+<p>새 버전 B를 곧바로 A와 비교하면 코드가 바뀌어서 느린 건지, 캐시가 비어서 느린 건지 구분하기 어려워요. 자바 서비스라면 자바 가상 머신(JVM)이 실행 중에 코드를 얼마나 최적화했는지도 다를 수 있어요. 그래서 <b>기존 버전도 A′로 새로 띄워 B와 시작 시각을 비슷하게 맞추고 같은 순서로 요청을 보냈어요.</b> 양쪽 캐시가 다 찬 뒤에도 조금 더 기다렸다가 비교했어요. 각 키를 처음 받았을 때 걸린 시간이 평균에 섞이지 않게 하려고요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 카나리 분석 (canary analysis)</div>새 버전에 일부 요청을 보내 기존 버전보다 느려지거나 오류가 늘었는지 살펴보는 방법이에요. 이번에는 운영 트래픽을 나누지 않고 로컬에서 두 버전에 각각 HTTP 요청을 보냈어요. 양쪽에서 요청을 처리하는 데 얼마나 걸렸는지 비교했어요.</div>
 
-<h2>1. 같은 코드도 프로세스 상태가 다르면 느려져요</h2>
-<p>기존 A와 변경본 B를 바로 비교하면 코드 외의 차이도 함께 측정해요. A에는 캐시가 차 있고 B에는 없을 수 있어요. JVM 서비스라면 실행 중 최적화 상태도 달라질 수 있죠. 그래서 새 v1인 A′를 B와 함께 만들고, 주 판정은 A′와 B를 비교하도록 정했어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 베이스라인 (baseline)</div>변경본과 비교할 기준 실행이에요. 여기서는 기존 A와 같은 v1을 새로 시작한 A′가 베이스라인이고, 먼저 시작한 A는 재시작 영향을 확인하는 보조 대상이에요.</div>
-<p>작은 Python HTTP 서비스를 세 개 띄웠어요. 요청 키 128개를 순환하며 실제 메모리 캐시를 채워요. 캐시가 없으면 65ms를 추가로 기다리고, 있으면 기본 10~14ms만 기다려요. 실제 데이터베이스 대신 대기 시간을 주입한 합성 부하이며, 지표는 해당 코드가 실제로 실행된 시간을 측정해요.</p>
+<h2>1. 캐시에 키가 없으면 65ms를 더 기다리도록 했어요</h2>
+<p>작은 Python HTTP 서비스를 세 개 띄웠어요. 먼저 띄운 A에 키 128개를 돌아가며 보내 메모리에 전부 저장한 다음, A′와 B를 띄워 같은 순서로 요청을 보냈어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 베이스라인 (baseline)</div>B가 느려졌는지 보려고 v1을 새로 띄운 A′를 비교 기준으로 삼았어요. 이렇게 기준 버전도 새로 띄우는 방법은 <a href="https://netflixtechblog.com/automated-canary-analysis-at-netflix-with-kayenta-3260bc7acc69">Netflix의 카나리 분석 사례</a>를 참고했어요. 먼저 띄운 A와 A′를 비교하면 코드를 바꾸지 않고도 재시작 직후에 얼마나 느려질 수 있는지 알 수 있어요.</div>
+<p>v1은 요청한 키가 캐시에 있으면 10~14ms만 기다려요. 처음 보는 키라면 데이터베이스를 조회하는 대신 65ms를 더 기다리도록 만들었어요. 이때 설정한 시간을 그대로 기록하지 않고 서비스 안에서 실제로 얼마나 걸렸는지 쟀어요.</p>
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="먼저 실행한 A는 캐시가 찬 상태이고 동시에 새로 시작한 A프라임과 B를 주 비교 대상으로 사용한다" style="width:100%;max-width:700px;height:auto;">
 <defs><marker id="canary-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3 6 4 8.5 5 C6 6 4 7 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.5"/></marker></defs>
@@ -39,74 +40,80 @@
 <path d="M30 40 C95 38 145 42 210 40 C212 75 210 106 211 140 C145 143 90 138 31 141 C29 105 32 75 30 40Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
 <path d="M260 40 C325 38 375 42 440 40 C442 75 440 106 441 140 C375 143 320 138 261 141 C259 105 262 75 260 40Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
 <path d="M490 40 C555 38 605 42 670 40 C672 75 670 106 671 140 C605 143 550 138 491 141 C489 105 492 75 490 40Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
-<text x="120" y="75" fill="#a86b12" font-size="27">A · 먼저 실행한 v1</text><text x="120" y="111" fill="#3d3a34" font-size="22">캐시 128개</text>
-<text x="350" y="75" fill="#4a7fb5" font-size="27">A′ · 새 v1</text><text x="350" y="111" fill="#3d3a34" font-size="22">빈 캐시로 시작</text>
-<text x="580" y="75" fill="#2e6b41" font-size="27">B · 새 후보 버전</text><text x="580" y="111" fill="#3d3a34" font-size="22">빈 캐시로 시작</text>
+<text x="120" y="75" fill="#a86b12" font-size="27">A · 기존 v1</text><text x="120" y="111" fill="#3d3a34" font-size="22">캐시에 키 128개</text>
+<text x="350" y="75" fill="#4a7fb5" font-size="27">A′ · v1 재실행</text><text x="350" y="111" fill="#3d3a34" font-size="22">빈 캐시로 시작</text>
+<text x="580" y="75" fill="#2e6b41" font-size="27">B · 후보 버전</text><text x="580" y="111" fill="#3d3a34" font-size="22">빈 캐시로 시작</text>
 <path d="M217 91 C230 89 242 93 254 91" fill="none" stroke="#8a8272" stroke-width="2" stroke-dasharray="3 6"/>
 <path d="M446 91 C460 89 472 93 484 91" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#canary-arr1)"/>
-<text x="233" y="170" fill="#8a8272" font-size="21">재시작 영향 진단</text>
+<text x="233" y="170" fill="#8a8272" font-size="21">재시작 직후의 차이</text>
 <path d="M273 192 C380 194 525 190 657 193" fill="none" stroke="#5a9e6f" stroke-width="2.5"/>
-<text x="465" y="228" fill="#2e6b41" font-size="26">같은 워밍업 뒤 A′와 B를 주 판정</text>
+<text x="465" y="228" fill="#2e6b41" font-size="26">워밍업 뒤 A′와 B를 비교해요</text>
 <text x="350" y="275" fill="#8a8272" font-size="21">A도 이 실습에서 먼저 띄운 로컬 복제본이에요.</text>
 </g></svg>
-</div><div class="obsv-figcap">그림 1. 배포 변경과 새 프로세스의 영향을 나눠 확인해요.</div>
-<p>첫 실행의 초기 20초 구간에서 A는 13.183ms, 같은 코드의 A′는 78.448ms였어요. 이는 시계열 11개 지점의 평균이며 진단용이에요. <span class="obsv-mark">이 값을 새 코드의 실패 판정이나 Kayenta의 오탐 결과로 제시하지 않았어요.</span> 오래된 상태와 새로운 상태를 바로 비교했을 때 생기는 차이만 확인했어요.</p>
+</div><div class="obsv-figcap">그림 1. A와 A′로 재시작 직후의 차이를 살펴보고, B가 느려졌는지는 A′와 비교해요.</div>
+<p>첫 실험에서는 A′와 B를 둘 다 v1으로 띄웠어요. 두 서비스에 요청을 보내기 시작한 뒤 10초부터 30초까지 20초 동안 A와 A′의 처리 시간을 비교했어요. 2초마다 직전 10초 동안 요청 한 건을 처리하는 데 평균 몇 밀리초가 걸렸는지 구했어요. 이렇게 얻은 값 11개를 다시 평균 내니 A는 13.183ms, A′는 78.448ms였어요. <span class="obsv-mark">이 구간은 캐시가 차기 전의 차이를 보려고 따로 뽑았어요.</span> 배포 판정에는 쓰지 않았으니 같은 코드를 두고 분석 도구가 실패로 잘못 판정한 사례도 아니에요. 캐시가 다 찬 뒤에 A′ 대신 A를 기준으로 삼았을 때도 같은 판정이 나올지는 확인하지 않았어요.</p>
 
-<h2>2. A′와 B의 조건을 먼저 고정해요</h2>
-<p>먼저 같은 v1끼리 비교하고, 다음에는 B에만 40ms를 추가하는 v2 설정을 넣었어요. 두 경우 모두 같은 이미지와 서비스 코드를 사용해요. 변경 변수는 B의 버전 라벨과 지연 설정이에요. 실제 제품 코드 배포를 재현한 실험은 아니에요.</p>
+<h2>2. A′와 B에 최소 46초 동안 같은 요청을 보낸 뒤 비교해요</h2>
+<p>먼저 A′와 B에 같은 v1을 띄웠어요. 다음 실험에서는 둘 다 다시 띄우면서 B의 버전 이름을 v2로 바꾸고 요청마다 40ms를 더 기다리도록 설정했어요. 실제 제품 코드를 바꾸지 않고도 일부러 넣은 지연을 판별할 수 있는지 보려고요.</p>
+<p>서비스 코드와 그 코드를 실행할 Python을 한데 묶어 Docker 이미지를 만들었어요. 두 실험 모두 Docker Compose로 여러 컨테이너를 한꺼번에 띄웠어요. 컨테이너는 서비스를 돌리는 독립된 실행 공간이에요. A′와 B는 같은 이미지로 만든 서로 다른 컨테이너에서 돌렸어요. 두 컨테이너가 쓸 수 있는 CPU와 메모리의 한도도 같게 맞췄고요. 아래에서 MiB(메비바이트)는 메모리 용량을 나타내는 단위예요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 워밍업 (warmup)</div>처리 시간을 비교하기 전에 미리 요청을 보내 캐시를 채우는 과정을 워밍업이라고 해요. 이번에는 직전 10초 동안 처리한 요청을 기준으로 한 건당 평균 처리 시간을 구해요. 그래서 캐시가 다 차자마자 비교하면 처음 보는 키를 처리하느라 오래 걸린 요청도 평균에 들어가요.</div>
+<p>컨테이너 안에서 실행 중인 서비스 프로그램을 프로세스라고 해요. 두 프로세스의 시작 시각 차이가 3초 미만인지 확인한 다음 부하 생성기를 돌려 양쪽에 요청을 보냈어요. A′와 B에 각각 초당 4건씩 요청을 보내면 키 128개를 한 번씩 다 보내는 데 약 32초가 걸려요.</p>
+<p>양쪽 캐시에 키가 128개씩 들어 있는지 확인하고 요청을 보내기 시작한 때부터 최소 46초가 지날 때까지 기다렸어요. 두 실험 모두 마지막으로 새 키를 처리한 뒤 관측을 시작하기까지 10초 넘게 여유가 있었어요. 그다음 A′와 B의 처리 시간을 같은 시각부터 120초 동안 쟀어요.</p>
 <div class="obsv-code">A′ / B 공통 조건
 자원 제한: 각 0.5 CPU, 96MiB
-시작: 두 프로세스의 기동 차이 3초 미만을 검사
+시작: 두 프로세스가 시작한 시각의 차이가 3초 미만인지 확인
 요청: 같은 키 순서로 각 초당 4건
-워밍업: 46초, 캐시 128개가 모두 찼는지 확인
-관측: 동일한 절대 시각의 120초
+워밍업: 최소 46초, 양쪽 캐시에 키가 128개씩 있는지 확인
+관측: 양쪽 모두 같은 시각부터 120초 동안 측정
 수집 / 조회 간격: 2초 / 2초 → 각 61개 지점</div>
-<p>요청은 양쪽의 별도 스레드에서 같은 일정으로 시작해요. 실제 처리 건수도 확인해서 목표 요청률만 맞다고 가정하지 않았어요. 이 작은 부하에서는 다음 요청 전까지 응답이 끝났어요. 과부하 상황에서 이 생성기가 같은 요청률을 유지한다고 보장하지는 않아요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 워밍업 (warmup)</div>주 관측 전에 서비스를 실행해 캐시 등 초기 상태를 준비하는 구간이에요. 양쪽에 같은 46초를 주고, 지표의 최근 10초 조회에도 초기 느린 요청이 섞이지 않도록 했어요.</div>
-<p>판정에는 실제 Kayenta를 사용했어요. 공식 Spinnaker 2026.1.3 이미지의 Deck·Gate·Kayenta·Front50과 Redis를 띄웠어요. 전체 배포 시스템을 구성한 것은 아니고, 실제 분석 실행과 보고서에 필요한 범위예요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: Kayenta와 judge</div>Kayenta는 두 실행의 지표를 가져와 비교 분석을 실행하는 도구예요. judge는 그 안에서 지표를 분류하고 점수를 계산하는 부분이며, 여기서는 공식 NetflixACAJudge-v1.0을 사용해요.</div>
+<p>A′와 B에 동시에 요청을 보내려고 작업을 둘로 나눴어요. 프로그램 안에서 각 작업을 따로 실행하는 단위를 스레드라고 해요. 두 스레드가 같은 시각에 같은 키를 보내도록 일정을 맞췄어요. 이번에는 다음 요청을 보낼 때가 되기 전에 응답이 왔는데 부하가 커지면 일정이 밀릴 수 있어요. 그래서 초당 4건으로 설정한 뒤 양쪽에서 실제로 몇 건씩 처리했는지도 확인했어요.</p>
+<p>두 서비스의 처리 시간은 Prometheus로 수집하고, 어느 쪽이 얼마나 느린지 비교하는 일은 Netflix의 카나리 분석 도구인 Kayenta에 맡겼어요. <a href="https://github.com/spinnaker/spinnaker/blob/a59b1887bb66ae3e5d92b98782abbde7e2eef70e/kayenta/docs/kayenta-standalone.md">Kayenta 단독 실행 문서</a>를 참고해 공식 Spinnaker 2026.1.3 이미지로 Kayenta, Deck, Gate, Front50을 띄웠어요. Deck에서 보고서를 열면 Gate가 보고서 요청을 전달해요. Front50이 관리하는 앱 정보와 분석 진행 상태는 메모리 기반 저장소인 Redis에 저장해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 Kayenta는 어떻게 판정하나요?</div>Kayenta에 내장된 Orca가 양쪽 지표를 가져와 판정 프로그램(judge)에 넘겨요. 이번에 쓴 <code>NetflixACAJudge-v1.0</code>은 두 버전의 측정값을 비교해 지표별로 결과를 분류하고 점수를 매겨요.</div>
 <div class="obsv-fig">
 <svg viewBox="0 0 700 295" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Docker Compose가 실제 프로세스를 재시작하고 Prometheus 지표를 Kayenta 내장 Orca가 가져와 판정한 뒤 Deck에 표시한다" style="width:100%;max-width:700px;height:auto;">
 <defs><marker id="canary-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3 6 4 8.5 5 C6 6 4 7 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.5"/></marker></defs>
 <g stroke-linecap="round" stroke-linejoin="round" font-family="'Nanum Pen Script',cursive" text-anchor="middle">
 <path d="M25 30 C105 28 175 33 245 30 C248 65 244 103 246 135 C170 138 99 133 26 136 C23 100 28 63 25 30Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
-<text x="136" y="63" font-size="27" fill="#4a7fb5">run.py + Compose</text><text x="136" y="95" font-size="23" fill="#3d3a34">A′ / B를 실제 재생성</text><text x="136" y="122" font-size="20" fill="#8a8272">외부 배포 제어</text>
+<text x="136" y="63" font-size="27" fill="#4a7fb5">run.py+Compose</text><text x="136" y="95" font-size="23" fill="#3d3a34">A′와 B를 다시 띄워요</text><text x="136" y="122" font-size="20" fill="#8a8272">같은 이미지로 실행</text>
 <path d="M286 30 C390 28 530 33 671 30 C674 65 670 103 672 135 C530 138 390 133 287 136 C284 100 289 63 286 30Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.5"/>
-<text x="480" y="63" font-size="27" fill="#2e6b41">Kayenta 내장 Orca</text><text x="480" y="95" font-size="23" fill="#3d3a34">fetch control / experiment → judge</text><text x="480" y="122" font-size="20" fill="#8a8272">실제 분석 단계 실행</text>
+<text x="480" y="63" font-size="27" fill="#2e6b41">Kayenta 내장 Orca</text><text x="480" y="95" font-size="23" fill="#3d3a34">A′와 B의 지표를 가져와요</text><text x="480" y="122" font-size="20" fill="#8a8272">판정 프로그램에 넘겨요</text>
 <path d="M32 195 C97 193 165 198 226 195 C229 218 226 250 227 270 C165 273 100 268 33 271 C30 246 35 218 32 195Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
-<text x="130" y="227" font-size="25" fill="#a86b12">Prometheus</text><text x="130" y="255" font-size="21" fill="#3d3a34">실제 HTTP 측정값</text>
+<text x="130" y="227" font-size="25" fill="#a86b12">Prometheus</text><text x="130" y="255" font-size="21" fill="#3d3a34">누적 처리 시간과 건수</text>
 <path d="M460 195 C525 193 594 198 671 195 C674 218 670 250 672 270 C594 273 527 268 461 271 C458 246 463 218 460 195Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5"/>
-<text x="566" y="227" font-size="25" fill="#4a7fb5">Gate → Deck</text><text x="566" y="255" font-size="21" fill="#3d3a34">실제 판정 보고서</text>
+<text x="566" y="227" font-size="25" fill="#4a7fb5">Gate → Deck</text><text x="566" y="255" font-size="21" fill="#3d3a34">판정 보고서</text>
 <path d="M135 143 C134 160 136 176 135 187" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#canary-arr2)"/>
 <path d="M235 222 C320 220 323 159 365 144" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#canary-arr2)"/>
 <path d="M566 143 C565 161 567 177 566 187" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#canary-arr2)"/>
-<text x="331" y="262" font-size="21" fill="#8a8272">같은 시각 / 61개 지점</text>
+<text x="331" y="262" font-size="21" fill="#8a8272">평균값 61개씩</text>
 </g></svg>
-</div><div class="obsv-figcap">그림 2. 프로세스 재시작은 실습 스크립트가, 분석 단계는 Kayenta 내장 Orca가 실행해요.</div>
-<p>Prometheus에는 처리 시간 누적값과 처리 건수를 수집해요. 아래 쿼리는 최근 10초의 건당 평균 처리 시간을 ms로 계산해요. Kayenta가 <code>${scope}</code>를 <code>baseline</code> 또는 <code>canary</code>로 바꿔 같은 시작·종료 시각을 조회해요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: PromQL</div>Prometheus에 저장한 시계열을 조회하는 언어예요. 여기서는 누적 시간의 증가율을 누적 건수의 증가율로 나눠, 각 실행의 평균 처리 시간을 구해요.</div>
+</div><div class="obsv-figcap">그림 2. 실습 스크립트로 A′와 B를 다시 띄우면 Kayenta 안의 Orca가 지표를 가져와 판정 절차를 진행해요.</div>
+<p>서비스는 요청을 처리할 때마다 걸린 시간과 처리 건수를 각각 누적해요. Prometheus에 쌓인 이 두 값을 시간순으로 조회할 때 쓰는 언어가 PromQL이에요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 PromQL로 요청 한 건당 걸린 시간 구하기</div>최근 10초 동안 누적 처리 시간이 초당 얼마나 늘었는지 구한 뒤 초당 처리 건수로 나눠요. 여기에 1000을 곱하면 초 단위였던 평균 처리 시간이 밀리초(ms)로 바뀌어요.</div>
 <div class="obsv-code">1000 * sum(rate(orders_duration_seconds_sum{role="${scope}"}[10s]))
      / sum(rate(orders_duration_seconds_count{role="${scope}"}[10s]))</div>
-<p>이는 서비스 내부에서 측정한 평균 시간이에요. 네트워크를 포함한 사용자 응답 시간이나 p99 지연을 대신하지 않아요. 상세 설정은 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/deployment-experiments/canary">실습 디렉터리</a>에 있어요.</p>
+<p>Kayenta는 위 식의 <code>${scope}</code>에 A′를 조회할 때는 <code>baseline</code>을, B를 조회할 때는 <code>canary</code>를 넣어요. 시작과 끝 시각은 똑같이 맞췄어요. 이렇게 구한 평균에는 네트워크를 오가는 시간이 빠져 있고, 느린 요청이 얼마나 오래 걸렸는지 보려면 99번째 백분위수(p99) 같은 값도 따로 봐야 해요.</p>
 
 <h2>3. 같은 버전은 통과하고 지연을 넣은 B는 실패했어요</h2>
-<p>실행 전 허용할 평균 지연 증가를 20%로 정했어요. <code>meanRatio</code>의 <code>allowedIncrease</code>와 <code>criticalIncrease</code>를 모두 1.20으로 설정하고 두 실행에 그대로 사용했어요. Kayenta의 통계 분류와 이 효과 크기 조건을 함께 적용하며, 관측 평균만 20%와 단순 비교하는 코드로 대체하지 않았어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 판정 점수 (score)</div>Kayenta가 지표별 분류와 그룹 가중치로 계산하는 점수예요. 여기서는 지연 지표 하나에 가중치 100을 줬어요. 점수 100은 신뢰도 100%나 배포 전체의 안전을 뜻하지 않아요.</div>
+<p>실험 전에 A′의 평균 처리 시간을 기준으로 B의 평균 처리 시간이 20%까지 길어져도 허용하기로 했어요. 두 평균의 비율(<code>meanRatio</code>)로 비교하도록 정하고 두 실험 모두 <code>allowedIncrease</code>와 <code>criticalIncrease</code>를 1.20으로 뒀어요. <a href="https://github.com/spinnaker/spinnaker/blob/a59b1887bb66ae3e5d92b98782abbde7e2eef70e/kayenta/kayenta-judge/src/main/scala/com/netflix/kayenta/judge/NetflixACAJudge.scala">이 버전의 NetflixACAJudge 코드</a>를 보면 지연이 얼마나 늘었는지와 함께 양쪽 측정값의 분포가 통계적으로도 다른지 살펴봐요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 점수 100은 무슨 뜻인가요?</div>Kayenta는 <a href="https://spinnaker.io/docs/guides/user/canary/judge/">지표별 판정 결과에 그룹 가중치를 반영해 점수를 계산해요</a>. 이번에는 평균 처리 시간 하나만 넣고 가중치를 100으로 줬어요. 100점이면 이 지표가 통과했다는 얘기예요. 두 버전이 같다고 100% 확신할 수 있다거나 배포가 안전하다는 뜻은 아니에요.</div>
 <table style="width:100%;border-collapse:collapse;text-align:left;">
-<thead><tr><th>비교</th><th>A′ 평균</th><th>B 평균</th><th>실제 판정</th></tr></thead>
+<thead><tr><th>비교</th><th>A′ 평균 처리 시간</th><th>B 평균 처리 시간</th><th>판정 · 점수</th></tr></thead>
 <tbody><tr><td>v1 대 v1</td><td>13.001ms</td><td>13.005ms</td><td>Pass · 100</td></tr>
 <tr><td>v1 대 v2 설정</td><td>13.484ms</td><td>53.807ms</td><td>Fail · 0</td></tr></tbody></table>
-<p>각 주 관측 구간에서 A′와 B가 처리한 요청은 각각 480건이에요. judge에 들어간 값은 양쪽 각각 61개예요. <a href="https://spinnaker.io/docs/guides/user/canary/best-practices/">공식 가이드의 최소 50개 시계열 지점 권고</a>를 넘기도록 정했지만, 이 61개는 독립 사용자 61명을 뜻하지 않아요. 최근 10초 구간이 겹치는 값이라 인접 지점끼리 상관이 있어요.</p>
+<p>두 실험 모두 A′와 B는 120초 동안 각각 요청 480건을 처리했어요. 그런데 판정에 쓴 값은 양쪽에 61개씩이에요. 시작과 끝을 포함해 2초마다 직전 10초의 평균을 구했거든요. 표에는 그 61개 값을 다시 평균 내서 적었어요.</p>
+<p><a href="https://spinnaker.io/docs/guides/user/canary/best-practices/">Spinnaker 가이드</a>에서는 지표마다 측정값을 최소 50개 모으라고 권해요. 이번에는 61개를 모았지만 이웃한 두 구간이 겹쳐서 여러 건의 요청이 두 평균에 모두 반영돼요. 사용자 61명에게서 하나씩 얻은 값도 아니에요. 이렇게 구간이 겹치는 평균 61개를 서로 독립적으로 61번 측정한 값처럼 다루면 두 버전의 차이가 통계적으로 얼마나 확실한지 과대평가할 수 있어요.</p>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/bdeedc1d4123d50549bc4519e7ebcc3a7a4e473c/posts/CS/DevOps/deployment-experiments/images/lab-01/deck-same-version.png" alt="실제 Spinnaker Deck의 같은 v1 비교 보고서에서 Kayenta 점수 100과 Pass를 확인한 화면" style="max-width:100%;height:auto;"></div>
-<div class="obsv-figcap">그림 3. 새 v1끼리의 비교는 실제 NetflixACAJudge에서 통과했어요.</div>
+<div class="obsv-figcap">그림 3. 새로 띄운 v1끼리 비교한 Deck 보고서에는 Pass와 100점이 나왔어요.</div>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/bdeedc1d4123d50549bc4519e7ebcc3a7a4e473c/posts/CS/DevOps/deployment-experiments/images/lab-01/deck-regression.png" alt="실제 Spinnaker Deck의 추가 지연40ms 후보 보고서에서 Kayenta 점수0과 Fail을 확인한 화면" style="max-width:100%;height:auto;"></div>
-<div class="obsv-figcap">그림 4. 같은 조건에서 B에만 지연을 추가하자 지표가 High로 분류되고 최종 판정은 실패했어요.</div>
-<p>Grafana에는 평균 지연, 실제 요청률, 프로세스 나이, 캐시 개수를 함께 표시했어요. A′와 B의 나이가 함께 초기화되고 캐시가 같은 과정으로 채워지는지 확인할 수 있어요. 관측이 끝난 뒤 임의로 그린 그래프가 아니라 같은 Prometheus에 연결한 실제 화면이에요.</p>
+<div class="obsv-figcap">그림 4. B에 40ms를 더하자 처리 시간이 늘어 지표는 High, 최종 판정은 Fail로 나왔어요.</div>
+<p>실험 조건도 함께 볼 수 있도록 Grafana 대시보드를 같은 Prometheus에 연결했어요. A′와 B의 평균 처리 시간 차이가 커진 구간에서 초당 요청 수도 달랐는지 한 화면에서 볼 수 있어요. 두 프로세스가 비슷한 시각에 시작했는지, 양쪽 캐시가 같은 속도로 찼는지도 확인할 수 있어요.</p>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/bdeedc1d4123d50549bc4519e7ebcc3a7a4e473c/posts/CS/DevOps/deployment-experiments/images/lab-01/grafana-rollout.png" alt="실제 Grafana에서 baseline과 canary의 재시작 시점, 캐시 채움, 초당4건 요청률과 B v2의 지연 증가를 함께 확인한 화면" style="max-width:100%;height:auto;"></div>
-<div class="obsv-figcap">그림 5. 결과와 함께 실행 조건도 시각화해야 비교가 적절했는지 확인할 수 있어요.</div>
+<div class="obsv-figcap">그림 5. 프로세스가 뜬 뒤 흐른 시간과 캐시 항목 수, 초당 요청 수를 평균 처리 시간과 함께 그렸어요.</div>
 
-<h2>4. 응답을 받은 것과 분석을 마친 것을 구분해요</h2>
-<p>첫 연결에서 Kayenta가 분석을 끝냈는데도 실습 스크립트가 기다리는 문제가 있었어요. 원인은 판정이 아니라 응답 처리였어요. 실제 상태 문자열은 소문자인데 대문자와 비교했어요.</p>
+<h2>4. 기존 판정을 다시 확인하려면 verify.py만 실행하세요</h2>
+<p>처음 연결했을 때 Kayenta는 분석을 끝냈는데 실습 스크립트는 계속 기다렸어요. 응답을 보니 상태가 소문자 <code>succeeded</code>로 왔는데 스크립트에서는 대문자 <code>SUCCEEDED</code>와 비교하고 있었어요. 그래서 대문자로 바꿔 비교하도록 고쳤어요. <b>분석이 끝났는지와 B가 통과했는지는 따로 봐야 해요.</b> 지연을 넣은 B도 분석은 성공했지만 판정은 Fail이었어요.</p>
+<p>첫 보고서를 보관하고 상태 확인 부분만 고쳐 두 실험을 다시 돌렸어요. 3절 표는 그때 나온 결과예요. 직접 해 보려면 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/deployment-experiments/canary">실습 저장소</a>를 내려받고 Docker Compose v2와 Python 3.9 이상을 준비하세요. 처음 이미지를 받을 때는 인터넷 연결도 필요해요.</p>
+<p><b>기존 결과를 검증하려면 서비스가 떠 있는 상태에서 <code>python3 verify.py</code>만 실행하세요.</b> <code>run.py</code>를 실행하면 기존 <code>out/</code>을 <code>history/</code>로 옮기고 이 실습의 Compose 프로젝트를 초기화해요. 이때 Redis와 Prometheus의 볼륨도 삭제해요. 볼륨은 컨테이너 밖에 데이터를 저장하는 공간이에요. 아래 코드의 첫 두 줄은 응답과 비교식의 예시예요. 실험을 새로 돌릴 때는 저장소 최상위 폴더에서 <code>cd</code>부터 실행하세요.</p>
 <div class="obsv-code">실제 응답: {"complete": true, "status": "succeeded"}
 수정한 종료 확인: str(result.get("status", "")).upper() == "SUCCEEDED"
 
@@ -114,16 +121,16 @@ cd labs/devops/deployment-experiments/canary
 python3 run.py
 python3 verify.py
 cat out/results.txt</div>
-<p>이 수정은 API 상태 확인만 바꿨어요. 완료된 첫 보고서를 보존하고 전체 실험을 다시 실행했으며, 표의 수치는 재실행 결과예요. <code>run.py</code>는 자기 Compose 프로젝트와 볼륨을 초기화하고 기존 <code>out/</code>은 <code>history/</code>에 보관해요. 같은 결과를 재검할 때는 초기화하지 않는 <code>verify.py</code>를 사용해요.</p>
-<div class="obsv-callout"><div class="obsv-ct">💡 저장한 값과 judge 입력을 대조해요</div>검증기는 양쪽 요청 수·기동 시점·이미지·자원 제한을 확인해요. Kayenta가 실제 사용한 각 61개 값도 저장한 Prometheus 조회 결과와 대조해요. Prometheus 쿼리 로그에서 Kayenta 컨테이너가 보낸 쿼리와 시각·간격을 확인하고, Gate의 실제 보고서 응답까지 다시 조회해요.</div>
+<p>새로 실행할 때마다 보고서 주소가 바뀌고 처리 시간도 조금씩 달라질 수 있어요. <code>out/results.txt</code>에서 v1끼리 비교했을 때와 B에 지연을 더했을 때 판정이 어떻게 달라졌는지 확인해 보세요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 판정에 쓴 값도 다시 확인해요</div><code>verify.py</code>는 Kayenta가 판정에 쓴 값을 미리 저장해 둔 Prometheus 조회 결과와 하나씩 대조해요. A′와 B 각각 61개씩이에요. 쿼리 로그를 보면 Kayenta가 어느 시각부터 언제까지 몇 초 간격으로 조회했는지도 알 수 있어요. 이어서 두 프로세스의 시작 시각과 이미지, 자원 제한, 실제 요청 수를 확인해요. 마지막으로 Gate에서 보고서를 다시 받아 보고서에 나온 점수와 미리 저장해 둔 점수를 비교해요.</div>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/bdeedc1d4123d50549bc4519e7ebcc3a7a4e473c/posts/CS/DevOps/deployment-experiments/images/lab-01/judge-checks.png" alt="실제 verify.py 검증 출력으로 두 Kayenta 판정, 각61개 입력값, 각480건 요청과 쿼리 출처 검증 통과를 확인한 화면" style="max-width:100%;height:auto;"></div>
 <div class="obsv-figcap">그림 6. 원자료와 실행 조건을 다시 확인한 결과예요.</div>
-<p>Deck은 <code>http://localhost:28100</code>, Grafana는 <code>http://localhost:28105/d/fresh-baseline</code>에서 열어요. 각 실행의 Deck 보고서 전체 주소는 <code>out/summary.json</code>에 있어요. Playwright가 설치된 기존 환경에서는 <code>capture.py</code>로 화면을 다시 찍을 수 있어요.</p>
+<p>로컬 Deck(<code>http://localhost:28100</code>)에서 각 실험의 보고서를 바로 열려면 <code>out/summary.json</code>의 <code>deck_url</code>을 쓰세요. 로컬 Grafana 대시보드(<code>http://localhost:28105/d/fresh-baseline</code>)에서 같은 시간대의 그래프를 볼 수 있어요. 화면을 다시 찍으려면 Chrome과 브라우저를 자동으로 조작하는 도구인 Playwright를 설치하고 <code>capture.py</code>를 실행하세요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ Kayenta를 재시작하면 보고서가 사라져요</div>실습에서는 설정과 보고서를 메모리에 저장해요. 호스트에 원자료가 남아도 Kayenta를 재시작하면 Deck에서 이전 보고서를 열 수 없어요. 새 보고서가 필요하면 실험을 다시 돌려야 해요.</div>
+<p>컨테이너는 Docker Compose로 다시 띄웠고 Kayenta 안의 Orca에는 지표 수집과 판정을 맡겼어요. 클라우드에 서버를 만들거나 판정에 따라 새 버전으로 트래픽을 넘기고 문제가 생기면 자동으로 되돌리는 배포 절차는 구성하지 않았어요. 클라우드 자원을 관리하는 Clouddriver와 이벤트를 처리하는 Echo, 배포 절차를 실행하는 외부 Orca는 따로 띄우지 않았어요. 그래서 Deck에서 카나리 보고서는 열려도 이 서비스들을 호출하는 일부 메뉴에서는 요청이 실패해요. 실패한 요청에 가짜 응답을 넣지 않았고, Deck에서 카나리 보고서를 불러오는 데까지만 확인했어요.</p>
 
-<h2>5. 통과 결과의 적용 범위를 남겨요</h2>
-<p>이 실습에서 실제 실행한 것은 Docker Compose의 프로세스 재생성과 Kayenta 내장 Orca의 지표 수집·판정 단계예요. 외부 Orca의 배포 파이프라인, 클라우드 리소스 생성, 트래픽 승격, 자동 롤백까지 만들지는 않았어요. Deck은 실제 분석 보고서를 보여 주며, Grafana의 재시작 그래프가 Spinnaker 배포 파이프라인 화면을 뜻하지는 않아요.</p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 데모 저장소와 화면의 한계가 있어요</div>Kayenta의 공식 memory 계정을 사용해서 컨테이너를 재시작하면 설정과 보고서가 사라져요. 호스트의 원자료는 남지만 해당 Deck 보고서는 재실행해야 해요. 생략한 Clouddriver·Echo·외부 Orca를 호출하는 일부 메뉴 요청은 실패해요. 가짜 응답을 붙이지 않았으며 실제 canary 보고서 API가 성공하는 범위만 확인했어요.</div>
-<p>또한 짧은 합성 부하, 실행별 인스턴스 하나, 평균 지연 지표 하나만 사용했어요. 실제 서비스에서는 오류율과 꼬리 지연, 충분한 운영 관측 구간, 요청 특성의 균형도 확인해야 해요. A′와 B의 조건을 맞췄다는 사실만으로 모든 차이의 원인이 코드라고 확정할 수도 없어요.</p>
-<p>비교 설계는 <a href="https://netflixtechblog.com/automated-canary-analysis-at-netflix-with-kayenta-3260bc7acc69">Netflix의 Kayenta 소개</a>를 참고했어요. 실행 범위는 <a href="https://github.com/spinnaker/spinnaker/blob/a59b1887bb66ae3e5d92b98782abbde7e2eef70e/kayenta/docs/kayenta-standalone.md">해당 버전의 standalone 문서</a>, 판정 설정은 <a href="https://github.com/spinnaker/spinnaker/blob/a59b1887bb66ae3e5d92b98782abbde7e2eef70e/kayenta/kayenta-judge/src/main/scala/com/netflix/kayenta/judge/NetflixACAJudge.scala">고정된 소스의 NetflixACAJudge</a>와 대조했어요.</p>
-<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>오래된 A와 새 B의 차이에는 프로세스 초기 상태도 포함될 수 있어요.</b><br><br>새 A′와 새 B의 자원·워밍업·부하·관측 시각을 맞추고 실제 Kayenta 판정과 입력값을 함께 확인했어요. 판정 결과를 해석하기 전에 비교 대상의 조건부터 확인해야 해요.</div>
+<h2>5. 평균 처리 시간만으로는 배포가 안전한지 알 수 없어요</h2>
+<p>이번에는 로컬에서 A′와 B를 하나씩 띄우고 실습용 요청을 짧게 보냈어요. 조건을 맞춰도 두 버전 사이에 생긴 차이가 전부 코드 때문이라고 단정할 수는 없어요. 운영 환경이라면 양쪽에 비슷한 종류의 요청이 들어갔는지 확인하고, 관측 시간을 충분히 잡아 오류율이나 유난히 느린 요청의 처리 시간도 살펴봐야 해요.</p>
+<p>이번에는 양쪽에 같은 키를 같은 순서로 보냈어요. 실제 사용자가 새로고침할 때마다 요청이 다른 버전으로 간다면 어떨까요? <a href="https://dding-shark.tistory.com/705">2편에서는 새로고침해도 같은 사용자가 같은 그룹에 남도록 하는 방법</a>을 살펴봐요.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>새 버전이 느려졌는지 보려고 기존 버전도 함께 새로 띄웠어요.</b><br><br>A와 A′는 둘 다 v1을 실행했어요. 요청 한 건을 처리하는 데 캐시가 다 찬 A는 평균 약 13ms가 걸렸고, 처음 보는 키를 받던 A′는 평균 약 78ms가 걸렸어요. A′와 B에 같은 시간 동안 미리 요청을 보낸 뒤 비교하니 v1끼리는 통과했고 B에 40ms를 더했을 때는 실패했어요. 점수를 볼 때는 양쪽이 같은 시간대에 어떤 요청을 얼마나 처리했는지도 함께 확인하세요.</div>
 </div>
