@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
 ============================================================ -->
 <!-- tags: IAM 권한 상승, permissions boundary, AttachGroupPolicy, IAM 그룹 정책 -->
-<!-- lead: 태그 강제 정책을 설계하다가 apply 역할이 기존 IAM 그룹과 자격증명을 변경할 수 있다는 점을 확인했어요. permissions boundary로 제한하지 못한 액션에 Deny를 추가하고, 이미 차단된 액션을 잘못 분류한 내용도 정정했어요. -->
+<!-- lead: 새 역할을 만들어 관리자 권한을 얻지 못하게 막았는데도 기존 그룹에는 관리자 정책을 붙일 수 있었어요. 그룹과 사용자 자격증명을 바꾸는 권한을 다시 살펴보고 태그 규칙을 적용하는 데 필요한 예외를 남겼어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -33,42 +33,44 @@
   <b>27편. IAM 그룹과 자격증명 변경을 apply 역할에서 차단한 이유</b> &larr; 지금 이 글
 </div>
 
-<p>오늘 아침에는 사람이 콘솔에서 자원을 만들 때 규약 태그를 빠뜨리지 못하게 하는 정책을 설계하고 있었어요. 닷새 전에 시크릿 하나에 적용한 제한을 다른 서비스로 넓히려던 작업이었습니다. 이를 위해 사람이 이 계정에 접근하는 방식을 다시 정리했어요. 사람은 IAM 사용자로 접근하고 그룹에 속해 있어서, 태그를 강제하는 정책도 그룹에 붙어 있습니다.</p>
+<p>사람이 콘솔에서 자원을 만들 때 필수 태그를 빠뜨리면 생성을 막으려고 했어요. 그런데 태그 규칙을 적용할 그룹에서 사람을 빼 버리면 어떻게 될까요? 그 사람에게는 그룹에 붙여 둔 규칙이 더는 적용되지 않아요.</p>
 
-<p>그룹에 정책을 붙이는 일을 파이프라인의 apply 역할도 할 수 있는지 확인했어요. 이미 차단했다고 생각했지만, 해당 액션은 허용돼 있었습니다.</p>
+<p>배포할 때 쓰는 AWS 역할로도 그룹에서 사람을 뺄 수 있었어요. Terraform은 인프라 설정을 코드로 관리하는 도구예요. 여기서는 Terraform으로 변경 사항을 AWS에 반영할 때 쓰는 역할을 <b>apply 역할</b>이라고 불러요. 이 역할로 기존 그룹에 관리자 권한까지 줄 수 있었어요.</p>
 
-<p>두 달 전에는 이 역할의 권한 상승 경로를 두 가지 정책으로 차단하는 ADR을 썼어요(6편). 액션이나 리소스를 열거해서 차단하면 목록에 빠진 대상이 남는다는 점도 적어 뒀습니다. 하지만 당시 설계는 역할이나 사용자를 새로 만드는 시나리오를 중심으로 검토했어요.</p>
+<p>두 달 전 <a href="https://dding-shark.tistory.com/474">6편</a>에서는 배포 중에 더 높은 권한을 얻지 못하도록 정책을 두 겹으로 뒀어요. 그런데 왜 기존 그룹은 바꿀 수 있었을까요?</p>
 
-<p>이 판단으로 오전에 ADR을 보강하고 커밋 메시지를 썼는데, 차단되지 않았다고 적은 액션 중 두 개는 이미 두 달 전에 차단한 상태였어요. 같은 파일 아래쪽의 Deny 문을 읽지 않아 잘못 분류했습니다. 그룹 변경 권한이 남아 있다는 판단은 맞았지만, 자격증명 액션은 기존 정책과 다시 대조해야 했어요.</p>
+<p>당시 설계를 결정한 이유를 적은 문서(ADR)에는 목록을 만들어 하나씩 막다 보면 빠뜨리는 작업이 생길 수 있다고 써 뒀어요. 이번에 목록을 다시 보니 제가 정반대의 실수도 했더라고요. 이미 막아 둔 작업 두 개를 할 수 있다고 적어 놨어요.</p>
 
-<h2>1. 태그 정책을 설계하다 그룹 변경 권한을 확인했다</h2>
-
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: apply 역할</div>
-  CI가 <code>terraform apply</code> 를 실행할 때 사용하는 AWS 역할이에요. 이 저장소에서는 환경마다 하나씩 두고 파이프라인에 필요한 권한을 부여합니다.
-</div>
-
-<p>당시에는 권한 상승 경로를 점검하려던 것이 아니었어요. 기존 정책을 다시 볼 때도 정책이 있는지와 의도대로 동작하는지에 집중했고, 어떤 액션을 제한하지 못하는지까지 따로 검토하지 않았습니다.</p>
-
-<p>태그 정책을 설계하려면 그룹에 정책을 붙일 수 있는 주체부터 확인해야 했어요. apply 역할이 그룹에 수행할 수 있는 액션을 살펴보면서, 그룹 변경을 차단하는 정책이 빠져 있다는 것을 확인했습니다.</p>
-
-<p>그래서 아침 10시 25분에는 그룹 변경 권한을 제한하는 보안 수정이 먼저 들어갔어요. 원래 하려던 태그 강제 확장은 오후에 머지됐습니다.</p>
-
-<h2>2. 기존 두 정책이 제한하던 액션</h2>
-
-<p>기존 두 겹을 짧게 다시 볼게요. apply 역할에는 <code>iam:*</code> 가 열려 있습니다. Terraform 이 스택마다 역할을 만들어야 해서 회수할 수가 없었어요. 대신 두 가지를 걸었습니다. <b>1겹</b>은 <code>sts:AssumeRole</code> 전면 Deny 예요. 역할을 만들어도 그 역할을 맡아 실행할 수 없도록 한 거예요. <b>2겹</b>은 역할이나 사용자를 만들 때, 그리고 거기에 정책을 붙일 때, 정해진 permissions boundary 가 지정돼 있지 않으면 Deny 하는 것입니다.</p>
+<h2>1. 태그 규칙을 적용할 그룹에서 배포 중에도 사람을 뺄 수 있었다</h2>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: permissions boundary (권한 경계)</div>
-  역할이나 사용자가 가질 수 있는 권한의 상한을 정하는 정책이에요. 자체적으로 권한을 부여하지는 않습니다. AdministratorAccess를 붙여도 권한 경계가 허용하지 않는 작업은 할 수 없어요.
+  <div class="obsv-tt">📖 배포할 때 쓰는 AWS 역할</div>
+  AWS에서 사용자와 권한을 관리하는 서비스가 IAM이에요. 이 저장소에서는 환경마다 IAM 역할을 하나씩 두고 자동 배포 과정에서 그 역할의 권한으로 <code>terraform apply</code>를 실행해요.
+</div>
+
+<p>닷새 전에는 비밀 정보를 보관하는 시크릿 하나에 태그 규칙을 적용했어요. 이날 아침엔 다른 서비스로도 범위를 넓히려고 누가 어떤 권한으로 콘솔에 접속하는지부터 살펴봤어요. 이 계정에서는 사람들이 IAM 사용자로 로그인해서 소속 그룹에 붙은 정책을 적용받아요.</p>
+
+<p>전에는 정책을 검토할 때 필요한 정책이 있는지, 의도대로 동작하는지 위주로 봤어요. 이번에는 누가 그 그룹에 정책을 붙일 수 있는지도 확인했는데, apply 역할로 정책을 붙이거나 그룹 구성원을 바꿀 수 있었어요.</p>
+
+<p>당시 작업 일지를 보면 아침 10시 25분에 apply 역할의 그룹 변경 권한을 제한하는 코드 수정이 먼저 들어갔어요. 태그 규칙의 적용 범위를 넓히는 코드는 오후에 합쳤어요.</p>
+
+<h2>2. 새 역할로 전환하는 건 막았지만 기존 그룹을 바꿀 때는 역할 전환이 필요 없었다</h2>
+
+<p>Terraform으로 관리하는 자원 묶음(스택)마다 역할을 만들어야 해서 당시 apply 역할에는 IAM 작업 전반을 허용하는 <code>iam:*</code>를 뒀어요. 그 대신 어떤 작업을 거부할지 정책에 <code>Deny</code>로 명시했어요.</p>
+
+<p><b>첫 번째 정책</b>에서는 다른 역할을 맡는 <code>sts:AssumeRole</code> 요청을 전부 막았어요. <b>두 번째 정책</b>에서는 역할이나 사용자를 새로 만들거나 기존 역할이나 사용자에게 정책을 붙일 때 정해 둔 권한 경계가 없으면 요청을 거부했어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 권한 경계(permissions boundary)</div>
+  <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html">권한 경계</a>를 설정하면 사용자나 역할에 정책을 붙여 어디까지 권한을 줄 수 있는지 정할 수 있어요. 관리자 정책인 <code>AdministratorAccess</code>를 붙여도 그 정책으로 얻는 권한은 경계 안으로 한정돼요. 경계 자체가 권한을 주지는 않아요.
 </div>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 조건 키 (condition key)</div>
-  IAM 정책이 "요청이 이런 모양일 때만"이라고 단서를 달 때 보는 값이에요. <code>iam:PermissionsBoundary</code> 는 "이 요청이 지정한 권한 경계가 무엇인가"를 담는 조건 키입니다. 그 값을 애초에 담지 않는 액션도 있어서, 그런 액션에는 이 조건으로 단서를 달 수가 없어요.
+  <div class="obsv-tt">📖 정책에서 조건을 확인하는 법</div>
+  IAM이 요청을 판단할 때 살펴보는 값의 이름을 조건 키라고 해요. 예를 들어 역할을 만들 때 어떤 권한 경계를 지정했는지 확인하려면 <code>iam:PermissionsBoundary</code>를 써요. 이 키를 쓸 수 있는지는 작업(액션)마다 달라요.
 </div>
 
-<p>두 정책이 대상으로 삼은 시나리오는 역할을 새로 만들고, 정책을 붙인 뒤 그 역할을 맡아 실행하는 순서였어요. 하지만 이 계정에는 이미 높은 권한을 가진 사용자와 그 사용자가 속한 그룹이 있습니다. <span class="obsv-mark">기존 그룹이나 자격증명을 변경하는 액션은 역할 생성이나 AssumeRole 없이도 실행할 수 있었어요.</span></p>
+<p>당시엔 새 역할을 만들고 높은 권한을 준 다음 그 역할로 전환하는 순서를 염두에 뒀어요. 그런데 이 계정에는 이미 높은 권한을 가진 사용자도 있고 그 사용자가 속한 그룹도 있었어요. <span class="obsv-mark">그룹에 정책을 붙이거나 기존 사용자의 비밀번호나 액세스 키 같은 자격증명을 바꾸는 데는 새 역할이 필요 없어요.</span></p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -78,29 +80,29 @@
   </marker>
 </defs>
 <g font-family="'Nanum Pen Script', cursive" stroke-linecap="round" stroke-linejoin="round">
-<text x="24" y="30" font-size="21" fill="#4a7fb5">권한 상승에 쓰일 수 있는 두 방식</text>
+<text x="24" y="30" font-size="21" fill="#4a7fb5">기존 두 정책으로 어디까지 막았나</text>
 
 <path d="M26 50 C 110 47, 240 53, 334 50 C 337 100, 336 152, 334 198 C 240 201, 110 195, 27 198 C 23 152, 25 100, 26 50 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
-<text x="44" y="82" font-size="22" fill="#2e6b41">역할·사용자 생성</text>
-<text x="44" y="112" font-size="17" fill="#3d3a34">① 역할이나 사용자를 만든다</text>
+<text x="44" y="82" font-size="22" fill="#2e6b41">새 역할 생성과 전환</text>
+<text x="44" y="112" font-size="17" fill="#3d3a34">① 역할을 만든다</text>
 <text x="44" y="138" font-size="17" fill="#3d3a34">② 높은 권한의 정책을 붙인다</text>
 <text x="44" y="164" font-size="17" fill="#3d3a34">③ 그 역할을 맡아 실행한다</text>
-<text x="44" y="188" font-size="14" fill="#8a8272">두 겹이 세 자리를 전부 막았다 ✅</text>
+<text x="44" y="188" font-size="14" fill="#8a8272">①·②는 지정한 경계가 필요하고 ③은 금지</text>
 
 <path d="M366 50 C 450 47, 580 53, 674 50 C 677 100, 676 152, 674 198 C 580 201, 450 195, 367 198 C 363 152, 365 100, 366 50 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
 <text x="384" y="82" font-size="22" fill="#b3502f">기존 사용자·그룹 변경</text>
-<text x="384" y="112" font-size="17" fill="#3d3a34">갈래 1 · 그룹 구성을 바꾼다 (통째로 열림)</text>
-<text x="384" y="138" font-size="17" fill="#3d3a34">갈래 2 · 자격증명을 바꾼다 (목록 밖만 열림)</text>
-<text x="384" y="164" font-size="17" fill="#3d3a34">새로 만드는 동작이 없다</text>
-<text x="384" y="188" font-size="14" fill="#8a8272">기존 두 정책의 제한 대상 밖이었다</text>
+<text x="384" y="112" font-size="17" fill="#3d3a34">① 그룹 구성을 바꾸거나</text>
+<text x="384" y="138" font-size="17" fill="#3d3a34">② 기존 자격증명을 바꾼다</text>
+<text x="384" y="164" font-size="17" fill="#3d3a34">새 역할이 필요 없다</text>
+<text x="384" y="188" font-size="14" fill="#8a8272">일부 자격증명 변경은 별도 정책으로 막았다</text>
 
 <path d="M180 206 C 220 220, 260 232, 292 240" fill="none" stroke="#5a9e6f" stroke-width="2" stroke-dasharray="1 7"/>
 <path d="M520 206 C 480 220, 440 232, 408 240" fill="none" stroke="#e5533c" stroke-width="2.2" marker-end="url(#arr1)"/>
 
 <path d="M240 248 C 320 245, 400 251, 462 248 C 464 264, 463 280, 462 294 C 400 297, 320 291, 241 294 C 238 280, 239 264, 240 248 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
-<text x="258" y="276" font-size="19" fill="#b3502f">높은 권한을 사용할 수 있다</text>
+<text x="258" y="276" font-size="19" fill="#b3502f">권한 제한을 피할 수 있다</text>
 
-<text x="24" y="320" font-size="18" fill="#b3502f">기존 두 정책은 그룹·자격증명 변경을 제한하지 않았다</text>
+<text x="24" y="320" font-size="18" fill="#b3502f">기존 두 정책은 그룹 구성과 자격증명 변경을 제한하지 않았다</text>
 </g>
 </svg>
 </div>
@@ -108,14 +110,14 @@
 
 <h2>3. 그룹 변경에는 권한 경계 조건을 쓸 수 없었다</h2>
 
-<p>저는 권한 경계를 강제하는 두 번째 정책이 apply 역할의 IAM 동작 전반을 제한한다고 생각했어요. 하지만 그 정책은 지정된 액션에만 적용됐고, 그룹과 자격증명 변경 액션은 목록에 없었습니다.</p>
+<p>저는 두 번째 정책으로 권한 경계를 확인하면 apply 역할로 할 수 있는 IAM 작업이 전반적으로 줄어들 줄 알았어요. 막상 그 정책에서 거부할 작업을 적은 목록을 보니 그룹이나 자격증명을 바꾸는 작업은 빠져 있었어요.</p>
 
-<p>권한 경계는 <b>역할과 사용자에만 붙는 속성</b>이에요. 그룹에는 붙지 않고, 비밀번호나 액세스 키 같은 자격증명에도 붙지 않습니다. 그래서 2겹의 Deny 는 역할·사용자를 만드는 요청과 그 둘에 정책을 붙이는 요청에만 조건을 걸 수 있었어요. 그룹에 정책을 붙이는 요청에는 그 조건이 들어갈 칸 자체가 없습니다.</p>
+<p><a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html">AWS의 IAM 작업별 조건 키 목록</a>에서 역할에 정책을 붙이는 <code>AttachRolePolicy</code>와 그룹에 붙이는 <code>AttachGroupPolicy</code>를 비교해 보세요. 역할과 사용자에는 권한 경계를 지정할 수 있지만 그룹에는 지정할 수 없어요. 비밀번호나 액세스 키에도 따로 권한 경계를 붙일 수 없고요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
 <g font-family="'Nanum Pen Script', cursive" stroke-linecap="round" stroke-linejoin="round">
-<text x="24" y="30" font-size="21" fill="#4a7fb5">권한 경계가 붙을 수 있는 곳</text>
+<text x="24" y="30" font-size="21" fill="#4a7fb5">권한 경계를 지정할 수 있는 대상</text>
 
 <path d="M26 50 C 70 47, 130 53, 174 50 C 177 78, 176 108, 174 134 C 130 137, 70 131, 27 134 C 23 108, 25 78, 26 50 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
 <text x="62" y="84" font-size="21" fill="#2e6b41">역할</text>
@@ -134,16 +136,16 @@
 <text x="572" y="118" font-size="22" fill="#b3502f">❌</text>
 
 <text x="36" y="160" font-size="14" fill="#8a8272">CreateRole 요청에</text>
-<text x="36" y="178" font-size="14" fill="#8a8272">경계 값이 담긴다</text>
-<text x="204" y="160" font-size="14" fill="#8a8272">CreateUser 도 같다</text>
-<text x="374" y="160" font-size="14" fill="#8a8272">AttachGroupPolicy 에는</text>
-<text x="374" y="178" font-size="14" fill="#8a8272">담을 칸이 없다</text>
-<text x="544" y="160" font-size="14" fill="#8a8272">EnableMFADevice 도</text>
+<text x="36" y="178" font-size="14" fill="#8a8272">경계를 지정할 수 있다</text>
+<text x="204" y="160" font-size="14" fill="#8a8272">CreateUser도 같다</text>
+<text x="374" y="160" font-size="14" fill="#8a8272">AttachGroupPolicy에는</text>
+<text x="374" y="178" font-size="14" fill="#8a8272">경계를 지정할 수 없다</text>
+<text x="544" y="160" font-size="14" fill="#8a8272">EnableMFADevice도</text>
 <text x="544" y="178" font-size="14" fill="#8a8272">마찬가지다</text>
 
 <path d="M26 198 C 220 195, 460 201, 674 198 C 677 220, 676 240, 674 258 C 460 261, 220 255, 27 258 C 23 240, 25 220, 26 198 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
-<text x="46" y="226" font-size="18" fill="#c07f18">이 Deny 문은 권한 경계 조건을 지원하는 액션에 적용했다</text>
-<text x="46" y="248" font-size="18" fill="#c07f18">값이 담길 칸이 없는 액션에는 그 조건으로 단서를 달 수 없다</text>
+<text x="46" y="226" font-size="18" fill="#c07f18">당시에는 권한 경계 조건을 지원하는 작업만 이 Deny에 넣었다</text>
+<text x="46" y="248" font-size="18" fill="#c07f18">그룹 구성과 자격증명 변경은 이 목록에서 빠졌다</text>
 
 <text x="24" y="288" font-size="18" fill="#b3502f">예상했던 제한 범위와 정책의 실제 액션 목록이 달랐다</text>
 </g>
@@ -152,13 +154,11 @@
 <div class="obsv-figcap">그림 2. 권한 경계를 지정할 수 있는 대상과 그렇지 않은 대상</div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 조건과 액션 목록을 함께 확인하기</div>
-  &bull; 조건부 Deny 를 쓰면 "이 조건을 어기는 모든 요청"이 막힌다고 읽기 쉬운데, 실제로 막히는 건 <b>그 정책이 나열한 액션</b> 중에서 조건을 어긴 것뿐이에요<br>
-  &bull; 이 정책에서는 조건 키를 지원하는 액션으로 목록을 제한했어요. 조건 키를 지원하지 않는 액션을 같은 문에 넣으면 해당 액션이 항상 거부되는 문제가 있었기 때문입니다(이 동작은 28편에서 따로 다뤘어요)<br>
-  &bull; 목록에 없는 액션은 이 정책으로 제한되지 않아요. 권한 상승을 막는 문서에는 적용 대상과 함께, 제한하지 못하는 액션군도 적어 둘 필요가 있습니다
+  <div class="obsv-ct">⚠️ 조건을 읽기 전에 어떤 작업에 적용하는지부터 보세요</div>
+  조건을 붙인 <code>Deny</code>는 목록에 있는 작업 중 거부 조건에 맞는 요청을 막아요. 요청에 조건 키가 없을 때는 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html">어떤 연산자로 값을 비교하느냐</a>에 따라 결과가 달라져요. <a href="https://dding-shark.tistory.com/564">28편</a>에 적어 둔 대로 당시에는 지정한 값과 다른지 확인하는 <code>StringNotEquals</code>를 썼어요. 이때는 요청에 <code>iam:PermissionsBoundary</code>가 없어도 거부 조건이 참이 돼요. 그래서 이 키를 지원하지 않는 작업까지 목록에 넣으면 그 작업은 요청할 때마다 거부돼요. 당시에는 그런 작업을 목록에서 뺐어요. 그래서 권한 상승을 어떻게 막았는지 문서에 남길 때는 어떤 작업을 막지 못했는지도 함께 적어 두는 게 좋아요.
 </div>
 
-<p>오전에는 아래 액션들이 허용돼 있다고 정리했어요.</p>
+<p>여기서 제가 실수했어요. 이 목록에 없다는 이유로 오전에는 아래 작업을 전부 할 수 있다고 적었어요. <b>비밀번호 변경과 액세스 키 생성은 이때 이미 다른 정책 문구로 막아 둔 상태였어요.</b> 아래에서 MFA는 로그인할 때 비밀번호 외에 추가로 본인을 확인하는 다중 인증을 가리켜요.</p>
 
 <div class="obsv-code">그룹      AttachGroupPolicy     권한이 센 그룹에 관리자 정책을 붙인다
           AddUserToGroup        아무 사용자를 그 그룹에 넣는다
@@ -168,13 +168,13 @@
           CreateAccessKey       사람의 액세스 키를 새로 만든다
           EnableMFADevice       MFA 장치를 새로 등록한다</div>
 
-<p>이 중 비밀번호 변경과 액세스 키 생성을 가장 위험한 액션으로 분류했어요. 새 역할 없이도 기존 사용자의 권한을 사용할 수 있다고 봤기 때문입니다. ADR 보강과 커밋 본문에도 이 두 액션을 먼저 적었습니다.</p>
+<p>새 역할을 만들지 않고도 기존 사용자 권한을 쓸 수 있다고 봐서 비밀번호 변경과 액세스 키 생성을 가장 위험하다고 판단했어요. 오전에 보강한 ADR과 커밋 메시지에도 이 둘을 먼저 적었어요.</p>
 
-<h3>그 두 줄은 이미 막혀 있었다</h3>
+<h3>파일 아래쪽에서 비밀번호 변경과 액세스 키 생성을 이미 막고 있었다</h3>
 
-<p><code>bootstrap/iam.tf</code> 를 위에서 아래까지 다시 읽으며 기존 Deny 문을 확인했어요. 같은 파일 끝부분에 <code>DenyLongLivedCredsAndServiceAssume</code> 라는 문이 있습니다. 2026년 8월 6일에는 액션 여섯 개로 추가했고, 후속 변경에서 둘을 제외했어요. 10월에 다시 확인한 목록은 다음과 같았습니다. <span class="obsv-mark">조건 없이 <code>*</code> 에 Deny 를 걸고, 액션 네 개를 적어 뒀는데 그중 셋이 <code>CreateAccessKey</code> · <code>CreateLoginProfile</code> · <code>UpdateLoginProfile</code> 입니다.</span> 이 Deny 문을 이번 확인에서 빠뜨렸어요.</p>
+<p><code>bootstrap/iam.tf</code>를 끝까지 다시 읽어 보니 아래쪽에 제가 놓친 <code>DenyLongLivedCredsAndServiceAssume</code>이 있었어요. 2026년 8월 6일에 작업 여섯 개를 적어 넣었다가 이후에 둘을 뺐어요. 10월에 다시 봤을 때는 네 개가 남아 있었어요.</p>
 
-<p>하지만 그 두 액션은 이미 차단돼 있었어요. 그룹과 자격증명 액션을 기존 정책과 다시 대조한 결과는 아래와 같습니다.</p>
+<p><span class="obsv-mark">그중 셋이 <code>CreateAccessKey</code>, <code>CreateLoginProfile</code>, <code>UpdateLoginProfile</code>이었어요.</span> 대상을 <code>*</code>로 지정하고 조건 없이 거부했어요. 그래서 apply 역할로는 어떤 사용자의 액세스 키도 새로 만들 수 없었고, 콘솔 비밀번호도 설정하거나 바꿀 수 없었어요. 10월에 다시 확인한 결과를 작업별로 나눠 보면 아래와 같아요.</p>
 
 <div class="obsv-code">정말 열려 있던 것
   그룹      AttachGroupPolicy     권한이 센 그룹에 관리자 정책을 붙인다
@@ -189,15 +189,16 @@
 이미 막혀 있던 것   ← 두 달 전에 조건 없는 Deny 로 막아 둔 자리
   자격증명   CreateAccessKey · CreateLoginProfile · UpdateLoginProfile</div>
 
-<p>그룹 쪽은 통째로 비어 있었던 게 맞아요. 자격증명 쪽은 통째가 아니라 <b>목록 밖</b>이 비어 있었습니다. 10월에 확인한 목록에는 네 개가 있었고 "장기 자격증명은 막았다"고 판단했는데, 같은 목적을 가진 액션이 그 네 개 말고도 있었어요. 사람 계정에 공개키를 올리는 길, 서비스 전용 자격증명을 다시 발급받는 길, MFA 를 떼고 다시 붙이는 길 같은 것들입니다.</p>
+<p>같은 액세스 키라도 새로 만드는 <code>CreateAccessKey</code>는 막혀 있었는데 비활성화한 키는 <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateAccessKey.html"><code>UpdateAccessKey</code></a>로 다시 켤 수 있었어요. 키를 다시 켠 사람에게 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html">비밀 액세스 키</a>를 새로 알려 주지는 않아요. 다만 기존 액세스 키 ID와 비밀 액세스 키를 갖고 있는 사람은 그 키로 다시 AWS에 요청을 보낼 수 있어요.</p>
+<p>저는 그 네 가지를 막아 두고 장기 자격증명은 다 막았다고 생각했어요. 그런데 공개키를 올리거나 서비스 전용 자격증명을 다시 발급받는 일, 다중 인증 장치를 떼고 다시 등록하는 일도 네 개짜리 목록에 없었어요.</p>
 
-<p>액션을 열거하면 누락이 생길 수 있다는 점을 ADR에 적었지만, 뒤이어 만든 자격증명 Deny 목록은 두 달 동안 다시 검토하지 않았어요. 이번 ADR 보강 문서와 커밋 본문에도 이미 차단된 액션을 허용된 것으로 적은 내용이 남아 있습니다.</p>
+<p>목록에서 빠질 수 있다고 ADR에 써 놓고도 두 달 동안 이 목록을 다시 보지 않았어요. 오전에 보강한 ADR과 커밋 본문에는 두 작업이 허용된다고 잘못 적은 대목이 남아 있어요.</p>
 
-<h2>4. 그룹과 자격증명 변경을 조건 없이 거부했다</h2>
+<h2>4. 그룹 구성과 자격증명 변경은 막고 태그 규칙을 넣을 그룹은 예외로 뒀다</h2>
 
-<p>apply 역할에 조건 없는 Deny 문 두 개를 추가했어요.</p>
+<p>먼저 저장소에서 어떤 스택이 그룹 구성이나 자격증명을 바꾸는지 찾아봤어요. <span class="obsv-mark">아래 작업을 쓰는 스택은 하나도 없었어요.</span> 이 저장소에서는 사람 계정과 그룹 구성을 콘솔에서 직접 관리했거든요.</p>
 
-<p>조건 없는 Deny는 두 달 전에도 사용한 방식이에요. 기존 문 위에는 조건 키를 지원하지 않는 액션을 조건부 Deny에 넣으면 항상 거부되므로, 의도를 명시하기 위해 조건을 빼 뒀다는 주석도 있습니다. 이번에는 그 방식을 그룹과 나머지 자격증명 변경 액션까지 확대했어요.</p>
+<p>그래서 apply 역할의 정책에 조건 없는 <code>Deny</code>를 두 개 추가했어요. 두 달 전에도 조건 키를 지원하지 않는 작업을 막을 때는 의도가 분명하게 드러나도록 조건을 뺐다고 주석에 적어 뒀어요. 첫 번째 문에서는 그룹이나 사용자 이름을 일일이 적다가 빠뜨리지 않도록 대상을 <code>*</code>로 잡았어요.</p>
 
 <div class="obsv-code">statement {
   sid     = "DenyHumanGroupAndCredentialChanges"
@@ -215,15 +216,15 @@
   resources = ["*"]
 }</div>
 
-<p>위 액션 중 일부는 8월의 Deny 문에도 있어요. 중복은 그대로 뒀습니다. 사용자와 자격증명 변경에 관한 제한을 한 문에서 확인할 수 있게 하려는 선택이었어요. Deny 는 겹쳐도 결과가 달라지지 않습니다.</p>
+<p>8월에 이미 거부한 작업도 일부러 남겼어요. 같은 요청을 두 번 거부해도 결과는 같으니 사용자와 자격증명에 관한 제한을 한곳에서 볼 수 있게 했어요.</p>
 
-<p>리소스를 <code>*</code> 로 둔 게 핵심이에요. 이름으로 대상을 고르면 다시 목록 방어가 됩니다. 이렇게 전면 Deny 를 걸 수 있었던 건 확인 하나 덕분이었어요. <span class="obsv-mark">이 액션들을 쓰는 스택이 하나도 없었습니다.</span> 사람 계정과 그룹 구성은 코드가 아니라 사람이 콘솔에서 하는 일이고, 그게 이 저장소의 규칙이에요.</p>
+<p>다만 그룹에 정책을 넣고 지우는 일까지 전부 막으면 아침에 계획한 대로 다른 서비스에도 태그 규칙을 적용할 수 없어요.</p>
 
-<p>예외는 딱 하나였습니다. 아침에 넓히려던 그 태그 강제 정책이 그룹의 인라인 정책으로 들어가 있거든요.</p>
+<p>앞에서 막은 <code>AttachGroupPolicy</code>는 따로 만들어 둔 정책을 그룹에 연결할 때 써요. 태그 규칙은 그룹 안에 직접 써 넣는 인라인 정책이라서 <code>PutGroupPolicy</code>로 넣고 <code>DeleteGroupPolicy</code>로 지워요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 인라인 정책 (inline policy)</div>
-  독립된 정책 자원을 따로 만들지 않고, 특정 사용자나 그룹에 직접 써 넣는 정책이에요. 이름은 그 대상 안에서만 의미가 있고 주소(ARN)가 따로 생기지 않습니다. 그래서 정책 이름을 가리켜 권한을 가를 수가 없어요.
+  <div class="obsv-tt">📖 인라인 정책은 어디까지 구분할 수 있을까요?</div>
+  인라인 정책에는 그룹 안에서 쓰는 이름은 있지만 AWS 자원을 식별하는 고유 주소(ARN)가 따로 없어요. 그래서 두 번째 문에서는 정책을 넣거나 지울 그룹의 주소로 예외를 정했어요.
 </div>
 
 <div class="obsv-code">statement {
@@ -236,15 +237,15 @@
   not_resources = ...
 }</div>
 
-<p><code>not_resources</code> 는 "여기 적힌 것 말고 전부"라는 뜻이에요. 운영 환경에서는 태그 강제 정책이 들어갈 그룹만 적어 두면 나머지는 전부 막힙니다. 개발 환경 apply 역할은 그룹을 건드릴 일이 아예 없어서 빼 둘 것이 하나도 없는데, 그렇다고 칸을 비울 수는 없었어요. 역할에 붙는 IAM 정책은 문마다 대상을 적는 칸이 있어야 하거든요. 그래서 <b>존재하지 않는 그룹 주소를 하나 적었습니다.</b> 세상에 없는 것만 빼고 막으면 결과적으로 전부 막히니까요.</p>
+<p><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_notresource.html"><code>not_resources</code>에 적은 대상은 이 거부 규칙에서 빠져요</a>. 운영에서는 태그 규칙을 넣는 그룹을 여기에 적었어요. 개발에서는 예외를 둘 그룹이 없었는데 대상 칸을 비워 둘 수는 없어서 당시 존재하지 않는 그룹 주소를 하나 적었어요. 그래서 당시 개발 환경에 있던 그룹은 모두 거부 대상이었어요.</p>
 
-<h3>허용한 그룹의 인라인 정책에는 제한이 남았다</h3>
+<h3>예외로 둔 그룹에는 태그 규칙 말고도 다른 정책을 넣을 수 있었다</h3>
 
-<p>이 예외는 그룹 단위까지만 제한할 수 있었어요. 인라인 정책 이름으로 범위를 좁힐 수 없어서, 허용한 그룹에는 태그 강제 정책 이외의 내용도 넣을 수 있습니다.</p>
+<p>문제는 그룹까지는 지정해도 그 안에서 정책 이름까지 고를 수 없다는 점이에요. 예외로 둔 그룹에는 apply 역할로 다른 인라인 정책도 써 넣을 수 있었어요.</p>
 
-<p>태그 강제 정책을 사람이 직접 apply하는 영역으로 옮기면 이 예외를 제거할 수 있어요. 다만 태그 규칙을 바꿀 때마다 사람이 apply해야 합니다. 당시에는 그 운영 부담을 더 크게 보고 예외를 유지했어요. 머지된 변경만 apply되므로, 해당 그룹에 어떤 정책을 넣는지는 PR 리뷰에서 확인하기로 했습니다.</p>
+<p>사람이 태그 규칙을 직접 반영하면 이 예외도 없앨 수 있어요. 다만 규칙을 고칠 때마다 사람이 나서야 해서 당시에는 예외를 남겼어요.</p>
 
-<p>ADR에는 이 내용을 "남는 위험"으로 적었어요. 이후에 정책을 검토할 때도 제한한 액션과 유지한 예외를 함께 확인할 수 있도록 했습니다.</p>
+<p>이 저장소에선 합친 코드만 배포하니까 코드 변경 요청(PR)을 검토할 때 그 그룹에 어떤 정책을 넣는지 확인하기로 했어요. ADR에도 이 예외를 ‘남는 위험’으로 적었어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 410" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -256,39 +257,39 @@
 <text x="560" y="80" font-size="15" fill="#8a8272">08-04</text>
 
 <path d="M30 112 C 200 109, 400 115, 540 112 C 543 130, 542 148, 540 164 C 400 167, 200 161, 31 164 C 27 148, 29 130, 30 112 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4"/>
-<text x="48" y="144" font-size="19" fill="#3d3a34">2겹 · 권한 경계 없는 생성을 거부한다</text>
+<text x="48" y="144" font-size="19" fill="#3d3a34">2겹 · 지정한 경계가 없으면 생성과 정책 연결을 거부한다</text>
 <text x="560" y="144" font-size="15" fill="#8a8272">08-04</text>
 
 <path d="M30 176 C 200 173, 400 179, 540 176 C 543 194, 542 212, 540 228 C 400 231, 200 225, 31 228 C 27 212, 29 194, 30 176 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
-<text x="48" y="202" font-size="19" fill="#c07f18">10월 재검한 Deny · 액션 네 개</text>
+<text x="48" y="202" font-size="19" fill="#c07f18">8월에 추가한 별도 Deny · 10월 기준 작업 4개</text>
 <text x="48" y="221" font-size="15" fill="#8a8272">이미 막힌 액션도 허용된 것으로 잘못 분류했다</text>
 <text x="560" y="202" font-size="15" fill="#8a8272">08-06</text>
 
 <path d="M30 240 C 200 237, 400 243, 540 240 C 543 258, 542 276, 540 292 C 400 295, 200 289, 31 292 C 27 276, 29 258, 30 240 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.8"/>
-<text x="48" y="266" font-size="19" fill="#2e6b41">3겹 · 그룹을 막고, 네 개짜리 목록을 넓힌다</text>
-<text x="48" y="285" font-size="15" fill="#8a8272">기존 방식을 그룹·자격증명 변경에 확대했다</text>
-<text x="560" y="266" font-size="15" fill="#2e6b41">오늘 🆕</text>
+<text x="48" y="266" font-size="19" fill="#2e6b41">3겹 · 그룹 구성과 자격증명 변경을 별도로 제한한다</text>
+<text x="48" y="285" font-size="15" fill="#8a8272">기존 목록을 유지하고 Deny 문 두 개를 추가했다</text>
+<text x="560" y="266" font-size="15" fill="#2e6b41">추가</text>
 
 <path d="M30 316 C 220 313, 460 319, 660 316 C 663 336, 662 356, 660 372 C 460 375, 220 369, 31 372 C 27 356, 29 336, 30 316 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="8 8"/>
-<text x="48" y="344" font-size="18" fill="#8a8272">이름 단위로는 조건을 걸 수 없어 남겨 둔 예외</text>
+<text x="48" y="344" font-size="18" fill="#8a8272">예외 그룹에서는 인라인 정책 이름까지 제한할 수 없었다</text>
 <text x="48" y="364" font-size="15" fill="#8a8272">인라인 정책 내용은 PR 리뷰에서 확인한다</text>
 
 <text x="24" y="398" font-size="18" fill="#b3502f">액션별 제한과 예외를 함께 확인해야 했다</text>
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 이번에 누락했던 기존 Deny 문과 새로 추가한 제한</div>
+<div class="obsv-figcap">그림 3. 검토할 때 놓친 기존 Deny 문과 새로 추가한 제한</div>
 
-<h2>5. 이 변경은 파이프라인이 적용하지 못한다</h2>
+<h2>5. 관리자가 정책을 반영하고 Terraform으로 코드와 차이가 없는지 확인했다</h2>
 
-<p>이 Deny 두 개는 apply 역할 자체에 붙는 정책이라서, apply 역할로는 변경할 수 없어요. 이 저장소에서는 이런 자원을 bootstrap이라는 별도 영역에 두고 사람이 직접 apply합니다.</p>
+<p>이번에 고친 건 apply 역할 자체의 권한이에요. 이 저장소에서는 배포 도중에 자기 권한을 바꾸지 못하도록 해 뒀어요. 그래서 평소에도 이 역할의 정책은 사람이 따로 반영해요.</p>
 
 <div class="obsv-term">
-  <div class="obsv-tt">📖 용어: bootstrap</div>
-  파이프라인이 돌기 위해 먼저 있어야 하는 것들을 모아 둔 영역이에요. state 를 보관하는 버킷, apply 역할과 그 권한 같은 것들입니다. 이것들을 파이프라인으로 만들려면 파이프라인이 먼저 있어야 하니, 순서상 사람이 손으로 만들 수밖에 없어요.
+  <div class="obsv-tt">📖 배포 전에 준비해 두는 자원(bootstrap)</div>
+  배포를 자동으로 실행하려면 apply 역할과 Terraform이 관리하는 자원의 상태를 저장할 버킷이 먼저 있어야 해요. 이 저장소에서는 이런 자원을 <code>bootstrap</code>에 모아 뒀어요.
 </div>
 
-<p>그런데 오늘은 로컬에 Terraform 을 돌릴 세션이 없었어요. 그래서 IAM 관리자가 CloudShell 에서 정책을 직접 넣었습니다. 코드로 관리하는 저장소에서 콘솔 작업을 한 거라, 그대로 두면 코드와 실물이 어긋난 상태가 돼요.</p>
+<p>이날은 로컬에서 Terraform을 실행할 AWS 로그인 세션이 없어서 IAM 관리자가 AWS 콘솔의 터미널인 CloudShell에서 직접 정책을 반영했어요. 아래 <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutRolePolicy.html"><code>put-role-policy</code></a>는 역할의 인라인 정책을 갱신하는 명령이에요. 기존 정책 문서에 두 개의 <code>Deny</code>를 추가한 뒤 문서 전체를 넘겨요.</p>
 
 <div class="obsv-code"># 1. 사람이 CloudShell 에서 Deny 문 두 개를 넣는다
 aws iam put-role-policy --role-name {apply 역할} \
@@ -297,19 +298,16 @@ aws iam put-role-policy --role-name {apply 역할} \
 # 2. 적용 기록을 올리는 PR 의 bootstrap plan 으로 대조한다
 No changes. Your infrastructure matches the configuration.</div>
 
-<p>적용 기록을 올리는 PR의 bootstrap plan에서 변경 사항이 없다는 결과를 확인했어요. 수동으로 적용한 정책과 Terraform 설정 사이에 plan이 감지한 차이가 없었다는 뜻입니다. <code>bootstrap/README.md</code> 의 적용 기록 표에는 날짜와 변경 내용, 적용 방법, 검증 결과를 남겼어요.</p>
+<p>그다음 적용 기록을 남기는 PR에서 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan"><code>terraform plan</code></a>으로 <code>bootstrap</code>에 어떤 변경이 필요한지 확인했어요. 위의 <code>No changes</code>는 관리자가 반영한 뒤 Terraform이 코드와 비교했을 때 더 바꿀 게 없었다는 결과예요. 각 작업을 실제로 요청해서 거부되는지 검사한 결과는 아니에요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는</div>
-  &bull; 콘솔이나 CLI로 적용한 변경은 바로 plan으로 설정과 대조해 두는 게 좋아요. 확인이 늦어지면 그 사이에 다른 apply가 실행됐을 수 있습니다<br>
-  &bull; 수동 변경을 코드에 반영하지 않으면 다음 apply에서 Deny가 제거될 수 있어요. plan의 정책 변경 내용도 함께 확인해야 합니다<br>
-  &bull; 적용 기록은 README처럼 이후 작업자가 확인하기 쉬운 곳에도 남겨 둡니다
+  <div class="obsv-ct">💡 직접 반영한 정책을 확인할 때</div>
+  콘솔이나 명령줄에서 정책을 바꿨다면 다른 배포가 끼어들기 전에 같은 환경의 <code>plan</code>을 확인해 보세요. 정책 변경이 뜨면 방금 넣은 <code>Deny</code>를 지울 예정인지 살펴보세요. 코드에 빠져 있으면 다음 배포 때 사라질 수 있어요. 저는 <code>bootstrap/README.md</code>의 적용 기록 표에 날짜와 변경 내용, 적용 방법, 검증 결과를 남겼어요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  기존 두 정책은 새 역할·사용자 생성과 역할 전환을 제한했지만, 그룹 변경과 일부 자격증명 액션은 제한하지 않았어요. 해당 액션에 조건 없는 Deny 두 개를 추가하고, 태그 강제에 필요한 그룹 인라인 정책은 예외로 남겼습니다. 정책 이름으로 제한할 수 없는 위험은 ADR에 적고 PR 리뷰에서 확인하기로 했어요.<br><br>
-  처음에 허용된 것으로 분류한 자격증명 액션 두 개는 이미 차단돼 있었어요. 파일 전체를 다시 읽어 이를 정정했습니다. 정책은 IAM 관리자가 CloudShell에서 적용했고, 적용 기록 PR의 bootstrap plan에서 변경 사항이 없다는 결과를 확인했어요.
+  새 역할을 만들거나 다른 역할로 전환할 때 걸어 둔 제한은 기존 그룹의 구성원을 바꿀 때는 소용이 없었어요. 새 액세스 키를 만드는 건 이미 막았지만 꺼 둔 키를 다시 켜는 건 빠뜨렸어요.<br><br>그래서 배포에 쓰지 않는 그룹·자격증명 변경 작업을 거부하고 운영에서 태그 규칙을 넣는 그룹에는 인라인 정책을 바꿀 수 있게 뒀어요. 그 그룹에 어떤 정책을 넣는지는 PR에서 검토하기로 했어요. 이번 변경은 관리자가 직접 반영했고 이후 <code>bootstrap</code>의 <code>plan</code>에서 더 바꿀 게 없다고 나왔어요.
 </div>
 
 </div>
