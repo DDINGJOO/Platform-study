@@ -1,4 +1,4 @@
-<!-- lead: Counter를 여러 번 증가시켰는데 백엔드에는 구간별 숫자만 보인다면, 측정·집계·수집을 나누어 볼 필요가 있어요. OpenTelemetry Java의 Reader와 저장소를 따라가고 Micrometer·Prometheus의 역할과 비교했어요. -->
+<!-- lead: 같은 카운터에 주문 아홉 건을 기록했는데 같은 시각에 읽은 두 리더가 각각 4와 9를 돌려줬어요. OpenTelemetry Java에서 수집 시점에 따라 값과 집계 시작 시각이 어떻게 달라지는지 확인했어요. -->
 <!-- tags: MetricReader, 메트릭 집계, Temporality, Micrometer, Prometheus -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -28,18 +28,20 @@
   <b>5편. 메트릭은 어디서 집계되고 누가 가져갈까</b> &larr; 지금 이 글
 </div>
 
-<p>주문이 완료될 때마다 Counter를 1씩 올리는 앱을 가정해 볼게요. 주문은 다섯 번 처리했는데 백엔드에는 숫자 5인 데이터 한 점이 보여요. 다음 수집 때는 4가 보일 수도, 9가 보일 수도 있습니다. 어느 쪽이 잘못된 것인지는 숫자만으로 판단하기 어려워요. 개별 호출을 어떻게 합쳤고, 그 값이 어느 시간 구간을 뜻하는지 알아야 합니다.</p>
-<p>메트릭 라이브러리를 “숫자를 보내는 도구”로만 보면 이 차이를 놓치기 쉬워요. 이번에는 <b>앱이 값을 기록하는 시점, SDK가 집계하는 방식, 수집을 시작하는 주체, 저장 서버가 값을 해석하는 방식</b>을 나누어 볼게요. OTel Java <code>v1.67.0</code>의 소스를 읽고 Micrometer·Prometheus와 비교합니다.</p>
+<p>카운터에 주문 다섯 건을 기록하고 네 건을 더했어요. 실험용 시계를 멈춘 채 두 곳에서 같은 카운터를 읽었는데 한쪽에선 <b>4건</b>, 다른 쪽에선 <b>9건</b>이 나왔어요. 둘 다 지난번에 읽은 뒤로 늘어난 주문 수만 가져가게 설정했는데도요.</p>
+<p>주문 수처럼 앱에서 숫자로 기록하는 항목을 메트릭이라고 해요. 메트릭을 수집하는 쪽을 리더(Reader)라고 부르고요. 두 리더 중 한쪽만 앞서 다섯 건을 읽어 갔어요. 다른 한쪽은 아홉 건이 쌓일 때까지 한 번도 읽지 않았어요.</p>
+<p><a href="https://dding-shark.tistory.com/684">4편</a>에서는 요청을 추적할 때 어떤 기록을 남길지 살펴봤어요. 이번엔 OpenTelemetry(OTel) Java <code>1.67.0</code>에서 주문 수를 더하는 코드를 따라가고, 같은 카운터에 리더 세 개를 연결해 어떤 값이 돌아오는지 직접 확인했어요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">🧭 이번에 확인할 질문</div>
-  &bull; Counter.add()는 매번 네트워크로 값을 보내나요?<br>
-  &bull; View와 Reader를 바꾸면 왜 저장해야 하는 상태도 달라지나요?<br>
-  &bull; 누적값은 수집이 한 번 실패해도 언제나 복구할 수 있나요?<br>
-  &bull; Micrometer와 Prometheus는 OTel의 어느 부분과 비교해야 하나요?
+  <div class="obsv-ct">🧭 주문 수가 화면에 보이기까지</div>
+  &bull; 앱에서 <code>Counter.add()</code>를 부르면 어디에 값이 쌓일까요?<br>
+  &bull; 같은 지역의 주문을 한데 묶는 설정부터 살펴봐요.<br>
+  &bull; 수집을 건너뛴 때와 수집한 값을 보내지 못한 때를 비교해요.<br>
+  &bull; 앱에서 메트릭을 기록할 때 쓰는 라이브러리가 Micrometer예요. 메트릭을 수집하고 저장하는 Prometheus 서버가 이 값을 어떻게 가져가는지도 살펴볼게요.
 </div>
 
-<h2>1. 기록한 측정값과 전송한 데이터 점은 달라요</h2>
-<p>먼저 앱의 한 번의 호출부터 봐요. OTel API로 Counter를 만들고 <code>add(1, attributes)</code>를 호출하면, 특정 속성 조합에 증가량 하나를 기록합니다. 이것이 곧바로 HTTP 요청 하나를 발생시킨다는 뜻은 아니에요. 이 글의 예제는 역할을 설명하는 코드이며 완성된 실행 프로그램은 아닙니다.</p>
+<h2>1. add()를 세 번 호출하면 앱 안에서 1, 1, 3을 더해 5가 돼요</h2>
+<p>다섯 건을 이번엔 한 건, 한 건, 세 건으로 나눠서 기록해 볼게요. 앱에서는 OTel이 정해 둔 호출 방법(API)에 맞춰 <code>add(1, attributes)</code>처럼 증가량과 속성을 넘겨요. 속성은 주문이 들어온 지역처럼 값을 구별할 때 쓰는 정보예요.</p>
+<p>이 예에서 실제로 값을 받아서 더하는 코드는 앱 안에서 돌아가는 OTel 라이브러리(SDK)에 있어요. 카운터 같은 측정 도구를 만들 때는 <code>meter</code>라는 객체를 써요. 아래에는 SDK에 연결된 <code>meter</code>로 카운터를 만들고 주문 수를 기록하는 부분만 추렸어요. 세 번 다 지역은 <code>region=test</code>로 같아요.</p>
 <div class="obsv-code">// meter는 SDK에 연결되어 있다고 가정해요.
 LongCounter completed = meter.counterBuilder("orders.completed").build();
 Attributes attrs = Attributes.of(AttributeKey.stringKey("region"), "test");
@@ -51,24 +53,25 @@ completed.add(3, attrs);
 // 세 호출의 개별 발생 시각이 모두 전송된다는 뜻은 아니에요.</div>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 측정값 (Measurement)</div>
-  계측 도구에 한 번 기록한 값이에요. SDK는 여러 측정값을 합계나 분포로 처리해서 전송할 데이터 점을 만들 수 있습니다.
+  <code>add()</code>를 한 번 부를 때 넘긴 값이에요. 여기서는 1, 1, 3이 각각 측정값이고 세 값을 더한 5가 수집할 합계예요.
 </div>
-<p>실제 구현인 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkLongCounter.java#L42-L74">SdkLongCounter.add()</a>는 증가량을 검사한 다음 <code>storage.recordLong()</code>을 호출해요. 이 메서드에서 네트워크 exporter를 호출하지는 않습니다. Counter는 음수 증가량을 받는 도구가 아니고, 이 버전의 구현은 음수이면 경고 후 기록하지 않아요. 증감하는 현재 값을 표현할 때 Counter의 증가량 API에 음수를 넣어 맞추는 것은 적절하지 않습니다.</p>
-<p>합계 집계의 내부까지 내려가면 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/aggregator/LongSumAggregator.java#L102-L135">LongSumAggregator.Handle</a>이 <code>LongAdder</code>에 값을 더해요. 수집할 때는 누적 유지 여부에 따라 <code>sum()</code> 또는 <code>sumThenReset()</code>으로 읽을 수 있게 되어 있습니다. 이 경로에서 중요한 상태는 측정 호출을 나열한 목록이 아니라 합계예요. 내부 클래스의 구현을 읽은 것이며 앱 코드에서 이 클래스를 직접 사용하자는 뜻은 아닙니다.</p>
-<p>따라서 합계 5만 남았다면 <code>1, 1, 3</code>과 <code>2, 3</code>을 나중에 구별할 수 없어요. 이는 여기서 가정한 합계 집계의 정보 한계입니다. 요청별 시각과 순서가 필요하면 그 목적에 맞는 로그·트레이스·이벤트 저장을 따로 검토해야 해요. 메트릭 집계를 이벤트 원장으로 읽으면 수집이 정상이어도 기대한 정보가 없을 수 있습니다.</p>
-<p>또한 모든 메트릭이 “더하기”는 아니에요. 요청 수의 증가량, 현재 대기 작업 수, 요청 지연 시간은 질문부터 다릅니다. 현재 값을 읽는 Gauge와 값의 분포를 기록하는 Histogram을 Counter와 같은 데이터로 가정하면 이후의 누적·차분 설명도 틀어져요. 아래의 5와 9 예시는 <b>같은 속성 조합의 동기 Counter를 합계로 집계하는 경우</b>로 한정합니다.</p>
+<p><a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkLongCounter.java#L42-L74">SdkLongCounter.add()</a>를 보면 증가량을 검사한 뒤 <code>storage.recordLong()</code>으로 앱 안의 저장소에 기록해요. 집계 결과를 밖으로 보내는 코드(Exporter)는 여기서 부르지 않아요. 이 버전에서는 음수를 넘기면 경고를 남기고 그 값은 더하지 않아요. 그래서 대기 중인 작업이 줄어들 때마다 카운터에 음수를 더해서 현재 작업 수에 맞출 수는 없어요.</p>
+<p>합계를 어디에 두는지 더 따라가 봤어요. SDK 내부의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/aggregator/LongSumAggregator.java#L102-L135">LongSumAggregator.Handle</a>이 <code>LongAdder</code>에 증가량을 더해요. 수집하고 나서도 합계를 유지하려면 <code>sum()</code>으로 읽고, 읽은 뒤에 초기화하려면 <code>sumThenReset()</code>을 써요.</p>
+<p>합계가 5라는 사실만으로는 <code>1, 1, 3</code>을 더했는지 <code>2, 3</code>을 더했는지 알 수 없어요. 수집이 잘됐어도 마찬가지예요. 각 주문의 처리 시각과 주문을 처리한 순서까지 보려면 로그나 트레이스(요청별 실행 기록), 주문 이벤트를 따로 남겨야 해요.</p>
+<p>현재 대기 중인 작업이 몇 개인지 궁금할 때는 그때의 값을 읽는 Gauge를 써요. 요청을 처리 시간에 따라 구간별로 나눠 세려면 Histogram으로 분포를 남기고요. 아래에서 5와 9를 비교할 때는 앱이 <b>동기 Counter에 매번 같은 속성으로 증가량을 직접 기록하고 SDK가 그 값을 더한다</b>고 가정할게요.</p>
 
-<h2>2. View는 집계 뒤의 표시 설정만이 아니에요</h2>
-<p>어떤 값을 합칠지는 앱의 속성에도 달려 있어요. 같은 주문 수라도 <code>region=test</code>와 <code>region=other</code>를 구별해서 기록하면 각각의 집계 상태가 필요합니다. 이때 모든 속성을 유지할지, 어떤 집계를 사용할지 정하는 설정이 View예요.</p>
+<h2>2. View에서 지역만 남기면 사용자별 주문 수는 알 수 없어요</h2>
+<p><code>region=test</code>에서 들어온 주문과 <code>region=other</code>에서 들어온 주문을 따로 세고 싶어요. 그런데 앱이 지역 말고도 매번 사용자 ID를 함께 넘긴다면 어떨까요? 두 속성을 다 구별해 더하면 같은 지역 안에서도 사용자마다 합계가 따로 쌓여요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 집계 (Aggregation)</div>
-  여러 측정값을 합계·마지막 값·구간별 개수 등의 형태로 처리하는 방법이에요. 무엇을 보존하고 무엇을 나중에 알 수 없게 되는지를 결정합니다.
+  여러 번 기록한 값을 한데 모으는 일이에요. 주문 수는 더하면 되지만, 현재 대기 작업 수라면 마지막 값을 남기고 지연 시간이라면 구간별로 몇 건인지 셀 수 있어요.
 </div>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 뷰 (View)</div>
-  선택한 계측 도구에서 어떤 메트릭 스트림을 만들지 정하는 SDK 설정이에요. 집계 방식과 유지할 속성 등을 바꿀 수 있으며 대시보드 화면 설정과는 다릅니다.
+  어떤 속성을 남기고 어떻게 집계할지 정하는 SDK 설정이에요. 주문 수를 지역별로만 보려면 여기서 <code>region</code>을 남기고 <code>user.id</code>를 빼면 돼요.
 </div>
-<p>호출 순서를 확인해 보면 “일단 다 저장한 뒤 View로 출력만 바꾼다”는 이해와 차이가 있어요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/InstrumentBuilder.java#L67-L71">InstrumentBuilder</a>는 동기 도구를 만들 때 descriptor를 만들고 저장소를 등록한 다음, 그 저장소를 도구에 전달합니다. 이어지는 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L281-L312">SdkMeter의 등록 코드</a>는 Reader별로 해당 도구에 맞는 View를 찾고 저장소를 만들어요. Drop 집계로 설정된 View는 이 경로에서 제외합니다.</p>
+<p>그런데 사용자별로 먼저 더해 두고 나중에 화면에 표시할 때만 지역별로 묶을까요? 카운터를 만드는 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/InstrumentBuilder.java#L67-L71">InstrumentBuilder</a>부터 살펴봤어요. 먼저 도구의 이름과 종류 같은 정보(descriptor)를 만들고 저장소를 등록한 뒤에야 그 저장소를 쓸 카운터를 만들어요.</p>
+<p><a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L281-L312">SdkMeter의 등록 코드</a>를 보면 리더마다 카운터에 맞는 View를 찾아 저장소를 만들어요. 해당 결과를 버리도록 설정한 View(<code>Drop</code>)는 건너뛰어요.</p>
 <div class="obsv-code">// 고정 소스에서 확인한 호출 관계를 간추린 것이에요.
 instrument builder의 build()
   → InstrumentBuilder.buildSynchronousInstrument()
@@ -79,25 +82,25 @@ instrument builder의 build()
 Counter.add()
   → storage.recordLong()
   → 유지할 속성으로 집계 상태를 찾아 값 기록</div>
-<p>속성 필터가 상태를 찾기 전에 실행되는지도 확인했어요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L96-L120">CumulativeSynchronousMetricStorage</a>는 먼저 <code>attributesFilter.apply()</code>를 적용하고, 그 결과로 기존 집계 handle을 찾습니다. <code>user.id</code>를 제외하고 <code>region</code>만 유지하도록 설정했다면 같은 region의 여러 사용자가 같은 조합으로 집계될 수 있어요. 이 코드는 cumulative 동기 저장소에 대한 관찰이며 모든 저장소가 같은 내부 구조라는 주장은 아닙니다.</p>
-<p>이 선택에는 분명한 이득과 비용이 있어요. 가정한 주문 수의 목적이 지역별 처리량이라면, 사용자별 상태를 유지하지 않아 집계 조합 수를 줄일 수 있습니다. 반대로 이후에 “특정 사용자가 몇 번 주문했는가”를 이 집계에서 다시 묻는 것은 불가능해져요. <span class="obsv-mark">집계 전에 제거한 차원을 백엔드 쿼리로 복원할 수는 없어요.</span> 먼저 답하고 싶은 질문을 정해야 View가 단순한 최적화가 아닌 데이터 설계라는 점도 이해됩니다.</p>
-<p>고정 소스의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProviderBuilder.java#L119-L149">Provider builder</a>는 View의 attribute filter와 cardinality limit을 보관하고, Reader는 별도로 등록해요. 이 설정 경계 덕분에 라이브러리의 측정 호출을 그대로 두고 운영 측이 집계 정책을 선택할 수 있다고 해석할 수 있습니다. 다만 View 한 개를 설정했다고 로그·트레이스·exemplar 등 다른 경로의 민감정보까지 모두 제거되는 것은 아니에요.</p>
+<p>값을 기록할 때도 순서가 중요해요. 처음부터 값을 누적하는 동기 저장소인 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L96-L120">CumulativeSynchronousMetricStorage</a>를 열어 봤어요. <code>attributesFilter.apply()</code>로 속성을 먼저 거른 다음에야 그 조합의 합계를 관리하는 객체(handle)를 찾아요. 그러니 지역만 남겨 두면 같은 지역에서 들어온 주문은 사용자 ID가 달라도 같은 합계에 더할 수 있어요.</p>
+<p>이렇게 하면 앱에서 따로 관리할 합계가 줄어들어요. 대신 나중에 특정 사용자가 몇 번 주문했는지 궁금해도 <span class="obsv-mark">저장 서버에 지역별 합계만 보냈다면 조회 조건을 어떻게 바꿔도 사용자별로 다시 나눌 수 없어요.</span></p>
+<p>메트릭 설정을 한데 모으는 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProviderBuilder.java#L119-L149">SdkMeterProviderBuilder</a>에서는 View에 어떤 속성을 남길지, 속성 조합을 몇 개까지 구별할지 정해 둬요. Reader는 따로 등록하고요. 덕분에 앱이 <code>add()</code>에 넘기는 값을 바꾸지 않고도 운영 환경에 맞게 집계할 수 있어요. 다만 이 설정으로 로그나 트레이스, 메트릭에 딸린 개별 측정 사례(exemplar)에서도 민감한 정보가 빠진다고 볼 수는 없어요.</p>
 
-<h2>3. Reader가 읽는 방식은 집계 상태에도 영향을 줘요</h2>
-<p>이제 “누가 수집을 시작하는가”를 봐요. 이름만 보면 MetricReader는 완성된 데이터를 읽기만 할 것 같지만, Java 인터페이스는 시간 구간과 기본 집계 선택 기능도 함께 가집니다.</p>
+<h2>3. Reader마다 따로 수집할 수 있도록 저장소를 나눠요</h2>
+<p>같은 카운터에 Reader를 두 개 연결하면 한쪽이 먼저 읽고 합계를 초기화했을 때 다른 쪽은 뭘 읽게 될까요? 이걸 알아보려면 Reader가 수집을 시작하기 전에 SDK가 어떤 저장소를 준비하는지부터 봐야 해요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 메트릭 리더 (MetricReader)</div>
-  SDK에서 메트릭을 수집하고 수집 생명주기를 다루는 구성 요소예요. Java에서는 도구 종류별 temporality(측정값을 어느 시간 구간으로 집계할지 정하는 방식)와 기본 aggregation의 선택에도 관여합니다.
+  SDK에 집계한 값을 요청하는 쪽이에요. Java에서는 측정 도구의 종류에 따라 기본으로 어떻게 집계할지, 어디서부터 어디까지 더할지도 정해요.
 </div>
 <div class="obsv-fig">
   <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/otel/images/05/metric-reader.png" alt="MetricReader.java 24행부터 42행. temporality 및 기본 aggregation selector 상속, collection 등록 메서드가 보인다." style="width:100%;height:auto;border-radius:8px;">
 </div>
-<div class="obsv-figcap">코드 1. MetricReader가 수집과 집계 선택의 계약을 정의해요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/MetricReader.java#L24-L42">원문 24~42행</a></div>
-<p>캡처에서 Reader는 <code>AggregationTemporalitySelector</code>와 <code>DefaultAggregationSelector</code>를 상속해요. Provider가 전달한 <code>CollectionRegistration</code>을 등록하고, 구현이 그 객체의 <code>collectAllMetrics()</code>를 호출합니다. 그래서 도구 이름과 측정 호출이 같아도 어떤 Reader에 연결했느냐에 따라 출력되는 시간 의미와 기본 집계가 달라질 수 있어요.</p>
-<p>실제로 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DefaultSynchronousMetricStorage.java#L65-L85">DefaultSynchronousMetricStorage.create()</a>는 Reader의 temporality 선택 결과에 따라 cumulative(시작 시점부터 누적) 저장소와 delta(직전 수집 이후 구간) 저장소 중 하나를 만듭니다. 내보내기 직전에 temporality 정보만 덧붙이는 처리가 아니에요. 상태를 유지하고 수집 구간을 끝내는 방식이 달라집니다.</p>
-<p>Provider 쪽 연결도 따라갔어요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProvider.java#L67-L104">SdkMeterProvider 생성자</a>는 각 Reader를 등록 정보와 연결하고, Reader마다 SDK 메트릭을 생산할 객체를 넣어 <code>register()</code>를 호출합니다. 등록한 Reader가 하나도 없으면 이 버전의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProvider.java#L120-L129">meterBuilder()</a>는 no-op MeterBuilder를 반환해요. SDK 객체를 만들었다는 사실만으로 내보낼 경로나 기록 상태가 모두 구성되는 것은 아닙니다.</p>
-<p>Reader를 두 개 등록하면 한쪽이 읽은 delta를 다른 쪽에서 빼앗는지도 궁금했어요. <a href="https://opentelemetry.io/docs/specs/otel/metrics/sdk/#metricreader">공식 SDK 사양</a>은 여러 Reader를 지원하고, 한 Reader의 수집이 다른 Reader의 수집 상태에 영향을 주지 않아야 한다고 설명합니다. 고정 Java 소스에서도 앞서 본 Reader별 저장소 등록과 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L367-L385">MultiWritableMetricStorage</a>의 반복 기록 경로를 확인할 수 있어요. 하나의 측정이 여러 저장소에 기록됩니다.</p>
-<p>이 독립성은 무료라는 뜻은 아니에요. 이 구현은 Reader와 View에 맞는 저장소를 만들고 기록 경로를 늘리므로, Reader를 추가할 때 상태·집계 작업·출력량의 증가를 검토해야 합니다. 집계 조합 수와 Histogram 구성에도 비용이 달라져요. “Reader가 두 개면 메모리가 정확히 두 배”라는 수치는 이 코드만으로 말할 수 없고, 이 글에서는 실측하지 않았습니다.</p>
+<div class="obsv-figcap">코드 1. MetricReader에서 집계 방식과 시간 구간을 고르는 부분이에요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/MetricReader.java#L24-L42">원문 24~42행</a></div>
+<p>Reader는 집계할 시간 구간과 기본 집계 방식을 둘 다 고를 수 있어요. 코드에서 전자는 <code>AggregationTemporalitySelector</code>, 후자는 <code>DefaultAggregationSelector</code>가 맡아요. Reader는 수집할 때 쓸 객체(<code>CollectionRegistration</code>)도 등록해 둬요. 값을 가져올 때는 이 객체의 <code>collectAllMetrics()</code>를 불러요.</p>
+<p>집계할 시간 구간을 정하는 방식을 temporality라고 해요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DefaultSynchronousMetricStorage.java#L65-L85">DefaultSynchronousMetricStorage.create()</a>를 보면 Reader가 고른 시간 구간에 따라 서로 다른 저장소를 만들어요. 누적값(cumulative)을 고르면 처음부터 더한 합계를 그대로 두고, 증가량(delta)을 고르면 수집할 때마다 새 구간을 시작해요.</p>
+<p>그럼 Reader를 하나도 등록하지 않으면 어떻게 될까요? 이 버전에서는 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProvider.java#L67-L104">SdkMeterProvider 생성자</a>에서 Reader마다 메트릭을 모아 줄 객체를 연결하고 <code>register()</code>를 불러요. 등록할 Reader가 없으면 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeterProvider.java#L120-L129">meterBuilder()</a>에서 아무것도 기록하지 않는 빌더(no-op MeterBuilder)를 돌려줘요. SDK를 만들었는데도 값이 쌓이지 않는다면 Reader를 등록했는지부터 확인해 보세요.</p>
+<p>처음 질문으로 돌아가면, <b>한쪽 Reader가 먼저 수집해도 다른 Reader가 셀 구간은 그대로예요.</b> <a href="https://opentelemetry.io/docs/specs/otel/metrics/sdk/#metricreader">공식 SDK 사양</a>에도 한쪽의 수집이 다른 쪽의 수집 상태에 영향을 주면 안 된다고 나와요. Java 구현을 보면 저장소가 여러 개일 때 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L367-L385">MultiWritableMetricStorage</a>에서 같은 증가량을 각 저장소에 한 번씩 기록해요.</p>
+<p>앱에서는 한 번만 더해도 SDK 안에서는 여러 번 더할 수 있는 셈이에요. Reader를 추가할 때는 저장소에 유지할 값과 기록 횟수, 전송량이 얼마나 늘어날지 살펴봐야 해요. 속성 조합이 몇 개인지, Histogram 구간을 어떻게 나눴는지에 따라서도 달라져요. 메모리 사용량은 직접 재지 않았어요. 그래서 Reader를 하나에서 두 개로 늘렸을 때 메모리 사용량도 정확히 두 배가 되는지는 알 수 없어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 565" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="metrics05-flow-title metrics05-flow-desc" style="width:100%;max-width:700px;height:auto;">
@@ -120,16 +123,16 @@ Counter.add()
   </g>
   <g fill="#3d3a34" font-family="'Nanum Pen Script',cursive" text-anchor="middle">
     <text x="350" y="63" font-size="25">앱의 Counter.add / Histogram.record</text>
-    <text x="350" y="157" font-size="25">View로 집계·유지할 속성 구성</text>
-    <text x="350" y="183" font-size="20">측정 원본 전체를 저장하는 과정은 아니에요</text>
+    <text x="350" y="157" font-size="25">View 설정</text>
+    <text x="350" y="183" font-size="20">집계 방식과 남길 속성을 정해요</text>
     <text x="179" y="291" font-size="24">Reader A의 SDK 집계 상태</text>
     <text x="179" y="324" font-size="25">PeriodicMetricReader</text>
     <text x="521" y="291" font-size="24">Reader B의 SDK 집계 상태</text>
     <text x="521" y="324" font-size="25">PrometheusMetricReader</text>
-    <text x="215" y="393" font-size="20">수집·전송</text>
+    <text x="215" y="393" font-size="20">수집</text>
     <text x="414" y="390" font-size="19">요청</text>
     <text x="628" y="390" font-size="19">응답</text>
-    <text x="179" y="451" font-size="25">MetricExporter → 수신 대상</text>
+    <text x="179" y="451" font-size="25">MetricExporter가 전송</text>
     <text x="179" y="480" font-size="21">백엔드 또는 Collector</text>
     <text x="521" y="452" font-size="26">Prometheus 서버</text>
     <text x="521" y="480" font-size="22">scrape 시작·시계열 저장·질의</text>
@@ -137,73 +140,80 @@ Counter.add()
   </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. OTel에도 주기 전송과 scrape 응답 경로가 모두 있어요. Reader 두 개가 같은 delta 상태를 서로 소비하는 구조는 아닙니다.</div>
+<div class="obsv-figcap">그림 1. 앱이 주기적으로 보낼 수도 있고, 수집기가 요청할 때 값을 읽어 응답할 수도 있어요. 어느 쪽이 먼저 읽든 각 Reader는 자기 구간을 따로 집계해요.</div>
 
-<h2>4. 주기 수집과 전송 성공은 별개의 문제예요</h2>
-<p>PeriodicMetricReader는 등록되면 주기 실행을 시작합니다. 고정 소스의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L161-L197">register()와 start()</a>를 보면 수집 등록 객체를 보관하고, scheduler에 정해진 간격의 실행을 등록해요. 앱의 Counter가 매번 네트워크를 호출하는 대신 기록과 주기 전송이 분리되어 있는 거예요.</p>
-<p>하지만 Reader와 Exporter가 완전히 무관하지는 않습니다. 이 Reader는 도구 종류별 temporality와 기본 aggregation의 선택을 연결된 Exporter에 위임해요. 백엔드가 기대하는 데이터 형식이 SDK의 수집 구성에 영향을 주는 경로입니다.</p>
+<h2>4. 전송이 밀렸을 때는 수집을 시작했는지부터 봐요</h2>
+<p>정해진 간격으로 집계값을 가져가는 <code>PeriodicMetricReader</code>를 예로 들어 볼게요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L161-L197">register()와 start()</a>를 보면 Reader를 등록할 때 수집에 쓸 객체를 보관하고 정해진 간격마다 실행할 작업을 예약해요. 주문을 받을 때마다 앱에서 <code>add()</code>를 부르는 시점과는 별개예요.</p>
+<p>이때 어느 구간의 값을 어떻게 집계할지는 누가 정할까요? 이 Reader는 측정 도구별로 시간 구간과 기본 집계 방식을 고르는 일을 Exporter에 맡겨요. 그래서 Exporter를 바꾸면 앱 안에서 집계하는 방식까지 바뀔 수 있어요.</p>
 <div class="obsv-fig">
   <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/otel/images/05/periodic-reader.png" alt="PeriodicMetricReader.java 86행부터 94행. temporality와 기본 aggregation 선택을 exporter의 메서드에 위임한다." style="width:100%;height:auto;border-radius:8px;">
 </div>
 <div class="obsv-figcap">코드 2. PeriodicMetricReader는 집계 구간 선택을 Exporter에 위임해요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L86-L94">원문 86~94행</a></div>
-<p>주기 실행의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L267-L309">doRun()</a>도 읽어 봤어요. 먼저 원자적 상태로 다른 export가 진행 중인지 확인하고, 가능할 때 <code>collectAllMetrics()</code>를 호출합니다. 결과가 비어 있지 않으면 export로 넘기고, 완료 콜백에서 다음 실행을 허용해요. 이미 전송 중이면 이 회차를 겹쳐 실행하지 않습니다.</p>
-<p>이 차이 때문에 두 실패 상황을 구분해야 해요. 하나는 전송이 오래 걸려 <b>새 수집 자체를 건너뛴 경우</b>이고, 다른 하나는 <b>수집은 끝났지만 그 결과의 전송이 실패한 경우</b>입니다. 동기 Counter가 계속 쌓이고 있다면 다음 수집이 더 넓은 구간을 담을 수 있어요. 반면 이미 delta 수집을 끝낸 결과를 보내지 못했다면, 다음 delta가 이전 구간을 자동으로 다시 포함한다고 기대해서는 안 됩니다. 실패한 payload를 재시도하는지는 Exporter·전송 계층의 정책까지 봐야 해요.</p>
-<p>이 함수만으로 무손실이나 영속 재전송을 주장할 수는 없어요. 특히 이 버전은 exporter가 반환한 실패를 경고로 남기는 경로와 Reader 자체의 실행 결과 처리가 분리되어 있습니다. 단순히 flush 호출의 완료만 보고 백엔드에 저장되었다고 결론 내리지 않는 편이 안전해요. 여기서 다룬 것은 수집·전송 경계이고, 각 exporter의 모든 재시도 정책을 검증한 것은 아닙니다.</p>
-<p>수집 시점에만 값을 읽는 비동기 도구도 따로 생각해야 합니다. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L136-L166">SdkMeter.collectAll()</a>는 비동기 callback을 호출한 후 저장소를 수집해요. 이 코드의 수집 lock과 callback 경로를 보면 callback에 느린 외부 조회나 파괴적인 읽기를 넣기 전에 여러 Reader의 호출도 고려해야 합니다. 예를 들어 “읽으면 0으로 초기화되는 업무 카운터”를 callback에서 소비하면 Reader 하나가 읽은 뒤 다른 Reader에는 다른 값이 보일 수 있어요. Reader의 집계 독립성과 앱이 제공하는 callback의 올바른 동작은 별개의 책임입니다.</p>
+<p>예약한 시각이 되면 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L267-L309">doRun()</a>에서 <code>exportAvailable</code>을 확인해요. 이전 전송이 끝났으면 <code>collectAllMetrics()</code>로 값을 모으고, 보낼 값이 있으면 Exporter에 넘겨요. 전송이 끝났을 때 실행되는 함수에서 다시 다음 작업을 허용해요.</p>
+<p><b>이전 전송이 아직 끝나지 않았다면</b> 이번에는 수집부터 건너뛰어요. 그사이에도 동기 Counter에 계속 더하고 있다면 다음에 읽을 때 그만큼 더 긴 구간의 합계를 얻을 수 있어요.</p>
+<p>반대로 <b>이미 delta로 읽어 놓고 전송에 실패했다면</b> 그 구간은 끝났어요. 다음 delta에는 직전에 보내지 못한 값이 다시 들어가지 않아요. 실패한 데이터를 다시 보내는지는 Exporter와 그 아래에서 통신을 맡은 코드의 재시도 설정을 봐야 해요.</p>
+<p>이 버전에서는 Exporter가 전송 실패를 알리면 <code>doRun()</code>에서 경고를 남겨요. Reader가 자기 작업을 끝냈다고 알리는 부분은 따로 있어요. 그래서 남은 값을 내보내도록 요청하는 <code>flush</code>가 끝났다는 사실만으로 저장 서버에 값이 들어갔는지는 알 수 없어요. 각 Exporter가 실패한 데이터를 보관했다가 다시 보내는지까지는 확인하지 않았어요.</p>
+<p>수집할 때 앱에 현재 값을 물어보는 비동기 도구라면 한 가지 더 살펴봐야 해요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/SdkMeter.java#L136-L166">SdkMeter.collectAll()</a>에서는 수집 작업이 겹치지 않게 잠금을 걸고 앱이 등록한 함수(콜백)를 실행한 뒤 저장소를 읽어요. 콜백에서 외부 조회를 오래 기다리면 그만큼 수집도 늦어질 수 있어요.</p>
+<p>콜백이 값을 읽을 때마다 앱의 업무용 카운터를 0으로 초기화한다면 어떨까요? 먼저 수집한 Reader가 콜백을 호출하고 나면 다음 Reader는 이미 초기화된 값을 읽을 수 있어요. SDK가 Reader별로 저장소를 나눠도 콜백이 읽는 앱의 카운터는 둘이 함께 쓰니까요.</p>
 
-<h2>5. Delta와 cumulative는 같은 숫자를 다르게 읽어요</h2>
-<p>앞의 5와 9를 이제 시간과 함께 놓아 봐요. 측정이 시작된 시점을 T0라고 하고, T1까지 증가량 <code>1, 1, 3</code>을 기록한 다음, T2까지 <code>4</code>를 더했다고 가정할게요. 아래 수치는 개념을 설명하기 위한 계산이며 실행 로그가 아닙니다.</p>
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: 시간 집계 방식 (Aggregation temporality)</div>
-  집계값이 어떤 시간 구간을 뜻하는지 나타내요. Delta는 이어지는 각 구간을, cumulative는 같은 시작점을 기준으로 한 누적 구간을 표현합니다.
-</div>
+<h2>5. 같은 시각에 읽어도 앞서 수집한 리더는 4건, 처음 수집한 리더는 9건이에요</h2>
+<p>한 리더가 합계를 읽으면 다음 리더가 읽을 값도 바뀔까요? 확인하려고 같은 앱에 리더 세 개를 등록했어요. 두 개는 직전 수집 이후의 증가량(delta)을, 나머지 하나는 처음부터 더한 누적값(cumulative)을 가져가요.</p>
+<p>실험용 시계를 1초에 맞춰 리더 세 개를 등록하고 <code>SdkMeterProvider</code>를 만들었어요. 2초에 카운터를 만들고 3초에 1절처럼 같은 지역에 주문을 <code>1, 1, 3</code>건씩 기록했어요. 4초(T1)에 값을 읽은 건 delta 리더 하나와 cumulative 리더예요. 5초에 주문 네 건을 더한 뒤 6초(T2)에는 세 리더가 모두 값을 읽었어요. 이때 앞의 두 리더는 T1과 반대 순서로 값을 읽도록 했고요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/a94669a0c20344c483ac213b8c9e8c31a76fc0a6/labs/observability/otel-runtime-probes/actual.txt">실행 결과</a>에서 리더가 읽은 값과 SDK가 돌려준 시작·종료 시각을 표로 옮겼어요. 시각은 실험용 시계를 기준으로 초 단위로 표시했어요.</p>
 <table style="width:100%;border-collapse:collapse;margin:0 0 22px;font-size:15px;">
-  <thead><tr style="background:#fdf3dd;"><th style="padding:10px;border:1px solid #d8cfba;">수집 시점</th><th style="padding:10px;border:1px solid #d8cfba;">Delta의 구간과 값</th><th style="padding:10px;border:1px solid #d8cfba;">Cumulative의 구간과 값</th></tr></thead>
-  <tbody><tr><td style="padding:10px;border:1px solid #d8cfba;">T1</td><td style="padding:10px;border:1px solid #d8cfba;">(T0, T1] = 5</td><td style="padding:10px;border:1px solid #d8cfba;">(T0, T1] = 5</td></tr><tr><td style="padding:10px;border:1px solid #d8cfba;">T2</td><td style="padding:10px;border:1px solid #d8cfba;">(T1, T2] = 4</td><td style="padding:10px;border:1px solid #d8cfba;">(T0, T2] = 9</td></tr></tbody>
-</table>
-<p><a href="https://opentelemetry.io/docs/specs/otel/metrics/data-model/#temporality">공식 데이터 모델</a>은 delta와 cumulative를 이 시간 구간으로 구분합니다. 같은 주문이 중복 처리된 것이 아니라 집계값의 의미가 다른 거예요. 표의 cumulative 5와 9를 그대로 더해서 주문이 14건이라고 하면 처음 다섯 건을 다시 셉니다. 반대로 delta 4를 전체 누적 주문 수라고 읽으면 앞 구간을 빠뜨려요.</p>
+<thead><tr style="background:#fdf3dd;"><th>수집 방식</th><th>T1에 읽은 값</th><th>T2에 읽은 값</th></tr></thead>
+<tbody>
+<tr><td>매번 읽은 delta</td><td>5건 (2초 → 4초)</td><td>4건 (4초 → 6초)</td></tr>
+<tr><td>매번 읽은 cumulative</td><td>5건 (3초 → 4초)</td><td>9건 (3초 → 6초)</td></tr>
+<tr><td>T2에 처음 읽은 delta</td><td>수집 안 함</td><td>9건 (2초 → 6초)</td></tr>
+</tbody></table>
+<p>T1에 한쪽이 5건을 읽어 간 뒤에도 다른 쪽에는 그 다섯 건이 남아 있었어요. 그래서 <b>T1에도 읽은 delta 리더는 T2에 4건을, T2에 처음 읽은 delta 리더는 9건을</b> 가져갔어요. 9라는 값만 봐서는 누적값인지, 이번에 처음 수집한 증가량인지도 구별할 수 없어요.</p>
+<p>처음엔 Provider와 카운터를 둘 다 1초에 만들었더니 delta의 시작 시각도 1초였어요. 그다음엔 카운터만 2초에 만들었어요. 이때도 첫 delta가 1초부터 시작할 거라고 봤는데 검사는 실패했어요. <b>delta의 시작 시각은 카운터를 만든 2초로 옮겨 갔고, cumulative는 첫 주문을 기록한 3초부터 셌어요.</b></p>
+<p><a href="https://opentelemetry.io/docs/specs/otel/metrics/data-model/#temporality">공식 데이터 모델</a>에서 두 방식을 구분하는 기준도 집계 구간이에요. T2까지 받은 주문을 세려면 매번 읽은 delta는 5와 4를 더하고, cumulative는 마지막 값인 9를 읽으면 돼요. 누적값끼리 더한 14는 처음 다섯 건을 두 번 센 결과예요.</p>
 <div class="obsv-fig">
 <svg viewBox="0 0 700 355" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="metrics05-time-title metrics05-time-desc" style="width:100%;max-width:700px;height:auto;">
   <title id="metrics05-time-title">동일한 증가량을 delta와 cumulative 구간으로 표현한 차이</title>
-  <desc id="metrics05-time-desc">시간축 T0부터 T1까지 증가량 5, T1부터 T2까지 증가량 4가 있다. Delta는 두 구간을 각각 5와 4로 표현한다. Cumulative의 두 번째 구간은 T0부터 T2까지라 값이 9다.</desc>
+  <desc id="metrics05-time-desc">4초와 6초에 모두 수집한 두 리더의 결과다. Delta는 2초부터 4초까지 5건, 4초부터 6초까지 4건이다. Cumulative는 3초부터 4초까지 5건, 3초부터 6초까지 9건이다.</desc>
   <defs><marker id="metrics05-time-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M1 1 Q4 4 1 7 L8 4 Z" fill="#3d3a34"/></marker></defs>
   <g fill="none" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
     <path d="M151 62 Q391 59 659 63" marker-end="url(#metrics05-time-arrow)"/>
     <path d="M181 54 Q179 62 181 72 M405 54 Q403 62 405 72 M631 54 Q629 62 631 72"/>
     <path d="M182 123 Q291 120 401 124 L402 167 Q292 171 181 167 Z" fill="#f1f5fa" stroke="#6b8fb8"/>
     <path d="M407 123 Q519 120 628 124 L629 168 Q517 171 406 167 Z" fill="#f1f5fa" stroke="#6b8fb8"/>
-    <path d="M182 215 Q293 211 401 215 L402 254 Q291 258 181 254 Z" fill="#fdf3dd" stroke="#e5a33c"/>
-    <path d="M182 279 Q404 275 628 279 L629 320 Q403 325 181 319 Z" fill="#fdf3dd" stroke="#e5a33c"/>
+    <path d="M293 215 Q347 211 401 215 L402 254 Q347 258 293 254 Z" fill="#fdf3dd" stroke="#e5a33c"/>
+    <path d="M293 279 Q461 275 628 279 L629 320 Q461 325 293 319 Z" fill="#fdf3dd" stroke="#e5a33c"/>
   </g>
   <g fill="#3d3a34" font-family="'Nanum Pen Script',cursive" text-anchor="middle">
-    <text x="181" y="39" font-size="25">T0</text><text x="405" y="39" font-size="25">T1</text><text x="631" y="39" font-size="25">T2</text>
-    <text x="292" y="101" font-size="20">증가량 합 5</text><text x="518" y="101" font-size="20">증가량 합 4</text>
-    <text x="74" y="152" font-size="27">Delta</text><text x="292" y="153" font-size="25">5</text><text x="518" y="153" font-size="25">4</text>
-    <text x="80" y="259" font-size="26">Cumulative</text><text x="292" y="243" font-size="25">5</text><text x="405" y="308" font-size="25">9</text>
+    <text x="181" y="39" font-size="25">시작 (2초 또는 3초)</text><text x="405" y="39" font-size="25">T1 (4초)</text><text x="631" y="39" font-size="25">T2 (6초)</text>
+    <text x="292" y="101" font-size="20">3초에 5건 기록</text><text x="518" y="101" font-size="20">5초에 4건 기록</text>
+    <text x="74" y="152" font-size="27">Delta</text><text x="292" y="153" font-size="25">2~4초에 5건</text><text x="518" y="153" font-size="25">4~6초에 4건</text>
+    <text x="80" y="259" font-size="26">Cumulative</text><text x="348" y="243" font-size="25">3~4초에 5건</text><text x="461" y="308" font-size="25">3~6초에 9건</text>
   </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 값뿐 아니라 시작점이 달라요. Cumulative의 두 구간은 겹치므로 단순히 더하면 안 됩니다.</div>
-<p>고정 Java 구현에서는 앞서 본 cumulative 저장소가 수집할 때 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L123-L149">handle 생성 시각을 시작점으로 사용하고 reset=false로 집계</a>합니다. 이 경로의 시작점은 단순히 JVM 기동 시각이라고 단정할 수 없어요. 해당 시계열의 첫 측정으로 handle이 만들어진 시점과 관계가 있습니다. 실제 데이터 점의 시작 시각을 확인해야 하는 이유예요.</p>
-<p>속성 상태의 수명에도 차이가 있어요. 이 버전의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L61-L65">cumulative 저장소 주석</a>은 handle이 도구 수명 동안 안정적으로 유지되고 map을 교체하지 않는다고 설명합니다. 반면 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DeltaSynchronousMetricStorage.java#L216-L280">delta 저장소의 collect()</a>는 다음 구간을 위한 holder를 교체하고, 메모리 모드에 따라 map·handle을 재사용하는 경로를 구분해요. 논리적으로 새 구간을 시작하는 것과 실제 메모리 객체를 전부 해제하는 것은 다릅니다.</p>
-<p>따라서 delta가 “상태가 전혀 없다”는 뜻은 아니에요. 현재 구간의 속성별 집계 상태는 필요하고, 한 구간 안에서도 새로운 조합이 많으면 비용이 커질 수 있습니다. Cumulative 역시 한 번의 수집에서 같은 속성만 사용한다고 해서 장기간 등장한 조합의 유지 비용이 없어지는 것은 아니에요. 어떤 시간 범위의 상태를 누가 유지하는지까지 비교해야 한다는 것이 이 구현을 읽고 얻은 해석입니다.</p>
-<h3>전송 실패와 프로세스 재시작을 함께 생각해요</h3>
-<p>설명용 가정에서 T1의 cumulative 5를 전송하지 못했지만, 프로세스와 집계 상태가 유지되어 T2의 9는 도착했다고 해 볼게요. 수신자는 더 넓은 구간의 총량을 여전히 얻을 수 있어요. 다만 앞 구간에 정확히 언제 증가했는지까지 복원하는 것은 아닙니다. T2의 값도 도착하기 전에 프로세스가 종료되어 상태가 사라지면, 아직 전달하지 못한 증가량을 나중 값이 포함해 줄 수 없어요.</p>
-<p>반면 T1의 delta 5를 수집한 뒤 전송에 실패했고 재시도도 없었다면, T2의 delta 4가 T1 구간을 되살려 주지는 않습니다. 대신 delta 값을 누적으로 바꿔 저장하려는 수신 측이 시계열별 합산 상태를 유지해야 해요. Cumulative를 delta로 바꾸려는 쪽은 이전 값과 재시작 판단 정보가 필요합니다. <a href="https://opentelemetry.io/docs/specs/otel/metrics/data-model/#resets-and-gaps">reset과 gap에 대한 데이터 모델 설명</a>을 보면 형식 변환이 단순 필드명 변경으로 끝나지 않는다는 점을 확인할 수 있어요.</p>
-<p>재시작 후 9가 2로 바뀌었다고 주문 증가량이 -7이라고 계산해서도 안 돼요. 단조 증가 Counter의 새 시작점인지, 시계열의 생산자가 달라졌는지부터 확인해야 합니다. Prometheus의 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#rate">rate() 설명</a>도 Counter reset을 처리하고 범위의 표본으로 초당 증가율을 추정한다고 설명해요. 이 동작이 수집 전에 사라진 모든 증가량까지 복구한다는 뜻은 아닙니다.</p>
-<p>수집 간격과 쿼리 구간도 나누어 봐야 해요. 예를 들어 10초마다 수집한 값을 5분 구간의 rate로 질의하는 것은 서로 다른 설정입니다. 단순히 화면을 1초 간격으로 새로 그려도 기록되지 않은 1초 단위 정보가 생기지는 않아요. Gauge가 두 수집 사이에서 잠깐 치솟았다가 내려오면 현재 값 읽기만으로 그 최고점을 놓칠 수 있습니다. Counter의 증가량 보존과 순간값의 관측 해상도를 동일한 실패 문제로 다루지 않는 편이 좋아요.</p>
+<div class="obsv-figcap">그림 2. T2에 읽은 누적값 9건에는 T1에 이미 센 5건도 들어 있어요.</div>
+<p>그럼 누적값은 자바 가상 머신(JVM)이 뜬 시각부터 세면 될까요? 이 버전의 누적 저장소에서는 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L123-L149">합계를 담을 객체(handle)를 만든 시각</a>부터 세고, 수집한 뒤에도 합계를 유지해요(<code>reset=false</code>). 같은 속성 조합으로 시간에 따라 기록한 값의 묶음을 시계열이라고 하는데, 여기서는 그 시계열에 처음 값을 기록할 때 이 객체가 생겨요. 앱이 뜬 뒤 한참 지나서 첫 주문이 들어올 수 있으니 수집한 값에 적힌 시작 시각을 봐야 해요.</p>
+<p><a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L61-L65">cumulative 저장소 주석</a>을 보면 측정 도구를 쓰는 동안 속성 조합별로 만든 객체를 유지하고, 그 객체를 찾는 표(map)도 교체하지 않아요. 반면 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DeltaSynchronousMetricStorage.java#L216-L280">delta 저장소의 collect()</a>에서는 다음 구간에 쓸 저장 공간(holder)으로 바꿔요. 메모리 설정에 따라 기존 표와 객체를 다시 쓰기도 해요.</p>
+<p>그래서 delta로 매번 새 구간을 시작해도 그 구간 안에서 속성 조합이 많이 생기면 관리할 합계가 늘어나요. 반대로 cumulative에서는 이번 구간에 주문이 들어온 지역이 몇 곳 안 돼도 이전에 주문이 들어온 모든 지역의 합계를 계속 갖고 있을 수 있어요.</p>
+<h3>앱을 다시 시작해 합계가 사라지면 새 누적값으로는 이전 주문 수를 알 수 없어요</h3>
+<p>T1에 수집한 누적값 5를 보내지 못했다고 해 볼게요. 앱이 그 합계를 계속 유지해서 T2의 9가 도착했다면 처음부터 총 아홉 건이 들어온 건 알 수 있어요. 다만 9만 보고는 그중 몇 건이 T1까지 들어왔는지 알 길이 없어요. 9도 보내지 못한 채 프로세스가 끝나 합계가 사라지면 새로 시작한 앱의 누적값에선 이전 주문 수를 찾을 수 없어요.</p>
+<p>delta로 수집한 5를 보내는 데 실패하고 재시도도 하지 않았다면 T2에는 4만 와요. 받는 쪽에서 누적값을 만들려면 시계열마다 지금까지 받은 증가량을 더해 둬야 하는데, 빠진 5는 합계에도 들어가지 않아요. 반대로 누적값에서 증가량을 구하려면 직전 누적값을 알아야 해요. 그사이에 집계가 다시 시작됐는지도 확인해야 하고요. <a href="https://opentelemetry.io/docs/specs/otel/metrics/data-model/#resets-and-gaps">reset과 gap에 대한 데이터 모델 설명</a>에서 집계가 초기화되거나 기록이 끊겼을 때를 다뤄요.</p>
+<p>가령 앱을 재시작하기 전에는 누적값이 9였는데 재시작 후에는 2가 왔다고 해 볼게요. 두 값의 차이가 -7이라고 해서 주문이 일곱 건 줄어든 건 아니에요. 주문 수처럼 줄어들지 않는 Counter라면 집계를 새로 시작했는지, 값을 보낸 앱이 바뀌었는지부터 확인해요. Prometheus의 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#rate">rate() 설명</a>을 보면 이런 초기화를 감안해 조회 구간에 모인 값으로 초당 증가율을 추정해요. 수집하기 전에 사라진 주문 수까지 알아낼 수는 없어요.</p>
+<p>이때 10초마다 값을 가져오는 것과 최근 5분 동안의 증가율을 묻는 건 달라요. 화면을 1초마다 새로 그린다고 1초 간격으로 기록이 더 생기지는 않아요. 특히 Gauge로 현재 대기 작업 수를 읽는다면 수집 사이에 잠깐 늘었다가 줄어든 작업 수는 놓칠 수 있어요. 증가량을 계속 더해 두는 Counter와 달리 다음에 읽을 때는 이미 내려간 값만 보이니까요.</p>
 
-<h2>6. Micrometer와 Prometheus는 같은 계층이 아니에요</h2>
-<p>이 흐름을 알고 나면 다른 도구와 비교할 지점도 더 명확해져요. Micrometer의 <a href="https://docs.micrometer.io/micrometer/reference/concepts/registry.html">MeterRegistry</a>는 meter를 만들고 보관하는 중심 객체이고, 대상 모니터링 시스템별 구현이 있습니다. <code>SimpleMeterRegistry</code>는 메모리에 값을 보관하지만 밖으로 내보내지는 않아요. 여러 Registry로 기록을 전달하는 <code>CompositeMeterRegistry</code>도 있으므로, “Micrometer는 한 백엔드에만 고정된다”는 비교는 맞지 않습니다.</p>
+<h2>6. Micrometer가 앱에서 모은 값을 Prometheus 서버가 가져가요</h2>
+<p>주문 수를 Micrometer로 기록하고 Prometheus에서 조회한다면, 카운터를 만들 때 어느 쪽 코드를 쓸까요? 앱에서는 Micrometer의 <a href="https://docs.micrometer.io/micrometer/reference/concepts/registry.html">MeterRegistry</a>로 카운터 같은 측정 도구(meter)를 만들고 관리해요. 모은 값을 어떻게 내보낼지도 어떤 Registry를 쓰느냐에 따라 달라져요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 미터 레지스트리 (MeterRegistry)</div>
-  Micrometer에서 계측 도구를 생성하고 관리하는 객체예요. 실제 집계·노출·전송 특성은 선택한 Registry 구현과 설정에 달려 있습니다.
+  <code>SimpleMeterRegistry</code>를 쓰면 앱 메모리에 값을 두고 밖으로 보내지 않아요. 여러 Registry에 같은 값을 기록하려면 <code>CompositeMeterRegistry</code>로 묶을 수 있어요.
 </div>
-<p>Prometheus 조합에서는 <code>PrometheusMeterRegistry.scrape()</code>가 현재 노출할 데이터를 문자열로 만들고, 앱이 그 결과를 HTTP endpoint로 제공해요. Prometheus 서버는 그 endpoint를 주기적으로 요청하고 시계열을 저장합니다. <a href="https://docs.micrometer.io/micrometer/reference/implementations/prometheus.html#_configuring">Micrometer 공식 설정 문서</a>도 Registry 생성 외에 HTTP 노출이 필요하다고 구분해요. Spring Boot Actuator가 관련 구성을 제공하는 환경과 일반 Java 앱에서 Registry만 생성한 경우를 섞으면 안 됩니다.</p>
+<p>Prometheus용 Registry를 만들고 <code>PrometheusMeterRegistry.scrape()</code>를 부르면 현재 값을 담은 문자열이 나와요. Prometheus 서버가 이 문자열을 받아 가려면 앱에 요청을 보낼 주소도 있어야 해요. 이때 서버와 앱이 요청과 응답을 주고받는 데 쓰는 통신 규약이 HTTP예요.</p>
+<p><a href="https://docs.micrometer.io/micrometer/reference/implementations/prometheus.html#_configuring">Micrometer 공식 설정 문서</a>에서도 HTTP 요청에 응답하는 방법을 따로 다뤄요. Spring Boot Actuator가 이 부분을 구성해 주는 환경이라면 일반 Java 앱에 Registry만 만들었을 때와 어떤 차이가 있는지 확인해 보세요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 스크레이프 (Scrape)</div>
-  수집기가 대상의 메트릭 endpoint를 요청해 값을 가져오는 방식이에요. 호출 방향을 뜻하며 값이 delta인지 cumulative인지를 그 말만으로 결정하지는 않습니다.
+  수집기가 앱에 요청해서 값을 가져오는 방식을 스크레이프라고 해요. 누가 먼저 요청하는지 알 수 있지만 어느 구간을 더한 값인지는 따로 봐야 해요.
 </div>
+<p>주문을 기록할 때는 앱에서 카운터 값만 갱신하면 돼요. 아래 화살표는 호출 순서와 달리 앱에서 서버까지 값이 이동하는 방향을 나타내요. <b>Prometheus 서버가 주기적으로 앱에 HTTP 요청을 보내 수집을 시작해요.</b> 요청을 받은 앱의 핸들러가 <code>registry.scrape()</code>를 호출해 결과를 돌려주면 서버가 그 값을 시계열로 저장해요.</p>
 <div class="obsv-code">// 구성 요소의 책임을 보여 주는 흐름이에요.
 앱의 Micrometer Counter.increment()
   → PrometheusMeterRegistry가 연결한 meter 상태 갱신
@@ -216,50 +226,56 @@ OTel Counter.add()
   → SDK 집계
   → PrometheusMetricReader.collect()
   → 등록된 Prometheus 노출 경로의 scrape 응답</div>
-<p>OTel 쪽의 근거도 명확해요. 고정 소스의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/exporters/prometheus/src/main/java/io/opentelemetry/exporter/prometheus/PrometheusMetricReader.java#L19-L78">PrometheusMetricReader</a>는 OTel MetricReader이면서 Prometheus MultiCollector입니다. 이 구현은 cumulative를 선택하고, Prometheus가 collect를 호출하면 SDK 수집 결과를 변환합니다. 역으로 Micrometer의 <a href="https://docs.micrometer.io/micrometer/reference/implementations/otlp.html">OTLP Registry</a>도 지정한 간격으로 메트릭을 HTTP 전송할 수 있어요. 따라서 <b>OTel은 push, Micrometer는 pull</b>이라는 표로 두 생태계를 나누는 것은 부정확합니다.</p>
+<p>OTel로 기록해도 Prometheus가 가져갈 수 있어요. Java의 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/exporters/prometheus/src/main/java/io/opentelemetry/exporter/prometheus/PrometheusMetricReader.java#L19-L78">PrometheusMetricReader</a>는 OTel의 MetricReader이면서 앱 안의 Prometheus 클라이언트 라이브러리에 등록하는 수집기(MultiCollector)이기도 해요. Prometheus 서버가 앱에 HTTP 요청을 보내면 이 라이브러리가 수집기의 <code>collect()</code>를 호출해요. 그러면 수집기가 SDK에서 누적값을 모아 Prometheus 형식으로 바꿔요.</p>
+<p>반대로 Micrometer에도 앱이 주기적으로 HTTP 요청을 보내는 <a href="https://docs.micrometer.io/micrometer/reference/implementations/otlp.html">OTLP Registry</a>가 있어요. OTLP는 OpenTelemetry 데이터를 보낼 때 쓰는 통신 규약이에요. <b>앱에서 먼저 보낼지(push), 수집기가 가져갈지(pull)</b>는 라이브러리 이름만 봐서는 알 수 없어요.</p>
 <table style="width:100%;border-collapse:collapse;margin:0 0 22px;font-size:14.5px;">
   <thead><tr style="background:#fdf3dd;"><th style="padding:10px;border:1px solid #d8cfba;">비교할 책임</th><th style="padding:10px;border:1px solid #d8cfba;">OTel Java에서 보는 지점</th><th style="padding:10px;border:1px solid #d8cfba;">Micrometer + Prometheus 조합</th></tr></thead>
   <tbody><tr><td style="padding:10px;border:1px solid #d8cfba;">앱의 측정 호출</td><td style="padding:10px;border:1px solid #d8cfba;">Meter와 Instrument API</td><td style="padding:10px;border:1px solid #d8cfba;">Registry에서 얻은 Counter·Timer 등</td></tr><tr><td style="padding:10px;border:1px solid #d8cfba;">앱 안의 상태와 출력 정책</td><td style="padding:10px;border:1px solid #d8cfba;">View·집계 저장소·Reader별 정책</td><td style="padding:10px;border:1px solid #d8cfba;">Registry 구현과 meter 설정</td></tr><tr><td style="padding:10px;border:1px solid #d8cfba;">scrape 데이터 제공</td><td style="padding:10px;border:1px solid #d8cfba;">Prometheus Reader와 노출 구성</td><td style="padding:10px;border:1px solid #d8cfba;">Prometheus Registry와 HTTP endpoint</td></tr><tr><td style="padding:10px;border:1px solid #d8cfba;">저장·시간 범위 질의</td><td style="padding:10px;border:1px solid #d8cfba;">별도 백엔드가 담당</td><td style="padding:10px;border:1px solid #d8cfba;">Prometheus 서버가 담당</td></tr></tbody>
 </table>
-<p>이 표는 클래스가 일대일 대체된다는 뜻은 아니에요. 책임을 맞춰 비교하기 위한 정리입니다. 이미 Spring의 meter와 Prometheus 대시보드를 운영하고 있다면, OTel로 이름을 바꾸는 것만으로 얻는 이득부터 가정할 필요는 없어요. 필요한 수집 경로와 통합 요구를 먼저 확인하면 됩니다. 반대로 여러 언어의 앱에서 OTel의 데이터 모델과 OTLP 전송을 함께 쓰려는 환경이라면 SDK 정책을 통일할 이점이 있을 수 있어요. 둘 다 기존 계측·대시보드의 이름, 단위, 속성, Histogram 설정을 대조하는 작업은 남습니다.</p>
-<p>Prometheus 서버 자체는 OTel SDK의 동급 대체품이 아닙니다. <a href="https://prometheus.io/docs/concepts/data_model/">Prometheus 데이터 모델</a>은 이름과 label 조합으로 식별하는 시계열을 저장해요. SDK를 바꾸는 일과 수집 서버·저장소를 바꾸는 일은 별개의 변경입니다. 같은 비즈니스 동작을 두 API에서 각각 계측하고 백엔드에서 둘을 함께 더하면 중복 집계가 될 수도 있으므로, 전환 중에는 어느 경로가 기준인지도 정해야 해요.</p>
+<p>이미 Spring에서 주문 수를 기록하고 Prometheus 대시보드로 보고 있다면 지금 구성에서 어떤 수집 경로가 더 필요한지부터 살펴보세요. 여러 언어로 만든 앱에서 같은 데이터 형식과 OTLP를 쓰려는 상황이라면 OTel SDK의 집계 설정을 맞춰 두는 게 도움이 될 수 있어요. 어느 쪽이든 기존 대시보드에서 쓰는 이름과 단위, 속성, Histogram 구간을 새 설정과 대조해야 해요.</p>
+<p><a href="https://prometheus.io/docs/concepts/data_model/">Prometheus 데이터 모델</a>을 보면 서버에서는 메트릭 이름과 속성(label) 조합으로 시계열을 구분해요. 앱의 SDK를 바꿔도 저장하고 조회하는 서버는 그대로 쓸 수 있어요. 이때 같은 주문을 두 API로 모두 기록한다면 전환 중에 어느 쪽을 기준으로 셀지 정해 두세요. 대시보드에서 두 경로의 값을 합치면 주문 하나를 두 번 셀 수 있어요.</p>
 
-<h2>7. 지연 시간은 Histogram의 호환성까지 봐야 해요</h2>
-<p>요청 수보다 지연 시간은 설정의 의미가 더 잘 드러나요. 같은 요청을 관측해도 합계와 개수만 남기면 평균을 구할 수 있지만, 느린 요청이 얼마나 있었는지는 충분히 설명하지 못합니다. p95는 지연 시간을 작은 순서로 정렬했을 때 95% 지점에 해당하는 값이에요. 이 값을 알고 싶다면 분포 정보를 어떤 형태로 보관할지부터 정해야 해요.</p>
+<h2>7. 인스턴스별 p95를 평균 내면 전체 요청의 분포를 놓쳐요</h2>
+<p>주문 요청을 처리하는 데 평균 얼마나 걸렸을까요? 처리 시간을 모두 더한 뒤 요청 수로 나누면 돼요. 그럼 느린 요청은 얼마나 오래 걸렸을까요? 처리 시간이 짧은 요청부터 차례로 늘어놓고 95% 지점의 시간을 읽은 값이 p95예요. 합계와 건수만 남겨서는 이 값을 구할 수 없어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 히스토그램 (Histogram)</div>
-  측정값을 구간별 개수 등으로 표현한 분포 정보예요. 개별 요청을 모두 저장하지 않고 분포를 계산할 수 있지만 구간과 해상도에 따른 한계가 있습니다.
+  요청이 끝날 때마다 처리 시간에 해당하는 구간의 건수를 1씩 늘려요. 그러면 요청마다 걸린 시간을 따로 저장하지 않아도 분포가 남아요. 다만 같은 구간 안에서 값이 어떻게 퍼져 있는지까지는 알기 어려워요.
 </div>
-<p>가정한 서비스에서 인스턴스 A와 B가 각각 p95만 내보냈다고 해 볼게요. 두 p95의 평균은 전체 서비스 p95가 아닙니다. 두 인스턴스의 요청 수와 분포가 다를 수 있고, 숫자 두 개만으로 전체 순서를 재구성할 수 없기 때문이에요. <a href="https://docs.micrometer.io/micrometer/reference/concepts/histogram-quantiles.html">Micrometer의 Histogram·percentile 설명</a>도 client-side percentile은 tag 차원을 넘어 합칠 수 없지만, 지원하는 시스템에서 Histogram을 이용하면 분포를 합쳐 percentile을 추정할 수 있다고 구분합니다.</p>
-<p>이 차이는 API 취향이 아니라 남기는 정보의 차이예요. 예를 들어 “300ms 이내에 끝난 요청 비율”이라는 명확한 질문이 있다면 그 경계를 표현할 수 있는 구간을 검토할 수 있어요. 반면 이미 대략적인 p95 값 하나만 보냈다면, 나중에 임의의 다른 임계값 비율을 정확히 계산할 정보가 없을 수 있습니다. 백엔드가 Histogram을 지원한다는 사실과 원하는 경계의 정확도를 확보했다는 사실도 같지는 않아요.</p>
-<p>Prometheus의 <a href="https://prometheus.io/docs/practices/histograms/">Histogram과 summary 문서</a>는 classic Histogram과 native Histogram, 미리 계산한 quantile의 차이를 설명해요. Classic Histogram에서는 구간별 누적 개수가 여러 시계열로 노출되고, 분포를 합산하려면 비교 가능한 구간을 맞춰야 합니다. 지원하는 Histogram 형태에 따라 질의와 저장 방식도 달라져요. “두 Histogram을 더하면 된다”보다 <b>단위·경계·시간 의미·생산자 식별이 맞는가</b>를 먼저 묻는 편이 정확합니다.</p>
-<p>OTel View에서도 explicit bucket과 exponential bucket 등의 집계를 선택할 수 있지만, SDK가 만들 수 있는 형식과 실제 exporter·변환 경로·저장 서버가 처리할 수 있는 형식은 모두 확인해야 해요. 여기서는 특정 버전 조합의 native Histogram 전송을 실행 검증하지 않았으므로 지원 여부를 일괄 보장하지 않습니다. exporter를 바꾼 뒤 Histogram이 원하는 형식으로 남는지, 예상한 단위로 수집되는지, 사용 중인 대시보드 쿼리가 그 표현을 읽는지가 검증 항목이에요.</p>
-<p>비용도 달라집니다. Counter의 속성 조합 하나와 여러 구간을 가진 Histogram의 속성 조합 하나가 같은 상태량·출력량을 갖는다고 볼 근거는 없어요. 구간 수, 조합 수, Reader 수와 전송 형식을 함께 검토해야 합니다. 불필요한 속성을 줄이거나 질문에 맞는 구간을 정하는 것은 비용과 정보 사이의 선택입니다. 무조건 더 적게 남기는 것이 정답도 아니고, 더 많은 구간이면 모든 질문에 답할 수 있는 것도 아니에요.</p>
+<p>앱 인스턴스 A와 B가 각자 p95만 보냈다고 해 볼게요. 두 인스턴스가 처리한 요청 수도, 처리 시간의 분포도 다를 수 있어요. 두 인스턴스의 p95를 평균 내도 전체 요청의 p95는 알 수 없어요.</p>
+<p><a href="https://docs.micrometer.io/micrometer/reference/concepts/histogram-quantiles.html">Micrometer의 Histogram·percentile 설명</a>을 보면 앱에서 미리 구한 백분위수는 서로 다른 태그로 구분한 집단끼리 합칠 수 없어요. 반면 서버에서 Histogram을 지원한다면 구간별 건수를 합친 다음 전체 분포에서 p95를 추정할 수 있어요.</p>
+<p>“300ms 안에 끝난 요청이 몇 퍼센트지?”가 궁금하다면 300ms에서 구간을 나눴는지부터 확인해 보세요. 그 경계까지의 요청 수를 알아야 전체 요청 중에 차지하는 비율을 구할 수 있어요. 이미 p95 하나만 보냈다면 나중에 기준 시간을 바꿔 가며 정확한 비율을 구하기는 어려워요.</p>
+<p>Prometheus의 <a href="https://prometheus.io/docs/practices/histograms/">Histogram과 summary 문서</a>에서는 앱에서 백분위수를 미리 계산할 때와 서버에서 분포를 다룰 때를 비교해요. 전통적인 형식(classic Histogram)에서는 구간마다 그 경계까지의 누적 건수를 별도 시계열로 기록해요. 두 인스턴스의 분포를 합치기 전에 <b>처리 시간의 단위와 구간 경계가 같은지, 같은 기간에 들어온 요청을 셌는지</b> 확인해 보세요. 각 값을 어느 인스턴스가 보냈는지도 알아야 해요. 다른 형식인 native Histogram을 쓰면 저장하고 조회하는 방법도 달라져요.</p>
+<p>OTel의 View에서는 구간 경계를 직접 지정하거나(explicit bucket) 지수 간격으로 나누는 방식(exponential bucket)을 고를 수 있어요. Exporter를 바꿀 때는 전송하고 변환하는 과정에서 그 구간과 단위가 유지되는지, 저장 서버와 기존 대시보드의 조회식(쿼리)에서 해당 형식을 읽을 수 있는지 확인해 보세요. 이번에는 버전별로 native Histogram을 실제로 전송해 보지는 않았어요.</p>
+<p>같은 지역의 주문을 셀 때 Counter에는 합계 하나만 저장하면 돼요. Histogram에는 구간별 건수도 따로 저장해야 해요. 앱이 얼마나 기억해야 하고 밖으로 얼마나 보낼지는 속성 조합과 구간 수, Reader 수, 전송 형식에 따라 달라져요. 지역별로 볼 필요가 없다면 지역을 빼고, 300ms 이내의 비율이 중요하다면 그 경계는 남기는 식으로 정할 수 있어요.</p>
 
-<h2>8. 도구를 고르기 전에 무엇을 관측할지 정해요</h2>
-<p>소스를 읽고 나니 선택 순서도 달라졌어요. 먼저 “요청 수의 증가율인가, 현재 값인가, 지연 분포인가”를 정하고, 필요한 차원과 집계 형태를 고르는 편이 이해하기 쉽습니다. 그다음 누가 언제 수집할지와 어디서 저장·질의할지를 결정해요. 전송 방식만 먼저 고르면 같은 숫자를 보내면서도 서로 다른 통계를 만들 수 있습니다.</p>
-<p>예를 들어 앱의 scrape endpoint에 수집기가 접근할 수 있고, 이미 Prometheus의 발견·질의·경보 체계가 있다면 그 경로를 유지할 이유가 있어요. 이 조건에서도 OTel Prometheus Reader와 Micrometer Prometheus Registry는 모두 검토 대상입니다. endpoint 접근이 어렵고 앱에서 수신 대상으로 전송하는 경로가 필요하다면 주기 전송을 검토할 수 있어요. 다만 주기 전송을 골랐다는 사실만으로 retry·buffer·프로세스 종료 시 손실 문제가 해결되지는 않습니다.</p>
-<p>여러 백엔드로 동시에 전송해야 한다면 OTel의 여러 Reader나 Micrometer의 여러 Registry를 고려할 수 있어요. 이때 “한 번 계측했으니 출력 추가는 공짜”라는 전제는 내려놓아야 합니다. 앱 안의 집계 상태와 측정 경로, 수집 callback 호출, 네트워크 출력이 어떻게 늘어나는지 봐야 해요. 성능 우열은 서비스의 조합 수와 구성으로 측정할 문제이고, 여기서 읽은 인터페이스 수만으로 순위를 낼 수 없습니다.</p>
+<h2>8. 주문 수를 어떻게 셀지 정하고 수집 경로를 골라요</h2>
+<p>소스를 읽고 나니 도구를 고를 때도 먼저 물어볼 게 달라졌어요. 주문이 얼마나 빠르게 늘어나는지는 Counter의 증가율로, 지금 대기 중인 작업이 몇 개인지는 Gauge로 확인해요. 느린 요청이 얼마나 많았는지 궁금하면 Histogram에 어떤 구간을 남길지 정해야 해요. 여기까지 정하고 나면 어떤 속성으로 나눠서 어디에 저장하고 조회할지도 고르기 쉬워져요.</p>
+<p>이미 Prometheus에서 수집 대상을 찾고 쿼리와 알림까지 관리한다면 앱의 메트릭 주소로 요청을 보낼 수 있는지 확인해 보세요. 접근할 수 있다면 OTel의 Prometheus Reader나 Micrometer의 Prometheus Registry로 지금처럼 서버가 가져가게 할 수 있어요. 반대로 수집기가 앱에 접근하기 어렵다면 앱에서 주기적으로 보내는 방법이 있어요. 이때는 전송이 밀리면 어디에 잠시 보관하는지, 실패하면 다시 보내는지, 앱이 종료될 때 남은 값은 어떻게 되는지도 따로 봐야 해요.</p>
+<p>여러 저장 서버에 보내야 한다면 OTel에서는 Reader를, Micrometer에서는 Registry를 여러 개 붙일 수 있어요. 어느 쪽이 더 적은 자원으로 처리하는지 알려면 실제 서비스에서 쓰는 속성 조합과 설정으로 재 봐야 해요. 앱 코드에서 주문을 한 번 기록했다고 SDK에서도 한 번만 더하는 건 아니니까요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">🔎 구성을 바꿀 때 확인할 항목</div>
-  &bull; 도구의 종류·단위·유지할 속성은 질문에 맞나요?<br>
-  &bull; 값의 시작 시각·끝 시각과 delta/cumulative 해석을 알고 있나요?<br>
-  &bull; 수집 건너뜀, 수집 후 전송 실패, 재시작을 구분해 볼 수 있나요?<br>
-  &bull; Reader·Registry를 늘렸을 때 상태와 callback 비용을 확인했나요?<br>
-  &bull; Histogram 형태와 경계가 exporter·백엔드·쿼리에서 호환되나요?<br>
-  &bull; 전환 중 같은 업무 동작을 중복 합산하지 않도록 경로를 구분했나요?
+  <div class="obsv-ct">🔎 구성을 바꾼 뒤 같은 주문으로 비교해 보세요</div>
+  &bull; 측정 도구와 단위, 남긴 속성으로 원하는 통계를 구할 수 있나요?<br>
+  &bull; 집계 방식이 누적인지 구간별 증가량인지 확인하고 시작·끝 시각과 대조해요.<br>
+  &bull; 값이 빠졌다면 수집을 건너뛰었는지, 보낼 때 실패했는지, 앱이 재시작했는지 구분해요.<br>
+  &bull; Reader나 Registry를 추가한 뒤에는 메모리 사용량과 콜백 호출 횟수, 전송량을 비교해요.<br>
+  &bull; Histogram은 서버에 저장된 구간 경계를 기존 쿼리로 읽어 봐요.<br>
+  &bull; 전환 중인 두 경로에서 같은 주문을 한 번씩 세고 있지는 않나요?
 </div>
-<h3>실제로 검증하려면 수집 시점을 통제해야 해요</h3>
-<p>다음에 작은 재현 코드를 만든다면 타이머를 기다리는 것부터 시작하지 않을 것 같아요. 동일한 속성의 Counter에 <code>1, 1, 3</code>을 기록하고 수동 수집한 다음, <code>4</code>를 기록하고 다시 수집하면 먼저 시간 의미를 분리할 수 있습니다. Delta와 cumulative Reader를 함께 두고, 한 Reader만 추가 수집했을 때 다른 Reader의 구간이 달라지는지도 검사할 수 있어요. 이는 아직 실행하지 않은 검증 설계이지 통과한 테스트 목록은 아닙니다.</p>
-<p>값만 검사하지 않고 각 데이터 점의 속성·시작 시각·끝 시각·temporality도 확인해야 합니다. 이어서 exporter가 실패를 반환하는 경우와 전송 완료가 늦어지는 경우를 별도로 주고, 수집 횟수와 후속 구간을 비교하면 앞에서 구분한 실패 조건을 검증할 수 있어요. 프로세스 재시작이나 최종 수집 전에 상태가 사라지는 문제는 새 Provider를 만들거나 별도 프로세스를 사용하는 검증으로 나누는 것이 좋겠습니다.</p>
-<p>이번 글에서 실제로 한 일은 공개 고정 소스와 공식 문서의 대조예요. 메트릭 예제를 빌드·실행하거나 Prometheus 서버를 띄우지 않았고, CPU·메모리·전송 손실률도 측정하지 않았습니다. 같은 시리즈의 Context·Trace 실행 기록이 있더라도 이 메트릭 경로의 검증으로 사용하지 않았어요. 소스 경로와 캡처 해시는 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/otel-05-metrics/README.md">원자료 확인 기록</a>에 따로 남겼습니다.</p>
+<h3>세 리더가 읽은 값과 시각을 직접 확인하려면</h3>
+<p>JDK 11 이상과 Python 3가 있는 환경에서 <a href="https://github.com/DDINGJOO/Platform-study/blob/a94669a0c20344c483ac213b8c9e8c31a76fc0a6/labs/observability/otel-runtime-probes/README.md">저장소의 실행 안내</a>에 따라 루트 폴더에서 <code style="overflow-wrap:anywhere">python3 labs/observability/otel-runtime-probes/verify.py --repeat 5</code>를 실행해 보세요. 처음에 Maven Central에서 공개 라이브러리를 내려받아요. <a href="https://github.com/DDINGJOO/Platform-study/blob/a94669a0c20344c483ac213b8c9e8c31a76fc0a6/labs/observability/otel-runtime-probes/RuntimeProbes.java">Java 코드의 metrics() 메서드</a>에서 수집 순서를 정하고, 각 리더가 <code>collectAllMetrics()</code>로 가져온 결과를 검사해요.</p>
+<p>출력에서 <code>metrics T2 DELTA</code>와 <code>metrics T2-first-read DELTA</code>를 찾아보세요. 두 줄 모두 종료 시각은 6초예요. 시작 시각이 4초인 줄에는 값이 4, 2초인 줄에는 9가 찍혀요. <a href="https://github.com/DDINGJOO/Platform-study/blob/a94669a0c20344c483ac213b8c9e8c31a76fc0a6/labs/observability/otel-runtime-probes/validation.json">다섯 번 반복한 기록</a>에서 매번 같은 결과를 확인했어요.</p>
+<h3>전송 중에 빠진 주문은 이 실험만으로 찾을 수 없어요</h3>
+<p>이번 실험에서는 앱 안에서 리더가 읽은 값까지만 확인했어요. 외부로 전송하거나 Prometheus 서버를 띄우지는 않았어요. CPU와 메모리 사용량, 전송 손실률은 재지 않았고 앞서 실행한 Context와 Trace 예제로 이 경로를 검증하지도 않았어요.</p>
+<p>4절에서 소스를 읽고 구분한 두 상황은 별도로 실험해 볼 수 있어요. 첫 전송이 곧바로 실패할 때와 다음 수집 예정 시각까지 끝나지 않을 때, 다음에 읽은 delta의 시작 시각과 합계가 어떻게 다른지 비교해 보세요.</p>
+<p>수집하기 전에 합계가 사라지면 다음에 어떤 값이 나올까요? 새 <code>SdkMeterProvider</code>를 만들거나 별도 프로세스를 띄워 재시작 전후의 값을 비교해 볼 수 있어요.</p>
+<p>읽어 본 소스의 위치와 코드 이미지에 쓴 파일의 해시, 공식 문서 확인일과 Micrometer 문서에 표시된 버전은 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/observability/otel-05-metrics/README.md">원자료 확인 기록</a>에 남겼어요.</p>
 
-<p><small>소스 기준: <a href="https://github.com/open-telemetry/opentelemetry-java/tree/b4b3a1b354425c3f1411173c0e48cb24a1cba224">OpenTelemetry Java v1.67.0</a>. 코드 이미지는 해당 공개 소스를 렌더링했어요.</small></p>
+<p><small>코드 이미지는 <a href="https://github.com/open-telemetry/opentelemetry-java/tree/b4b3a1b354425c3f1411173c0e48cb24a1cba224">OpenTelemetry Java v1.67.0</a>의 공개 소스를 로컬 코드 뷰어로 렌더링해 만들었어요. 2026년 10월 21일에 공식 문서를 확인했을 때 Micrometer 문서에는 1.17.1이라고 표시돼 있었어요.</small></p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>메트릭은 개별 측정값을 그대로 보내는 일이 아니라, 필요한 통계와 시간 구간을 정해 집계하는 일이에요.</b><br><br>
-  OTel Java에서는 View와 Reader의 선택이 저장소와 출력 의미에 영향을 줍니다. 여러 Reader의 수집은 독립적으로 다뤄지지만 상태·작업·출력 비용은 검토해야 해요. Micrometer Registry와 Prometheus 서버는 서로 다른 책임을 맡으며 OTel과도 조합할 수 있습니다.<br><br>
-  숫자가 맞는지 보려면 값뿐 아니라 <b>무엇을 합쳤고, 어느 구간이며, 누가 수집하고, 실패했을 때 어떤 상태가 남는지</b>까지 확인해야 해요.
+  <b>앞서 받은 5에 이번 값을 더해도 될지는 이번에 어디서부터 셌는지에 달려 있어요.</b> 지난번부터 센 4라면 더하고, 처음부터 센 9라면 그대로 읽어요.<br><br>
+  OTel Java에서는 앱 안에서 값을 더하기 전에 View로 어떤 주문을 함께 셀지 정해요. Reader마다 집계 구간을 따로 관리하니 한쪽이 먼저 읽어도 다른 쪽의 구간은 그대로예요. 값이 빠졌다면 수집을 건너뛰었는지, 값을 읽고도 보내지 못했는지부터 확인해 보세요.<br><br>
+  Prometheus 서버는 Micrometer로 모은 값도 OTel로 모은 값도 가져갈 수 있어요. <a href="https://dding-shark.tistory.com/686">6편</a>에서는 앱과 저장 서버 사이에 데이터를 받아 전달하는 Collector를 두면 무엇을 한곳에서 바꿀 수 있는지 살펴볼게요.
 </div>
 </div>
