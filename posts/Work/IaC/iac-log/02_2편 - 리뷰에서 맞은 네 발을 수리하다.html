@@ -2,7 +2,7 @@
   IaC 작업일지 2편: prod apply 승인 절차와 변경 가드 수정
   tistory-sketch-post 스타일 · 단일 HTML
 ============================================================ -->
-<!-- lead: Terraform 파이프라인 리뷰 뒤 prod plan과 apply를 분리하고, 실제 plan 파일과 실행 시점의 PR 라벨을 검사하도록 고쳤어요. 환경 선택 입력과 IAM permissions boundary를 추가한 이유도 정리했어요. -->
+<!-- lead: 운영 인프라에 어떤 변경이 나갈지 먼저 검토하고, 그때 저장한 Terraform 계획을 골라 적용하도록 바꿨어요. 삭제를 허용할 때도 환경과 PR 라벨을 따로 확인해요. -->
 <!-- tags: Terraform plan, 파괴적 변경 방지, PR 라벨, permissions boundary -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -30,14 +30,15 @@
   <b>2편. prod apply 승인 절차와 변경 가드 수정</b> &larr; 지금 이 글
 </div>
 
-<p>설계 리뷰에서 7.5점을 받은 뒤, 지적받은 내용을 고칠 브랜치를 만들었어요. 이름은 <code style="font-family:Menlo,monospace;font-size:14px;">IAC-0008/fix-apply-gate-and-label-guard</code>로 정했어요. 지적 4건 중 두 건이 같은 워크플로 파일에 있었으니까요.</p>
-<p>워크플로를 고치면서 리뷰에 없던 문제도 하나 더 찾았어요. plan과 apply를 분리하니 기존 가드가 읽던 값이 없어졌고, 라벨을 붙인 뒤 재실행하는 절차도 이벤트 처리 방식과 맞지 않았어요. 각 가드가 어떤 값을 언제 읽는지 확인하면서 수정했어요.</p>
+<p>수요일에 운영 환경(prod)에 변경을 반영하려고 버튼을 눌렀는데 월요일에 합친 코드까지 함께 적용된다면 어떨까요? 처음 짠 GitHub Actions 워크플로에서는 그럴 수 있었어요. Terraform으로 인프라 코드를 읽어 변경 계획(plan)을 만들면 그 내용을 사람이 읽어 볼 틈도 없이 실제 인프라에 반영하는 단계(apply)로 넘어갔거든요.</p>
+<p><a href="https://dding-shark.tistory.com/469">1편에 남긴 설계 리뷰</a>에서 받은 점수는 10점 만점에 7.5점이었어요. 지적 4건 중 두 건이 같은 워크플로에 관한 내용이라 그 워크플로부터 손봤어요. 그런데 prod에서 plan과 apply를 따로 실행하도록 바꾸자 문제가 하나 더 드러났어요. 삭제할 리소스가 몇 개인지 앞 단계에서 세어 넘겼는데 이제는 apply를 실행할 때 그 숫자를 받을 수 없었어요.</p>
+<p>워크플로와 AWS 권한 정책은 각각 별도의 변경 요청(PR)으로 올렸어요. 이 글을 쓸 때는 두 PR 모두 리뷰를 기다리고 있었어요.</p>
 
-<h2>1. prod plan과 apply를 별도 실행으로 나눴어요</h2>
+<h2>1. prod에서는 검토한 plan을 골라 적용해요</h2>
 
-<p>첫 번째 지적은 prod apply 절차였어요. 기존 구조에서는 수요일에 dispatch 버튼을 누르면 월요일에 머지된 변경까지 함께 계산한 plan이 같은 run 안에서 곧바로 apply돼요. 실행한 사람이 알고 있던 변경 외에도, 아직 plan을 확인하지 않은 변경이 함께 반영될 수 있었어요.</p>
-<p>처음에는 plan과 apply 사이에 state가 바뀔 수 있다는 점이 걱정됐어요. 확인한 시점과 사용하는 시점의 값이 달라지는 TOCTOU 문제 때문에 둘을 한 run에 두었거든요. 확인해 보니 Terraform이 이미 이를 검사하고 있었어요. <code style="font-family:Menlo,monospace;font-size:14px;">-out=tfplan</code>으로 저장한 plan에는 lineage와 serial이 포함돼서, apply 전에 state가 바뀌면 <code style="font-family:Menlo,monospace;font-size:14px;">Saved plan is stale</code>로 거부해요.</p>
-<p>이 검사를 이용하면 plan과 apply 사이에 사람이 내용을 확인하는 단계를 둘 수 있어요. 그래서 dispatch 입력에 <code style="font-family:Menlo,monospace;font-size:14px;">stage</code>를 넣고 재사용 워크플로에 <code style="font-family:Menlo,monospace;font-size:14px;">mode</code>(auto / plan / apply)를 만들었어요. dev는 기존처럼 auto로 한 번에 실행하고, prod만 plan과 apply를 각각 실행하도록 나눴어요.</p>
+<p>처음에 두 단계를 한 번에 실행한 데는 이유가 있었어요. Terraform은 코드에 적은 리소스와 실제로 관리하는 리소스가 어떻게 연결되는지 <a href="https://developer.hashicorp.com/terraform/language/state">state</a>에 기록해요. plan을 확인하고 나서 apply하기 전에 이 기록이 바뀌면 어쩌나 걱정했어요. 확인할 때와 사용할 때 상태가 달라지는 문제(TOCTOU)예요.</p>
+<p>그런데 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan">terraform plan</a>에 <code style="font-family:Menlo,monospace;font-size:14px;">-out=tfplan</code>을 주면 계획과 함께 어느 state에서 만들었는지(lineage), 그때 버전이 몇이었는지(serial)도 저장돼요. <a href="https://github.com/hashicorp/terraform/blob/main/internal/backend/local/backend_local.go">Terraform이 저장한 계획을 읽는 코드</a>를 보면 같은 state라도 버전이 달라졌을 때는 <code style="font-family:Menlo,monospace;font-size:14px;">Saved plan is stale</code> 오류를 내고 적용을 거부해요. 덕분에 두 단계를 따로 실행해도 그사이에 state 버전이 바뀌었는지 확인할 수 있었어요.</p>
+<p>그래서 GitHub Actions에서 워크플로를 수동으로 실행할 때(dispatch) <code style="font-family:Menlo,monospace;font-size:14px;">stage</code>로 단계를 고르게 했어요. 여러 환경에서 함께 쓰는 워크플로에는 <code style="font-family:Menlo,monospace;font-size:14px;">mode</code>를 뒀어요. 개발 환경(dev)은 기존처럼 <code style="font-family:Menlo,monospace;font-size:14px;">auto</code>로 한 번에 실행하고 prod에서는 <code style="font-family:Menlo,monospace;font-size:14px;">plan</code>과 <code style="font-family:Menlo,monospace;font-size:14px;">apply</code>를 나눠 실행해요.</p>
 
 <div class="obsv-code">workflow_dispatch:
   inputs:
@@ -46,7 +47,8 @@
     plan_run_id:   ''              # stage=apply 일 때 어느 plan 을 적용할지
     allow_destroy: false</div>
 
-<p><code style="font-family:Menlo,monospace;font-size:14px;">plan_run_id</code>는 적용할 plan을 사람이 직접 지정하기 위한 입력이에요. stage=plan으로 실행한 run의 Job Summary에는 "이 plan을 적용하려면 plan_run_id = 12345로 넣으세요"라는 안내가 나와요. 최신 plan을 자동으로 찾는 대신 이 값을 입력하게 해서, 요약 화면을 확인하고 적용할 run을 고르는 단계를 두었어요.</p>
+<p>먼저 <code style="font-family:Menlo,monospace;font-size:14px;">env=prod</code>와 <code style="font-family:Menlo,monospace;font-size:14px;">stage=plan</code>을 고르고 실행해요. 실행 한 번을 run이라고 하는데, 실행 요약 화면(Job Summary)에 “이 plan을 적용하려면 plan_run_id = 12345로 넣으세요”라는 안내가 나와요. 계획을 읽고 반영하기로 했다면 이번에는 <code style="font-family:Menlo,monospace;font-size:14px;">stage=apply</code>를 고르고 방금 확인한 실행 번호를 <code style="font-family:Menlo,monospace;font-size:14px;">plan_run_id</code>에 넣어요. 그사이 다른 plan이 생겨도 가장 최근에 만든 파일을 자동으로 고르지 않게 했어요.</p>
+<p>그렇다고 실행 번호를 고르면 월요일에 합친 변경이 계획에서 빠지는 건 아니에요. 수요일에 적용할 plan에 월요일 변경까지 들어 있다면 일단 apply를 미뤄요. 이번에 반영할 내용만 남도록 코드를 조정한 뒤 plan을 새로 만들어 다시 검토해야 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 370" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -55,11 +57,11 @@
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="30" y="42" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">기존: 한 run 안에서 plan 다음 바로 apply</text>
+  <text x="30" y="42" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">기존 · plan 직후 바로 apply</text>
   <path d="M175 60 C 260 57, 430 61, 515 58 C 518 85, 517 110, 516 132 C 430 135, 260 131, 177 133 C 174 110, 175 85, 175 60 Z" fill="none" stroke="#e5533c" stroke-width="2.1" stroke-dasharray="9 7" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="452" y="50" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">한 run</text>
+  <text x="452" y="50" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">한 번에 실행</text>
   <path d="M30 72 C 60 69, 120 73, 154 70 C 157 88, 156 104, 155 118 C 120 121, 60 117, 32 119 C 29 104, 30 88, 30 72 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="44" y="101" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">🔘 dispatch</text>
+  <text x="44" y="101" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">🔘 수동 실행</text>
   <path d="M158 95 C 172 93, 180 97, 192 95" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr1)"/>
   <path d="M200 72 C 230 69, 290 73, 319 70 C 322 88, 321 104, 320 118 C 290 121, 230 117, 202 119 C 199 104, 200 88, 200 72 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="238" y="102" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2f2c26">plan</text>
@@ -68,44 +70,45 @@
   <text x="404" y="102" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">apply</text>
   <text x="530" y="88" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">plan을 읽는</text>
   <text x="530" y="110" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">단계가 없음</text>
-  <text x="30" y="158" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">머지됐지만 dispatch 안 된 변경까지 함께 나간다</text>
-  <text x="30" y="208" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">개선: 두 번의 dispatch 로 쪼갬</text>
+  <text x="30" y="158" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">이미 합쳤지만 아직 운영에 반영하지 않은 변경까지 적용될 수 있어요</text>
+  <text x="30" y="208" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2e6b41">개선 · plan과 apply를 따로 실행</text>
   <path d="M30 227 C 70 224, 140 228, 174 225 C 177 250, 176 272, 175 288 C 140 291, 70 287, 32 289 C 29 272, 30 250, 30 227 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="44" y="252" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">1단계 🔘</text>
   <text x="44" y="276" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">stage=plan</text>
   <path d="M178 257 C 190 255, 196 259, 206 257" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr1)"/>
   <path d="M213 220 C 270 217, 340 221, 389 218 C 392 250, 391 278, 390 295 C 340 298, 270 294, 215 296 C 212 278, 213 250, 213 220 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="228" y="247" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">👀 사람이 읽는다</text>
-  <text x="228" y="270" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">Job Summary 요약</text>
-  <text x="228" y="288" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">run ID 가 여기 찍힌다</text>
+  <text x="228" y="247" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">👀 계획 검토</text>
+  <text x="228" y="270" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">Job Summary</text>
+  <text x="228" y="288" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">실행 번호(ID) 확인</text>
   <path d="M393 257 C 405 255, 411 259, 421 257" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr1)"/>
   <path d="M428 227 C 468 224, 540 228, 579 225 C 582 250, 581 272, 580 288 C 540 291, 468 287, 430 289 C 427 272, 428 250, 428 227 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="442" y="252" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2f2c26">2단계 🔘</text>
-  <text x="442" y="276" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">stage=apply + run ID</text>
+  <text x="442" y="276" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">stage=apply + ID</text>
   <path d="M583 257 C 594 255, 600 259, 609 257" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr1)"/>
   <text x="614" y="250" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">apply</text>
   <text x="628" y="276" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">✅</text>
-  <text x="55" y="352" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">state가 바뀌면 저장된 plan의 apply를 거부해요</text>
+  <text x="55" y="352" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">state 버전이 바뀌면 저장한 plan을 적용할 수 없어요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. prod plan을 확인한 뒤 run ID를 지정해서 apply해요</div>
 
 <h2>2. 가드가 실제 적용할 plan 파일을 검사하게 했어요</h2>
 
-<p>파괴적 변경 가드는 1단계를 고치다가 추가로 발견한 문제예요. 기존에는 plan 잡이 삭제·재생성 건수를 세어 job output으로 넘기고, apply 잡이 그 숫자로 통과 여부를 정했어요.</p>
-<p>그 구조에는 두 가지 문제가 있었어요. 건수를 전달하는 경로와 artifact로 내려받는 tfplan 파일이 달라서 숫자와 파일이 어긋날 수 있었어요. 또 mode=apply에서는 plan 잡을 실행하지 않으므로 그 건수 자체가 없어요. plan과 apply를 분리한 뒤에도 가드가 판단하려면 근거를 바꿔야 했어요.</p>
-<p>그래서 가드를 apply 잡 안으로 옮겼어요. 내려받은 tfplan을 <code style="font-family:Menlo,monospace;font-size:14px;">terraform show -json</code>으로 열어 삭제·재생성 건수를 직접 세도록 했어요. 앞 잡의 output 대신 실제로 적용할 파일을 검사하는 방식이에요.</p>
+<p>1절처럼 실행을 나누고 보니 삭제나 재생성을 막는 검사(가드)가 문제였어요. 원래는 plan 작업에서 삭제·재생성 건수를 세어 다음 작업에 넘겼어요. 이렇게 넘긴 값(job output)을 보고 apply 작업에서 변경을 허용할지 결정했어요.</p>
+<p>그런데 <code style="font-family:Menlo,monospace;font-size:14px;">mode=apply</code>로 실행하면 이번 run에서는 plan 작업을 건너뛰니까 넘겨받을 건수가 없어요. 한 번에 실행할 때도 건수는 앞 작업에서 받고 계획 파일은 별도로 저장해 둔 실행 결과물(artifact)에서 내려받았어요. 앞에서 센 건수와 내려받은 파일의 내용이 어긋날 여지가 있었죠.</p>
+<p>그래서 apply 작업에서 내려받은 <code style="font-family:Menlo,monospace;font-size:14px;">tfplan</code>을 <a href="https://developer.hashicorp.com/terraform/cli/commands/show">terraform show -json</a>으로 읽고 그 안에서 삭제·재생성 건수를 다시 세도록 바꿨어요. 검사를 통과하면 그 파일을 그대로 적용해요.</p>
+<p>예를 들어 기존 리소스를 지우고 새로 만드는 교체도 재생성 건수에 들어가요. 이때 수동 실행 화면에서 삭제 허용 옵션을 <code style="font-family:Menlo,monospace;font-size:14px;">allow_destroy: false</code>로 두면 apply를 막아요. <code style="font-family:Menlo,monospace;font-size:14px;">true</code>로 바꾸면 이 가드에서는 교체를 허용해요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 래퍼를 거친 종료 코드도 확인해야 했어요</div>
-  변경 유무를 판정할 때도 전달되는 값을 확인해야 했어요. <code style="font-family:Menlo,monospace;font-size:14px;">terraform plan -detailed-exitcode</code>는 변경이 있으면 2를 반환해요. 하지만 <code style="font-family:Menlo,monospace;font-size:14px;">setup-terraform</code> 액션의 래퍼를 거치면 그 코드가 그대로 전달되지 않았어요. 변경이 있는데도 <code style="font-family:Menlo,monospace;font-size:14px;">has_changes=false</code>가 되어 apply를 건너뛰었어요. <code style="font-family:Menlo,monospace;font-size:14px;">terraform_wrapper: false</code>로 래퍼를 껐고, 변경 내용은 plan JSON을 기준으로 확인하도록 했어요.
+  <code style="font-family:Menlo,monospace;font-size:14px;">terraform plan -detailed-exitcode</code>는 계획을 만드는 데 성공했고 변경이 있으면 종료 코드로 2를 돌려줘요. 당시에는 Terraform 명령을 감싸서 실행하는 <code style="font-family:Menlo,monospace;font-size:14px;">setup-terraform</code>의 래퍼를 거치면서 이 값이 그대로 넘어오지 않았어요. 변경이 있는데도 <code style="font-family:Menlo,monospace;font-size:14px;">has_changes=false</code>로 판정해 apply를 건너뛰었죠. 그래서 <code style="font-family:Menlo,monospace;font-size:14px;">terraform_wrapper: false</code>로 래퍼를 끄고 변경 내용은 plan을 JSON으로 읽어 확인하게 했어요.
 </div>
 
-<h2>3. 재실행할 때 최신 PR 라벨을 읽게 했어요</h2>
+<h2>3. PR에 라벨을 붙이면 다시 실행하고 떼면 자동으로 검사해요</h2>
 
-<p>다음은 1편에서 지적받은 라벨 가드의 안내였어요. PR에 파괴적 변경이 있으면 "의도한 변경이라면 PR에 allow-destroy 라벨을 붙이고 다시 실행하세요"라고 안내하고 있었어요.</p>
-<p>하지만 <code style="font-family:Menlo,monospace;font-size:14px;">github.event</code>에는 이벤트가 발생한 순간의 webhook payload가 들어 있어요. 안내대로 라벨을 붙이고 Re-run을 눌러도 가드는 라벨을 붙이기 전의 값을 다시 읽어서 실패해요. 재실행으로는 최신 라벨을 읽을 수 없는데, 안내문에서는 그 절차를 권하고 있었어요.</p>
-<p>라벨을 제거할 때도 문제가 있었어요. 라벨이 있는 상태에서 검사를 통과한 뒤 라벨을 떼면 재검사가 실행되지 않았어요. 허용 근거가 사라져도 이전 성공 결과가 남았어요.</p>
+<p>1편에서 지적받은 또 다른 문제는 코드를 합치기 전에 PR을 검사하는 절차였어요. 삭제나 재생성이 있으면 “의도한 변경이라면 PR에 allow-destroy 라벨을 붙이고 다시 실행하세요”라고 안내했는데, 그대로 따라 해도 검사에 또 실패했어요.</p>
+<p>검사에 쓴 <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context">github.event</a>에는 처음 워크플로를 실행한 이벤트의 정보가 담겨 있어요. 라벨을 붙이고 Re-run을 눌러도 처음 받은 정보에는 여전히 라벨이 없어요.</p>
+<p>반대로 검사에 통과한 뒤 라벨을 떼면 워크플로가 다시 돌지 않아서 이전 성공 결과가 남았어요. 아래는 라벨을 붙일 때(<code style="font-family:Menlo,monospace;font-size:14px;">labeled</code>)와 뗄 때(<code style="font-family:Menlo,monospace;font-size:14px;">unlabeled</code>) 모두 자동으로 검사하는 안이에요. 비교용 예시라서 실제로 쓴 설정과는 한 군데가 달라요.</p>
 
 <div class="obsv-code">// before — 이벤트 발생 순간의 박제를 읽는다
 ${{ contains(github.event.pull_request.labels.*.name, 'allow-destroy') }}
@@ -117,7 +120,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]</div>
 
-<p>두 경우를 나눠 고쳤어요. 라벨은 실행 시점에 API로 조회해서 현재 붙어 있는지 확인해요. 또 <code style="font-family:Menlo,monospace;font-size:14px;">types</code>에 <code style="font-family:Menlo,monospace;font-size:14px;">unlabeled</code>를 추가해 라벨을 제거하면 재검사가 실행되게 했어요. 실제 수정에서는 라벨 추가 후 Re-run을 이용하고, 제거할 때 자동으로 다시 계산했어요. 바로 위 발췌에는 labeled도 들어 있지만, 3편에서 확인한 구현에는 이 트리거를 추가하지 않았어요. 발췌와 실제 구현을 구분해서 봐야 합니다.</p>
+<p>라벨을 붙일 때마다 dev와 prod의 plan을 전부 다시 계산할 필요는 없어서 <code style="font-family:Menlo,monospace;font-size:14px;">labeled</code>는 빼고 기존 설정에 <code style="font-family:Menlo,monospace;font-size:14px;">unlabeled</code>만 추가했어요. 삭제 검사에서 실패하면 PR에 allow-destroy 라벨을 붙인 뒤 실패한 작업을 직접 다시 실행해요. 작업을 다시 실행하면 <code style="font-family:Menlo,monospace;font-size:14px;">gh pr view</code>로 현재 PR에 어떤 라벨이 붙어 있는지 확인하도록 했어요. 라벨을 떼면 같은 검사가 자동으로 돌아요. 두 방법을 비교한 과정은 <a href="https://dding-shark.tistory.com/471">3편에 정리했어요</a>.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 325" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -154,25 +157,25 @@ on:
   <path d="M 420 126 C 421 132 419 137 420 141" fill="none" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" marker-end="url(#arr2)"/>
   <path d="M 596 126 C 597 132 595 137 596 141" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" marker-end="url(#arr2)"/>
   <path d="M 594 167 C 540 217 300 227 108 175" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-dasharray="8 8" stroke-linecap="round" marker-end="url(#arr2)"/>
-  <text x="255" y="257" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">Re-run 은 옛 스냅샷을 다시 읽는다</text>
-  <text x="30" y="283" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">수정: 실행 시점에 gh pr view 조회 + unlabeled 트리거 추가</text>
-  <text x="165" y="318" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">재실행해도 이벤트 당시의 payload를 읽어요</text>
+  <text x="255" y="257" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">재실행해도 처음 받은 라벨 목록을 읽어요</text>
+  <text x="30" y="283" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">수정 후에는 gh pr view로 현재 라벨을 조회하고 라벨을 떼면 자동으로 다시 검사해요</text>
+  <text x="165" y="318" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">수정 전에는 라벨을 붙여도 또 실패했어요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 재실행해도 이벤트 당시의 라벨을 읽어 실패했어요</div>
 
-<h2>4. 삭제 허용 입력이 선택한 환경에만 적용되게 했어요</h2>
+<h2>4. 수동으로 실행할 때는 선택한 환경에서만 삭제를 허용해요</h2>
 
-<p>환경 선택 입력은 십 분 만에 고쳤지만, 영향 범위가 큰 문제였어요. 기존 dispatch 입력에는 <code style="font-family:Menlo,monospace;font-size:14px;">allow_destroy</code>만 있고 환경 선택이 없었어요. dev 잡과 prod 잡은 이 입력을 똑같이 전달받고 있었어요.</p>
-<p>dev 리소스를 삭제하려고 allow_destroy를 켜도 prod의 파괴적 변경 가드까지 함께 해제된 채 prod apply가 실행되는 구조였어요. 의도한 대상은 dev 하나여도 실제로는 두 환경에 모두 영향을 줬어요.</p>
-<p><code style="font-family:Menlo,monospace;font-size:14px;">env</code> choice 입력을 추가해서 실행할 환경을 하나 고르게 했어요. allow_destroy도 선택한 환경에만 적용돼요. 환경을 고르는 입력이 없던 탓에 생긴 문제라, 실행 대상과 삭제 허용 범위를 함께 제한했어요.</p>
+<p>PR에 붙이는 라벨과 별개로, 수동 실행 화면에는 삭제를 허용하는 <code style="font-family:Menlo,monospace;font-size:14px;">allow_destroy</code>가 있었어요. 정작 어느 환경에서 실행할지는 고를 수 없어서 dev와 prod 작업이 같은 값을 받았어요.</p>
+<p>dev에서 리소스를 지우려고 이 옵션을 켜면 prod에서도 삭제를 허용한 채 apply가 실행될 수 있었어요.</p>
+<p>당시 기록을 보면 환경 선택 입력을 추가하는 데 십 분이 걸렸어요. 1절의 <code style="font-family:Menlo,monospace;font-size:14px;">env</code>에서 환경을 하나 고르면 해당 환경의 작업만 실행하도록 바꿨어요. 이제 dev를 골라 삭제를 허용해도 prod 작업은 실행되지 않아요.</p>
 
-<h2>5. iam:* 권한 상승 경로를 두 겹으로 제한했어요</h2>
+<h2>5. 다른 역할로 전환하지 못하게 막고 새 역할의 권한도 제한했어요</h2>
 
-<p>가장 오래 걸린 작업은 IAM 권한 상승 경로를 막는 일이었어요. apply 역할에는 PowerUserAccess에 빠진 IAM 권한을 보충하려고 <code style="font-family:Menlo,monospace;font-size:14px;">iam:*</code>를 허용했어요. 자기 권한을 확대하지 못하게 파이프라인 역할 이름 패턴(<code style="font-family:Menlo,monospace;font-size:14px;">platform-iac-*</code>)에는 Deny를 걸어 둔 상태였어요.</p>
-<p>하지만 그 패턴과 다른 이름의 역할은 만들 수 있었어요. 새 역할에 AdministratorAccess를 붙이고 그 역할을 사용하면 dev/prod 태그 격리 3중 방어를 우회할 수 있었어요. 파이프라인 역할의 이름만 제한해서는 이 경로를 막지 못했어요.</p>
-<p>먼저 <code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRole</code>을 명시적으로 Deny했어요. 새 역할을 만들더라도 apply 역할이 그 역할을 사용하는 단계에서 차단하려는 조치예요.</p>
-<p>여기에 permissions boundary도 강제했어요. 역할 생성과 정책 부착은 <code style="font-family:Menlo,monospace;font-size:14px;">iam:PermissionsBoundary</code> 조건을 만족할 때만 허용해요. boundary를 제거하거나 boundary 정책 자체를 수정하는 작업은 Deny했어요.</p>
+<p>가장 오래 걸린 건 AWS에서 누가 어떤 작업을 할 수 있는지 정하는 IAM 정책이었어요. Terraform이 apply할 때 쓰는 역할에는 <code style="font-family:Menlo,monospace;font-size:14px;">PowerUserAccess</code>만으로 부족한 권한을 보충하려고 <code style="font-family:Menlo,monospace;font-size:14px;">iam:*</code>를 허용했어요. 대신 이름으로 파이프라인에서 쓰는 역할을 구분하고, 그 역할을 변경하려는 요청은 명시적으로 거부했어요(Deny).</p>
+<p>리뷰에서 나온 문제는 이름이 다른 역할을 만들면 어떻게 되느냐였어요. 예를 들어 dev의 apply 역할로는 환경 태그가 <code style="font-family:Menlo,monospace;font-size:14px;">env=prod</code>인 리소스에 접근할 수 없었어요. <a href="https://dding-shark.tistory.com/469">1편에서 설명한 3중 방어</a> 가운데 태그 조건을 지원하는 서비스에 적용한 규칙이에요. 그런데 새 역할에 <code style="font-family:Menlo,monospace;font-size:14px;">AdministratorAccess</code>를 붙이고 그 역할로 전환하면 기존 역할에 걸어 둔 태그 제한을 물려받지 않아서 이 규칙을 우회할 수 있었어요.</p>
+<p>우선 apply 역할에서 다른 역할로 전환하는 <code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRole</code>을 명시적으로 거부했어요. 그래도 새 역할 자체는 만들 수 있고 다른 경로로 그 역할을 쓸 수도 있어요.</p>
+<p>그래서 새 역할에 줄 수 있는 권한의 상한을 정하는 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html">permissions boundary</a>도 지정하게 했어요. 역할을 만들거나 정책을 붙일 때 <code style="font-family:Menlo,monospace;font-size:14px;">iam:PermissionsBoundary</code>로 지정한 정책이 맞는지 검사해요. 아래는 조건이 맞을 때 허용하는 예시예요. 이미 <code style="font-family:Menlo,monospace;font-size:14px;">iam:*</code>를 허용한 상태라면 조건부 Allow를 추가해도 기존 권한이 줄어들지 않아요.</p>
 
 <div class="obsv-code">statement {
   sid     = "RoleWriteRequiresBoundary"
@@ -188,11 +191,11 @@ on:
 # + boundary 정책의 iam:CreatePolicyVersion  Deny  (내용 수정 금지)
 # + sts:AssumeRole  Deny  (갈아타기 차단)</div>
 
-<p>이렇게 하면 Terraform이 AdministratorAccess를 붙인 역할을 만들어도 실효 권한은 붙인 정책과 boundary의 교집합으로 제한돼요. AdministratorAccess라는 이름과 관계없이 boundary에서 허용하지 않는 작업은 할 수 없어요. 새 역할에서 다시 역할을 만들려는 경로에도 boundary 제약이 적용되도록 해서, 역할 이름과 무관하게 권한의 상한을 유지하는 방식이에요.</p>
+<p><a href="https://dding-shark.tistory.com/474">6편에 남긴 정책</a>에서는 역할을 만들거나 역할에 정책을 붙일 때 boundary를 확인했어요. boundary를 지정하지 않았거나 미리 정해 둔 정책과 다른 정책을 지정하면 요청을 명시적으로 거부했어요. boundary를 없애거나 그 정책 자체를 고치는 일도 막았고요. 그러면 새 역할에 <code style="font-family:Menlo,monospace;font-size:14px;">AdministratorAccess</code>를 붙여도 그 정책으로 얻는 권한은 boundary에서도 허용한 범위로 좁아져요. 새 역할에서 또 다른 역할을 만들려고 해도 boundary에서 <code>iam:Create*</code>를 거부하므로 생성 단계에서 막혀요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 335" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
-  <text x="185" y="34" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2f2c26">Terraform 이 새로 만든 역할의 실효 권한</text>
+  <text x="185" y="34" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2f2c26">새 역할에 붙인 정책으로 얻을 수 있는 권한</text>
   <path d="M375 73 C 448 113, 448 187, 375 227 C 302 187, 302 113, 375 73 Z" fill="#ffd54d" fill-opacity="0.6" stroke="none"/>
   <path d="M130 152 C 132 95, 195 50, 282 51 C 368 52, 428 96, 429 150 C 430 205, 368 250, 281 249 C 194 248, 128 208, 130 152 Z" fill="none" stroke="#4a7fb5" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M320 150 C 322 96, 385 51, 471 52 C 558 53, 618 97, 619 151 C 620 206, 557 250, 470 249 C 383 248, 318 206, 320 150 Z" fill="none" stroke="#5a9e6f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
@@ -202,35 +205,32 @@ on:
   <text x="522" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">permissions</text>
   <text x="522" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">boundary</text>
   <text x="522" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">권한 상한선</text>
-  <text x="375" y="142" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">실효</text>
-  <text x="375" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">권한</text>
-  <text x="45" y="292" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">AdministratorAccess도 boundary가 허용하는 범위로 제한돼요</text>
-  <text x="45" y="320" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">boundary 제거·정책 수정은 Deny해서 제약을 유지해요</text>
+  <text x="375" y="142" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">허용</text>
+  <text x="375" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">범위</text>
+  <text x="45" y="292" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">AdministratorAccess로 얻는 권한도 boundary가 허용한 범위로 제한돼요</text>
+  <text x="45" y="320" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">boundary를 없애거나 그 정책을 고치지 못하게 막았어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 역할의 실효 권한은 붙인 정책과 boundary의 교집합이에요</div>
+<div class="obsv-figcap">그림 3. 역할에 붙인 정책과 boundary가 함께 허용한 범위에서 권한을 얻어요</div>
 
-<h2>6. 수정 후 다시 확인한 항목</h2>
+<h2>6. 검토한 파일과 적용할 파일이 같은지, 지금도 삭제를 허용하는지 확인해요</h2>
 
-<p>diff를 다시 읽어 보니, 처음 설계에서 고려하지 못한 실행 경로들이 있었어요. 한 run에서만 쓰던 값을 별도 run에서도 읽으려 했고, 이벤트 당시의 값을 현재 PR 상태로 취급했어요. IAM 정책도 기존 역할 이름만 제한해서는 새 역할을 통한 권한 상승을 막지 못했어요.</p>
-<p>다음에 워크플로나 IAM 정책을 작성할 때 확인할 항목을 세 가지로 정리했어요.</p>
+<p>수정한 코드를 다시 읽어 보니 plan과 PR 라벨은 확인해야 할 시점이 서로 달랐어요. prod에 적용할 파일의 내용은 사람이 검토했을 때와 같아야 해요. 반면 삭제를 허용하는 라벨은 처음 검사할 때 붙어 있었더라도 지금 떼었다면 다시 검사해야 해요.</p>
+<p>다음에 워크플로나 IAM 정책을 고칠 때도 확인할 수 있게 질문 세 가지를 적어 뒀어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 워크플로와 IAM 정책을 작성할 때 확인할 것</div>
-  &bull; <b>이 실행이 어느 변경과 환경에 영향을 주는가</b>: 패치 ①(확인하지 않은 plan도 적용됨), 패치 ④(dev 실행이 prod에도 적용됨)<br>
-  &bull; <b>이 입력과 권한이 어디까지 적용되는가</b>: 패치 ④(allow_destroy가 두 잡에 적용됨), 패치 ⑤(iam:*로 새 역할을 만듦)<br>
-  &bull; <b>이 값은 언제 만들어졌는가</b>: 패치 ②(앞 잡이 센 숫자), 패치 ③(이벤트 당시의 payload)
+  &bull; <b>무엇을 어디에 적용하나요?</b> 검토한 plan 파일을 내가 고른 환경에 적용하는지 확인해요. (①, ④)<br>
+  &bull; <b>어디까지 허용하나요?</b> 삭제 허용이 다른 환경에도 적용되는지, 새 역할로 권한 제한을 피할 수 있는지 살펴봐요. (④, ⑤)<br>
+  &bull; <b>언제 얻은 값인가요?</b> 삭제 건수는 적용할 파일에서 세고 라벨은 검사할 때 PR에서 조회해요. (②, ③)
 </div>
 
-<p>특히 값이 만들어지는 시점을 구분할 필요가 있었어요. <code style="font-family:Menlo,monospace;font-size:14px;">github.event</code>는 이벤트 당시의 값이고, job output은 앞 잡에서 계산한 값이에요. 종료 코드도 래퍼를 거치면 기대한 대로 전달되지 않을 수 있었어요. 현재 상태를 판단하는 데 쓸 수 있는지 각각 확인해야 했어요.</p>
-<p>plan과 apply를 같은 run에 두어야 한다는 전제도 다시 확인했어요. Terraform이 stale plan을 거부하므로 state 변경 검사 때문에 두 단계를 붙여 둘 필요는 없었어요. 그 동작을 확인한 뒤 prod plan을 사람이 읽는 단계를 추가할 수 있었어요.</p>
-
-<p>이 다섯 패치는 워크플로 쪽(①~④)과 IAM 쪽(⑤)으로 나눠 PR 두 개로 올렸고, 당시에는 리뷰 대기 중이었어요. IAM 패치는 <code style="font-family:Menlo,monospace;font-size:14px;">bootstrap/</code>에 있어서 머지 후에도 사람이 로컬에서 한 번 apply해야 반영돼요. CI가 자기 state 버킷을 파괴할 수 있는 경로를 만들지 않기로 했기 때문이에요.</p>
+<p>수정한 다섯 건 가운데 워크플로에 관한 게 네 건(①~④), IAM 정책에 관한 게 한 건(⑤)이었어요. IAM 정책은 코드를 합쳐도 바로 반영되지 않아요. 자동화 작업(CI)이 자기 state를 보관하는 버킷을 지울 수 없도록 초기 설정을 따로 관리했거든요. 그래서 코드를 합친 뒤에도 사람이 로컬에서 <code style="font-family:Menlo,monospace;font-size:14px;">bootstrap/</code>의 변경을 한 번 적용해야 했어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 수정 내용과 당시 상태</div>
-  prod는 plan과 apply를 별도로 실행하고, 파괴적 변경 가드는 실제 tfplan 파일과 실행 시점의 PR 라벨을 검사하도록 고쳤어요. 삭제 허용은 선택한 환경에만 적용하고, IAM에는 AssumeRole Deny와 permissions boundary 제약을 추가했어요.<br><br>
-  다섯 패치를 담은 PR 두 개는 당시 리뷰 대기 중이었고, bootstrap의 IAM 변경은 머지 후 로컬 apply가 필요했어요.
+  prod에서는 검토한 run의 계획을 골라 그 파일에서 삭제·재생성 건수를 세도록 고쳤어요. PR 검사에서는 현재 라벨을 조회하고, 수동으로 실행할 때는 선택한 환경에서만 삭제를 허용해요.<br><br>
+  IAM 정책에는 다른 역할로 전환하는 걸 막고 새 역할의 권한에 상한을 두는 조건을 넣었어요. 여기까지가 당시 리뷰를 기다리던 PR 두 개의 내용이에요. 실제 IAM 정책에 반영하려면 머지 후 로컬에서 apply가 한 번 필요했어요.
 </div>
 
 </div>
