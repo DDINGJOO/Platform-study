@@ -19,6 +19,7 @@ ARTIFACTS = {
     "opentelemetry-context": "40fb813fb5e27ec2691daa29c81b572b5b1541ef9b41e62490c3ee3e6407c55e",
     "opentelemetry-common": "da97bdb395418e16ecdcbe7ad3497f45b9e767ceda4ae7e86133e7a757ac377f",
     "opentelemetry-sdk-common": "628a4c00db9561ff4c608a650d5e7fd66a1e153ccdf1ba3cdc5ac0b7c6518fea",
+    "opentelemetry-sdk-metrics": "c157ff10da59a87a57e5236d9f3290792d9b749433be5e5b449a7d1604c320a9",
     "opentelemetry-sdk-trace": "14d9615c8a5dcf471dcbb74902b771dcfa8656b755ac38dce904042289ccd198",
 }
 
@@ -60,7 +61,7 @@ def main():
         if compilation.stderr:
             raise AssertionError(f"Compiler diagnostics:\n{compilation.stderr}")
         probes = {}
-        for probe in ["api-sdk", "context", "batch", "sampling"]:
+        for probe in ["api-sdk", "context", "batch", "sampling", "metrics"]:
             observed = None
             expected_stderr = (
                 "BatchSpanProcessor dropped 3 span(s) since the last export because the queue is full (maxQueueSize=2)\n"
@@ -93,6 +94,7 @@ def main():
             "artifacts": artifacts,
             "probes": probes,
             "limits": [
+                "Metrics use a synthetic clock, a single synchronous counter and three manual readers",
                 "Controlled in-memory exporter, not OTLP or backend durability",
                 "No full upstream source build or patched OpenTelemetry source",
                 "No timing, throughput, or zero-overhead measurement",

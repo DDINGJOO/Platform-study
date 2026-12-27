@@ -1,5 +1,7 @@
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongCounter;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
@@ -9,7 +11,16 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.ContextKey;
 import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.common.Clock;
 import io.opentelemetry.sdk.common.CompletableResultCode;
+import io.opentelemetry.sdk.metrics.InstrumentType;
+import io.opentelemetry.sdk.metrics.SdkMeterProvider;
+import io.opentelemetry.sdk.metrics.data.AggregationTemporality;
+import io.opentelemetry.sdk.metrics.data.LongPointData;
+import io.opentelemetry.sdk.metrics.data.MetricData;
+import io.opentelemetry.sdk.metrics.data.SumData;
+import io.opentelemetry.sdk.metrics.export.CollectionRegistration;
+import io.opentelemetry.sdk.metrics.export.MetricReader;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.ReadWriteSpan;
 import io.opentelemetry.sdk.trace.ReadableSpan;
@@ -39,12 +50,83 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RuntimeProbes {
   public static void main(String[] args) throws Exception {
     switch (args[0]) {
+      case "metrics": metrics(); break;
       case "context": context(); break;
       case "batch": batch(); break;
       case "sampling": sampling(); break;
       case "api-sdk": apiSdk(); break;
       default: throw new IllegalArgumentException("Unknown probe: " + args[0]);
     }
+  }
+
+  private static final Attributes REGION = Attributes.of(AttributeKey.stringKey("region"), "test");
+
+  private static final class ProbeClock implements Clock {
+    long second = 1;
+
+    @Override public long now() { return TimeUnit.SECONDS.toNanos(second); }
+    @Override public long nanoTime() { return now(); }
+  }
+
+  private static final class ManualReader implements MetricReader {
+    private final AggregationTemporality mode;
+    private CollectionRegistration registration;
+
+    ManualReader(AggregationTemporality mode) { this.mode = mode; }
+
+    @Override public AggregationTemporality getAggregationTemporality(InstrumentType type) {
+      return mode;
+    }
+    @Override public void register(CollectionRegistration value) { registration = value; }
+    @Override public CompletableResultCode forceFlush() { return CompletableResultCode.ofSuccess(); }
+    @Override public CompletableResultCode shutdown() { return CompletableResultCode.ofSuccess(); }
+
+    void read(String label, long expected, long startSecond, long endSecond) {
+      Collection<MetricData> batch = registration.collectAllMetrics();
+      check(batch.size() == 1, "Expected one metric for " + label);
+      MetricData metric = batch.iterator().next();
+      check(metric.getName().equals("orders.completed"), "Unexpected metric");
+      SumData<LongPointData> sum = metric.getLongSumData();
+      check(sum.getAggregationTemporality() == mode && sum.isMonotonic(), "Unexpected sum type");
+      check(sum.getPoints().size() == 1, "Expected one order series");
+      LongPointData point = sum.getPoints().iterator().next();
+      check(point.getAttributes().equals(REGION), "Unexpected attributes");
+      long start = TimeUnit.NANOSECONDS.toSeconds(point.getStartEpochNanos());
+      long end = TimeUnit.NANOSECONDS.toSeconds(point.getEpochNanos());
+      System.out.println("metrics " + label + " " + mode + " value=" + point.getValue()
+          + " start=" + start + " end=" + end);
+      check(point.getStartEpochNanos() == TimeUnit.SECONDS.toNanos(startSecond)
+          && point.getEpochNanos() == TimeUnit.SECONDS.toNanos(endSecond),
+          "Unexpected collection interval for " + label);
+      check(point.getValue() == expected, "Unexpected order count for " + label);
+    }
+  }
+
+  private static void metrics() {
+    ProbeClock clock = new ProbeClock();
+    ManualReader delta = new ManualReader(AggregationTemporality.DELTA);
+    ManualReader cumulative = new ManualReader(AggregationTemporality.CUMULATIVE);
+    ManualReader late = new ManualReader(AggregationTemporality.DELTA);
+    try (SdkMeterProvider provider = SdkMeterProvider.builder().setClock(clock)
+        .registerMetricReader(delta).registerMetricReader(cumulative)
+        .registerMetricReader(late).build()) {
+      clock.second = 2;
+      LongCounter orders = provider.get("study").counterBuilder("orders.completed").build();
+      clock.second = 3;
+      orders.add(1, REGION);
+      orders.add(1, REGION);
+      orders.add(3, REGION);
+      clock.second = 4;
+      delta.read("T1", 5, 2, 4);
+      cumulative.read("T1", 5, 3, 4);
+      clock.second = 5;
+      orders.add(4, REGION);
+      clock.second = 6;
+      cumulative.read("T2", 9, 3, 6);
+      delta.read("T2", 4, 4, 6);
+      late.read("T2-first-read", 9, 2, 6);
+    }
+    System.out.println("metrics PASS");
   }
 
   @SuppressWarnings("try") // Scope exists for deterministic close, not for reading its value.
