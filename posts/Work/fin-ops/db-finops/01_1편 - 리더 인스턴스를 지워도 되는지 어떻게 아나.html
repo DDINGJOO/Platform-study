@@ -25,15 +25,29 @@
   <b>1편. Aurora 리더 삭제 전 CloudWatch 판정 기준을 다시 확인한 이유</b> &larr; 지금 이 글
 </div>
 
-<p>Aurora 클러스터에 쓰기를 처리하는 writer 하나와 읽기용 reader 하나가 있었어요. 두 인스턴스는 같은 사양이었고, 각각 같은 비용이 들고 있었습니다.</p>
+<p>읽기 전용 인스턴스에 조회 요청이 초당 3건 가까이 들어와요. 이 인스턴스를 지워도 될까요? 당시 쓰던 Aurora 클러스터에는 쓰기를 맡은 인스턴스(writer)와 읽기 전용 인스턴스(reader)가 하나씩 있었어요. 두 인스턴스는 사양이 같았고 비용도 똑같이 들었죠.</p>
 
-<p>92일치 지표에서 reader의 쓰기는 계속 0이었어요. 읽기 부하도 거의 일정해서 실제 서비스 쿼리를 처리하는지 확인하고, reader를 삭제할 수 있을지 검토했습니다.</p>
+<p>애플리케이션이 DB에 보내는 명령을 쿼리라고 해요. AWS에서 지표를 모아 보는 CloudWatch로 92일치를 살펴봤더니 reader에서 데이터를 바꾸는 쿼리는 줄곧 초당 0건이었고 조회 건수도 거의 일정했어요. 이 조회가 사용자 요청에서 비롯됐는지부터 살펴봤어요. reader를 없앤 뒤에 writer가 부하를 감당할 수 있을지도 따져 봐야 했고요.</p>
 
-<p>삭제 판단을 위해 CloudWatch 지표를 모아 판정표를 만들었어요. 그런데 표를 다시 확인하면서 CPU 기준선, 지표 해상도, 지연 단위를 잘못 해석한 부분을 찾았습니다. 부하가 낮아 보인다는 것만으로 삭제해도 된다고 판단하기는 어려웠어요.</p>
+<p>처음 만든 판정표에선 전부 통과였는데, 다시 계산해 보니 writer의 CPU 사용률이 제가 생각한 것보다 훨씬 기준선에 가까웠어요. 결국 매일 데이터를 모아 한꺼번에 처리하는 배치 작업부터 손보고 삭제 여부는 그 뒤에 판단하기로 했어요.</p>
 
-<h2>1. reader의 일정한 쿼리를 검증 쿼리로 해석했어요</h2>
+<div class="obsv-callout">
+  <div class="obsv-ct">이 글에서 다룰 것</div>
+  <ul>
+    <li>reader에서 누가 조회를 했는지 지표로 알 수 있을까요?</li>
+    <li>판정표에서 전부 통과했는데 왜 삭제를 보류했을까요?</li>
+    <li>writer가 CPU를 얼마나 더 쓸 수 있는지 어떻게 계산할까요?</li>
+    <li>92일치 지표에서 최댓값과 지연 시간은 어떻게 읽어야 할까요?</li>
+    <li>배치를 먼저 손본 뒤에는 뭘 확인할까요?</li>
+    <li>판정표를 다시 만든다면 어떤 근거를 남겨야 할까요?</li>
+  </ul>
+</div>
 
-<p>먼저 reader의 지표 분포를 봤어요. 아래의 p10, p50, p95, p99는 측정값을 작은 순서로 놓았을 때 각각 10%, 50%, 95%, 99% 지점의 값입니다.</p>
+<h2>1. 조회 건수가 일정해도 누가 보낸 쿼리인지는 알 수 없어요</h2>
+
+<p>reader에서 초당 처리한 전체 쿼리 수(Queries)와 조회 쿼리 수(SelectThroughput)를 따로 봤어요. 아래에서 CPUUtilization은 CPU 사용률(%)이고 DMLThroughput은 데이터를 추가하거나 수정하거나 삭제하는 쿼리를 초당 몇 건 처리했는지 나타내요. 각 항목의 단위는 <a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html">AWS의 Aurora 지표 설명</a>에서 확인할 수 있어요.</p>
+
+<p>조회 건수가 얼마나 들쭉날쭉한지 보려고 측정값을 작은 순서로 늘어놓고 비교했어요. 10%, 50%, 95%, 99% 지점의 값을 차례로 p10, p50, p95, p99라고 불러요.</p>
 
 <div class="obsv-code">reader Queries           p10 6.86   p50 6.97   p95 7.25   p99 7.34
 reader SelectThroughput  p10 2.91   p50 2.94   p95 3.01   p99 3.05
@@ -41,9 +55,13 @@ reader CPUUtilization    p10 12.94  p50 13.55  p95 14.18  p99 14.32
 
 reader DMLThroughput     92일 내내  0.00</div>
 
-<p>SELECT 처리량의 p10과 p99 차이는 0.14/초였어요. 시간대에 따른 서비스 사용량이 이 분포에 드러나지 않는다고 보고, 쿼리가 어느 인스턴스로 가는지 설정을 확인했습니다.</p>
+<p>조회 쿼리(SELECT)는 p10이 초당 2.91건, p99가 3.05건이니 차이가 초당 0.14건밖에 안 돼요. 사용자 요청에 따라 조회가 몰리는 시간대가 있을 텐데 왜 차이가 이렇게 작을까요?</p>
 
-<p>커넥션 URL에서 드라이버는 writer와 reader의 접속 주소인 엔드포인트를 둘 다 참조하고 있었어요. 이를 보고 서비스 쿼리는 writer가 처리하고 reader에는 커넥션 풀의 연결 상태 확인 쿼리가 간다고 해석했어요. 다만 두 호스트를 참조하는 URL과 쓰기 0만으로 사용자 SELECT가 없다고 확정할 수는 없어요. 실제 드라이버 라우팅과 SQL 출처, 풀 설정을 대조하는 확인은 남아 있었어요.</p>
+<p>애플리케이션이 DB에 연결할 때 쓰는 URL을 보니 writer와 reader의 접속 주소가 둘 다 들어 있었어요. 그래서 서비스 쿼리는 writer로 가고, reader에는 연결이 살아 있는지 확인하는 쿼리가 주기적으로 간다고 봤죠. DB 연결을 모아 뒀다가 다시 쓰는 커넥션 풀이 이런 확인을 할 수 있거든요.</p>
+
+<p>그런데 사용자가 조회만 해도 쓰기는 0이에요. 접속 주소가 두 개라는 것만으로는 어느 쪽에서 SELECT를 처리했는지 알 수 없어요.</p>
+
+<p>그럼 연결 확인용 쿼리인지 어떻게 구별할까요? 먼저 애플리케이션과 DB를 연결해 주는 프로그램인 DB 드라이버가 연결을 어떻게 나눴는지 살펴봐야 해요. DB에 내릴 명령은 SQL이라는 언어로 써요. 커넥션 풀이 연결을 확인할 때 쓰는 SQL과 reader에서 실제로 실행된 SQL을 대조해 봐야 해요. 누가 reader에 그 쿼리를 보냈는지도 확인해야 하고요. 당시에는 거기까지 확인하지 못했어요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 265" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -55,44 +73,42 @@ reader DMLThroughput     92일 내내  0.00</div>
     <g stroke-linecap="round" stroke-linejoin="round">
       <path d="M28 92 C 78 89, 128 94, 176 90 C 179 114, 178 136, 177 159 C 128 162, 78 158, 30 160 C 27 136, 28 114, 28 92 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
       <text x="102" y="122" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#2f2c26">애플리케이션</text>
-      <text x="102" y="145" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">풀 구성 가정</text>
+      <text x="102" y="145" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">커넥션 풀</text>
 
       <path d="M182 116 C 260 104, 330 96, 408 88" fill="none" stroke="#3d3a34" stroke-width="2.4" marker-end="url(#arrA)"/>
-      <text x="292" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">서비스 쿼리 가정</text>
+      <text x="292" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">서비스 쿼리로 추정</text>
 
       <path d="M182 138 C 260 152, 330 162, 408 172" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="1 7" marker-end="url(#arrA)"/>
-      <text x="292" y="192" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">검증 쿼리 가설</text>
+      <text x="292" y="192" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">연결 확인용으로 추정</text>
 
       <path d="M414 54 C 494 51, 574 56, 664 52 C 667 74, 666 92, 665 112 C 574 115, 494 111, 416 113 C 413 92, 414 72, 414 54 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.8"/>
       <text x="539" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#2e6b41">writer</text>
-      <text x="539" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">SELECT 3/s + DML 0.5/s</text>
+      <text x="539" y="101" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">읽기와 쓰기 처리</text>
 
       <path d="M414 142 C 494 139, 574 144, 664 140 C 667 162, 666 180, 665 200 C 574 203, 494 199, 416 201 C 413 180, 414 160, 414 142 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.8"/>
       <text x="539" y="168" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">reader</text>
-      <text x="539" y="189" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">DML 0.00  ·  92일</text>
+      <text x="539" y="189" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">92일간 DML 초당 0건</text>
 
       <path d="M30 232 C 240 228, 460 236, 668 231" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
-      <text x="350" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">실제 SQL·라우팅 대조는 미완료</text>
+      <text x="350" y="256" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">reader에 누가 어떤 SQL을 보냈는지는 확인하지 못했어요</text>
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 1. URL과 지표로 세운 쿼리 경로 가설. 실제 서비스 쿼리의 전체 경로를 확인한 결과는 아니에요</div>
+<div class="obsv-figcap">그림 1. 서비스 쿼리와 연결 확인용 쿼리가 어디로 갔을지 추정해 봤어요</div>
 
-<h2>2. 판정표의 기준선에는 근거가 없었어요</h2>
+<h2>2. 전부 통과했지만 그 기준으로 왜 안전하다고 봤는지 설명할 수 없었어요</h2>
 
-<p>CloudWatch에서 writer와 reader의 측정값을 나눠 보고, 월별 추세와 분위수, 최댓값도 따로 정리했어요. 문제는 측정값에 안전 여부를 판단할 기준을 붙이는 과정에 있었습니다.</p>
+<p>writer와 reader를 나눠서 월별 추세와 p99, 최댓값을 정리했어요. 표 오른쪽에는 각 항목을 어디까지 허용할지 적었죠.</p>
 
-<p>판정표의 오른쪽 열에는 CPU 70% 미만, 크레딧 500 초과, 커넥션 1500 미만, 지연 50ms 미만이라고 적었어요. 모든 항목을 통과로 표시했지만, 이 기준값들은 근거를 확인하지 않고 제가 정한 숫자였습니다.</p>
+<p>CPU 사용률은 70% 미만, DB 연결 수는 1500개 미만, 쓰기 지연 시간은 50ms 미만이면 통과로 봤어요. CPU를 더 쓸 수 있는 여유분을 나타내는 크레딧도 500개 넘게 남아 있으면 충분하다고 봤고요.</p>
 
-<p>표에 빈칸을 두기 싫어서 넣은 기준이었어요. 그런데 삭제해도 되는지를 판단하려면 현재 측정값과 비교할 기준에 근거가 있어야 합니다. 그 근거를 확인하지 않은 채로는 그래프가 낮아 보인다는 인상을 넘어서기 어려웠어요.</p>
-
-<p>기준값과 해석을 하나씩 다시 확인했어요. 그중 세 가지는 같은 문서의 다른 수치와 맞춰 보거나 단위와 집계 조건을 확인했어야 할 오류였습니다.</p>
+<p>그런데 왜 하필 500개일까요? 표에 빈칸을 두기 싫어서 제가 임의로 넣은 숫자였어요. 나머지 기준도 마찬가지였죠. reader를 지우고도 여유가 있을지 따져 보려면 우선 이 사양에서 CPU를 얼마나 쓰면 크레딧이 줄어드는지부터 알아야 했어요.</p>
 
 <h2>3. CPU 베이스라인은 30%가 아니라 20%였어요</h2>
 
-<p>버스터블 인스턴스(t 계열)는 CPU 사용량이 정해진 베이스라인보다 낮으면 크레딧을 쌓고, 높으면 크레딧을 소모해요. 부하를 더 받아도 되는지 판단하려면 이 사양의 베이스라인부터 알아야 했습니다.</p>
+<p>당시 쓰던 T 계열 인스턴스는 평소에 CPU를 적게 쓰면 크레딧을 모아 뒀다가 부하가 몰릴 때 쓸 수 있어요. 크레딧을 버는 만큼 쓰는 CPU 사용률을 베이스라인이라고 해요. 이보다 낮게 쓰면 잔량이 상한까지 늘고, 높게 쓰면 모아 둔 크레딧이 줄어들죠.</p>
 
-<p>저는 근거를 확인하지 않고 30%라고 썼어요. 같은 문서에 적어 둔 크레딧 상한과 vCPU 수로 다시 계산하면 다른 값이 나옵니다.</p>
+<p>저는 근거를 확인하지 않고 베이스라인을 30%로 잡았어요. 같은 문서에 적어 둔 크레딧 잔량(CPUCreditBalance)의 상한과 가상 CPU(vCPU) 개수로 검산해 볼까요? <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html">AWS의 CPU 크레딧 계산법</a>에 따라 하루치 적립 한도를 시간당 적립량으로 바꾼 뒤, 가상 CPU를 한 시간 내내 쓸 때 드는 크레딧으로 나눠 봤어요.</p>
 
 <div class="obsv-code">CPUCreditBalance   최대 576   (92일간 min 569.33)
 
@@ -105,7 +121,9 @@ reader DMLThroughput     92일 내내  0.00</div>
 
 베이스라인 = 24 / 120 = 20%</div>
 
-<p>이 사양의 베이스라인은 20%였고, 제가 쓴 30%는 한 단계 위 사양의 값이었어요. 10%p 차이를 반영하니 reader를 제거한 뒤의 크레딧 추정도 달라졌습니다.</p>
+<p>시간당 24개를 벌고 가상 CPU 두 개를 한 시간 내내 100%로 쓰면 120개가 드니 베이스라인은 20%예요. 제가 쓴 30%는 한 단계 위 사양의 값이었어요. 기준선을 10%p 낮추면 같은 CPU 사용률도 달리 읽혀요.</p>
+
+<p>아래는 당시 비교표예요. ‘현재’는 92일 동안 관찰한 writer의 CPU 사용률이고 ‘제거 후’는 reader를 없앴다고 가정한 추정치예요. 오른쪽의 ‘실제’는 베이스라인을 가리켜요.</p>
 
 <div class="obsv-code">                        내 가정(30%)      실제(20%)
 현재 avg 16.4%          여유 있음         여유 3.6%p  (크레딧 만점의 이유)
@@ -113,9 +131,11 @@ reader DMLThroughput     92일 내내  0.00</div>
 제거 후 avg 18~20%      여유 있음         적립이 0에 수렴
 제거 후 p99 23~25%      "베이스라인 아래"  베이스라인 초과 -&gt; 소모</div>
 
-<p>당시에는 "베이스라인 30% 아래를 유지하므로 크레딧 소모가 계속 발생하지 않습니다"라고 적었어요. 베이스라인이 20%라면 같은 추정치로 그 결론을 낼 수 없습니다.</p>
+<p>처음에는 “베이스라인 30% 아래를 유지하므로 크레딧 소모가 계속 발생하지 않습니다”라고 썼어요. 하지만 기준선을 20%로 고치면 삭제 전부터 p99가 20.85%로 기준선을 넘어가요. 삭제 후 예상한 p99도 23~25%였으니 그만큼 CPU를 쓰는 동안에는 크레딧이 줄겠죠.</p>
 
-<p>92일간 크레딧 잔량이 576에서 569까지만 내려갔다는 실측은 남아 있었어요. 관찰한 잔량이 상한 근처를 유지했다는 근거입니다. 다만 reader 제거 후에도 같을지는 별도로 확인해야 해서, 잘못된 베이스라인에 기대어 삭제 가능 여부를 확정할 수는 없었어요.</p>
+<p>그렇다고 p99만 보고 하루 동안 잔량이 얼마나 줄지 계산할 수는 없어요. 표에는 삭제 후 평균이 18~20%라면 크레딧이 거의 쌓이지 않는다고 적었는데, 18%라면 크레딧을 다시 모을 여지가 있어요. 20%일 때는 버는 만큼 쓰고요.</p>
+
+<p>reader가 있던 92일 동안 writer의 평균 CPU 사용률은 16.4%였고 크레딧 잔량은 최저 569.33개에서 최대 576개 사이였어요. 당시에는 reader를 없애면 writer의 CPU 사용률이 2~4%p 오를 거라고 가정했어요. 실측 평균에 이 증가분을 더하면 <b>16.4% + 2~4%p = 18.4~20.4%</b>예요. 표에 적은 20%를 넘어 20.4%까지 오르면 크레딧을 버는 양보다 쓰는 양이 더 많아져요.</p>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 290" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -136,29 +156,29 @@ reader DMLThroughput     92일 내내  0.00</div>
       <text x="660" y="60" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">처음 가정한 30%</text>
 
       <path d="M118 146 C 158 143, 196 149, 234 145 C 237 168, 236 182, 235 198 C 196 201, 158 197, 120 199 C 117 182, 118 164, 118 146 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
-      <text x="176" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">현재</text>
-      <text x="176" y="190" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">avg 16.4%</text>
+      <text x="176" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">삭제 전</text>
+      <text x="176" y="190" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">평균 16.4%</text>
 
       <path d="M300 178 C 344 175, 380 181, 420 177" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arrB)"/>
-      <text x="360" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">리더 제거</text>
+      <text x="360" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">2~4%p 상승 가정</text>
 
       <path d="M462 108 C 512 105, 556 111, 598 107 C 601 132, 600 150, 599 168 C 556 171, 512 167, 464 169 C 461 150, 462 126, 462 108 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.8"/>
-      <text x="530" y="133" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">제거 후</text>
-      <text x="530" y="153" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">avg 18~20%</text>
+      <text x="530" y="133" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">삭제 후 예상</text>
+      <text x="530" y="153" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">평균 18.4~20.4%</text>
 
-      <text x="350" y="272" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">제거 후 평균은 베이스라인에 가까워져요</text>
+      <text x="350" y="272" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">당시 추정으로는 삭제 후 writer 평균이 20%를 넘을 수도 있어요</text>
     </g>
   </svg>
 </div>
 <div class="obsv-figcap">그림 2. 베이스라인을 바로잡으니 제거 후 크레딧 소모를 다시 검토해야 했어요</div>
 
-<h2>4. 92일치 지표의 해상도와 단위를 다시 봤어요</h2>
+<h2>4. 집계 간격은 확인할 수 없었고 쓰기 지연은 10ms였어요</h2>
 
 <p>문서에 이런 문장을 썼어요. "<b>2,208시간 동안</b> p10~p99의 차이가 SELECT 0.14/초입니다."</p>
 
-<p>2,208 = 92 x 24예요. 당시에는 시간당 데이터포인트로 해석했지만, 이 곱셈만으로 실제 반환 개수나 Average 집계를 확인할 수는 없어요. 원래 조회의 Period·Statistics와 원본 시계열을 확보하지 못해 정확한 집계 조건은 확인하지 못했어요.</p>
+<p>92일에 24를 곱하면 2,208시간이죠. 당시에는 한 시간에 값 하나씩 받았다고 생각했는데, 이 계산으로 알 수 있는 건 기간뿐이에요. 몇 초씩 묶어 봤는지(Period), 묶은 값에서 평균과 최댓값 중 무엇을 골랐는지(Statistics)는 당시 조회 조건과 시간순으로 기록한 원본이 없어 확인하지 못했어요.</p>
 
-<p>CloudWatch는 오래된 데이터를 원본 해상도로 보관하지 않아요.</p>
+<p>CloudWatch에서 얼마나 촘촘한 간격으로 값을 볼 수 있는지는 데이터가 얼마나 오래됐느냐에 따라 달라져요. 당시 메모에는 보관 기간까지는 맞게 적었는데, 한 번에 조회하면 간격이 저절로 바뀐다고 잘못 썼어요.</p>
 
 <div class="obsv-code">1분 해상도    15일까지
 5분 해상도    63일까지
@@ -169,61 +189,57 @@ reader DMLThroughput     92일 내내  0.00</div>
  [-------- 1시간 평균 --------][--- 5분 ---][- 1분 -]
   92일 전                    63일 전     15일 전   오늘</div>
 
-<p>위 인용에서 조회 결과가 자동으로 세 구간으로 나뉜다는 설명은 정정해야 해요. 보존 가능한 해상도와 요청한 Period는 다른 조건이에요. GetMetricStatistics는 요청 Period로 집계하며 63일보다 오래된 시작 시각에는 3600초의 배수가 필요해요. 최근 구간을 세밀하게 보려면 별도 조회 조건을 정해야 해요.
-</p>
-<p>집계 조건에 따라 두 가지 해석도 달라져요.</p>
+<p><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricStatistics.html">CloudWatch의 GetMetricStatistics 조회 조건</a>을 보면 요청할 때 집계 간격을 정해요. 조회 시작 시각이 63일보다 더 전이면 3600초의 배수로 지정해야 하죠. 당시에 어떤 API로 조회했는지는 확인하지 못했어요.</p>
 
-<p>첫째, 시간별 평균 중 가장 큰 값을 "절대 최댓값"이라고 부르면 안 됐어요. 1시간 평균 62%만으로는 그 시간 안의 최고 CPU 사용률을 알 수 없습니다. 순간 CPU가 90%까지 올라갔다가 낮아졌어도 평균은 62%일 수 있어요. 따라서 당시 값이 시간별 Average의 최댓값이었다면, 그것을 원래 측정값의 최고점으로 볼 수는 없어요. 실제 Statistic을 확인해야 해요.</p>
+<p>지금 이 API로 같은 기간을 조회한다면 한 번에 받을 수 있는 값이 최대 1,440개라서 기간을 나눠야 해요. 92일치를 1시간 간격으로 받아도 값이 2,208개나 되거든요. 최근 15일간의 CPU 사용률을 1분 간격으로 보려면 하루가 1,440분이니 한 번에 하루치씩 요청하면 돼요.</p>
 
-<p>둘째, reader의 분포가 일정하게 보이는 데에는 집계 간격도 영향을 줄 수 있어요. 1시간 평균에서는 짧은 부하 변화가 잘 드러나지 않습니다. 분포만 보고 서비스 트래픽이 아니라고 단정했던 판단은 근거가 부족했어요.</p>
+<p>제가 당시 ‘절대 최댓값’이라고 부른 수치도 집계 방식을 모르면 그대로 받아들이기 어려워요. 예를 들어 CPU 사용률이 잠깐 90%까지 올랐다가 내려와도 1시간 평균은 62%일 수 있어요. 시간별 평균(Average) 가운데 가장 큰 값이 62%라면, 그 시간에 CPU를 최고 몇 %까지 썼는지는 여전히 몰라요.</p>
 
-<p>reader의 쓰기가 0이라는 측정값과 URL 설정 확인 결과는 남아 있었어요. 하지만 분포 모양까지 별도의 근거로 세기는 어려웠습니다. URL에서 추정한 쿼리 경로와 실제 SQL 출처 확인, 집계된 지표의 해석을 구분해야 했어요.</p>
+<p>reader의 조회 건수도 마찬가지예요. 한 시간씩 평균을 냈다면 잠깐 조회가 몰려도 그래프에 잘 드러나지 않겠죠. 저는 p10과 p99가 가깝다는 이유로 사용자 조회가 없었다고 단정했는데, 이 분포만으로는 알 수 없었어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ WriteLatency의 단위를 잘못 적었어요</div>
-  판정표에 <code>WriteLatency max 0.01ms  vs  기준 50ms</code> 라고 쓰고 "여유 5000배"라며 넘겼어요.<br><br>
-  그런데 CloudWatch의 <code>ReadLatency</code> · <code>WriteLatency</code> 단위는 밀리초가 아니라 <b>초</b>입니다.<br>
-  &bull; 제 해석: 0.01ms = 10마이크로초<br>
-  &bull; 실제 단위로 환산한 값: 0.01초 = <b>10ms</b><br><br>
-  제가 정한 50ms 기준과 비교하면 5000배가 아니라 5배 차이예요. 단위를 고쳐도 표의 통과 표시는 같았지만, 차이의 크기를 잘못 설명하고 있었습니다. 이 비교만으로 50ms라는 기준 자체가 타당해지는 것도 아니에요.
+  <div class="obsv-ct">⚠️ 쓰기 지연 시간은 10ms로, 제가 정한 기준인 50ms의 5분의 1이었어요</div>
+  판정표에는 <code>WriteLatency max 0.01ms</code>라고 쓰고 기준이 50ms니까 “여유 5000배”라고 적었어요. 0.01ms면 10마이크로초죠.<br><br>
+  그런데 <a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html">Aurora의 읽기·쓰기 지연 지표 정의</a>를 보면 디스크에서 한 번 읽거나 쓰는 데 걸린 평균 시간(<code>ReadLatency</code>와 <code>WriteLatency</code>)을 초로 표시해요. 표에 옮긴 0.01은 <b>0.01초, 즉 10ms</b>예요.<br><br>
+  50ms를 10ms로 나누면 5예요. 표에는 여전히 통과로 표시되지만, 애초에 50ms까지 허용해도 되는지는 따로 따져 봐야 해요.
 </div>
 
 <div class="obsv-fig">
   <svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
     <g stroke-linecap="round" stroke-linejoin="round">
       <path d="M32 58 C 140 55, 250 60, 358 57 C 361 82, 360 100, 359 120 C 250 123, 140 119, 34 121 C 31 100, 32 76, 32 58 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
-      <text x="195" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">내가 읽은 값</text>
-      <text x="195" y="107" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">max 0.01 ms = 10 마이크로초</text>
+      <text x="195" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">잘못 읽은 쓰기 지연 시간</text>
+      <text x="195" y="107" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">0.01ms = 10마이크로초</text>
 
       <path d="M376 58 C 484 55, 590 60, 666 57 C 669 82, 668 100, 667 120 C 590 123, 484 119, 378 121 C 375 100, 376 76, 376 58 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6"/>
-      <text x="521" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">실제 단위</text>
-      <text x="521" y="107" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">max 0.01 초 = 10 ms</text>
+      <text x="521" y="84" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">단위를 바로잡은 값</text>
+      <text x="521" y="107" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">0.01초 = 10ms</text>
 
       <path d="M60 156 C 250 152, 460 160, 664 155" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
-      <text x="195" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">잘못 계산한 5000배</text>
-      <text x="521" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">여유 5배</text>
+      <text x="195" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">50ms ÷ 0.01ms = 5,000</text>
+      <text x="521" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">50ms ÷ 10ms = 5</text>
 
-      <text x="350" y="226" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">단위 오류로 차이를 1000배 크게 계산했어요</text>
+      <text x="350" y="226" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">단위를 잘못 읽어 쓰기 지연 시간을 실제의 1,000분의 1로 봤어요</text>
     </g>
   </svg>
 </div>
-<div class="obsv-figcap">그림 3. 초를 밀리초로 잘못 읽어 기준과의 차이를 1000배 크게 계산했어요</div>
+<div class="obsv-figcap">그림 3. 초를 밀리초로 잘못 읽어 쓰기 지연 시간을 실제의 1000분의 1로 봤어요</div>
 
 <h2>5. 배치를 최적화한 뒤 reader 삭제를 판단하기로 했어요</h2>
 
-<p>짧게 부하가 높아지는 구간도 확인해야 했어요. writer Queries(초당 쿼리 수)의 p99는 약 11, 최댓값은 약 102로 차이가 컸어요. 이 값의 집계 Period와 Statistic은 확인하지 못했어요. 처음에는 "1% 미만이니 예외"라고 썼지만, 92일의 1%가 얼마인지 시간으로 계산해 봤어요.</p>
+<p>writer에서 초당 처리한 쿼리 수는 p99가 약 11건인데 최댓값은 약 102건이었어요. 이때도 몇 분씩 묶어 어떤 통계를 냈는지는 확인하지 못했어요. 처음에는 “1% 미만이니 예외”라고 적었다가 92일의 1%가 시간으로 얼마나 되는지 계산해 봤어요.</p>
 
 <div class="obsv-code">92일 x 24시간 x 60분 = 132,480분
 1% = 1,324.8분 = 약 22시간 = 하루 14.4분</div>
 
-<p>1%는 약 22시간이고 하루 평균으로 나누면 약 15분에 해당해요. 이는 전체 기간의 비율을 환산한 규모이며, 높은 부하가 매일 그 시간만큼 지속됐다는 뜻은 아니에요. 당시에는 매일 실행되는 배치와 관련된 부하로 해석했지만, 이 요약 통계만으로 반복 시각이나 원인을 확정할 수는 없어요. 실제 시계열과 배치 로그 대조가 필요했어요.</p>
+<p>약 22시간이에요. 하루에 고르게 나누면 약 15분이나 되죠. 다만 이건 기간의 1%를 분으로 바꾼 값이에요. 매일 15분씩 부하가 몰렸는지, 제가 짐작한 대로 그때 배치가 돌았는지 알려면 쿼리 수가 늘어난 시각을 배치 실행 로그와 맞춰 봐야 해요.</p>
 
-<p>배치 최적화와 인스턴스 축소를 동시에 적용하면, 변경 후 CPU가 예상과 다를 때 어느 변경의 영향인지 구분하기 어려워요. 두 작업을 나누어 진행하기로 했습니다.</p>
+<p>배치가 DB에 보내는 쿼리를 줄이면서 reader까지 없애면 CPU 사용률이 예상과 달라져도 어느 쪽 영향인지 가리기 어려워요. 그래서 두 인스턴스를 그대로 둔 채 배치부터 손보기로 했어요. 쿼리 수와 실행 시간이 실제로 줄었는지부터 확인하려고요.</p>
 
-<p>배치의 부하를 먼저 줄이고, 결과를 확인한 다음 reader 삭제 여부를 판단하기로 했어요. reader를 먼저 제거하면 배치 최적화 효과를 확인하기 전에 인스턴스 용량부터 줄어듭니다. 두 작업 사이의 관찰 기간에는 최근 15일 이내의 1분 해상도 지표를 확인할 계획이었어요. 이미 확보한 92일 추세에 더해 짧은 부하 변화도 살펴보려는 목적이에요. CPU처럼 1분 주기로 제공되는 지표와 5분 주기인 Aurora CPU 크레딧 지표는 나눠 봐야 해요. 15일 넘는 관찰 구간 전체를 분 단위로 보려면 오래된 값이 집계되기 전에 별도로 저장해야 하지만, 그 수집을 실행한 결과는 여기에 포함하지 않았어요.</p>
+<p>잠깐 부하가 몰리는 때를 찾으려고 최근 15일간의 CPU 사용률을 1분 간격으로 살펴볼 계획이었어요. 15일을 넘겨서도 전체 기간을 분 단위로 비교하려면 오래된 값이 집계되기 전에 따로 저장해 둬야 해요. <a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html">Aurora의 CPU 크레딧 잔량</a>은 5분마다 나와서 CPU 사용률처럼 1분 간격으로 볼 수는 없어요. 두 지표를 나란히 보려면 CPU 사용률도 5분씩 묶으면 돼요.</p>
 
-<p>관찰 결과에 따라 삭제 여부를 판단할 수 있도록 당시 통과 조건도 숫자로 적었어요. 크레딧 회복 추세를 주로 보고, CPU와 배치 실행 시간, 쿼리 수를 함께 확인하는 계획이었습니다.</p>
+<p>저는 CPU 사용률이 기준선을 얼마나 오래 넘었는지도 보고 싶었어요. 그래서 매일 배치가 돌 때 크레딧 잔량이 얼마나 줄고 이후에 얼마나 빨리 회복되는지를 가장 먼저 확인하기로 했어요. 배치가 끝난 뒤 24시간 안에 잔량이 상한까지 돌아오는 걸 당시 목표로 잡았어요. AWS에서 요금을 매길 때 잔량이 상한까지 회복됐는지를 따지는 건 아니에요. 아래는 그때 세운 계획이에요. 관찰 기간을 정한 근거부터 잘못됐어요. reader를 지운 뒤 writer의 CPU 사용률을 예측할 때 쓴 계산식도 틀렸고요.</p>
 
 <div class="obsv-code">관찰 기간   최소 15일        1분 해상도 보존 한계. 배치 주기 1회 이상 포함
 
@@ -236,15 +252,16 @@ reader DMLThroughput     92일 내내  0.00</div>
 검증 지표   배치 실행 시간 + 쿼리수
             최적화가 실제로 됐는지. 안 줄면 게이트 자체가 무의미</div>
 
-<p>위 인용의 관찰 기간 최소 15일은 당시 계획이에요. 1분 해상도의 보존 한계가 실험의 최소 기간을 정해 주지는 않으므로, 실제 관찰 길이는 배치와 업무 주기를 기준으로 정해야 해요. CPU 보조 산식도 잘못됐어요. writer 평균 15%를 조건으로 reader 흡수분 2~4%p를 단순히 더하면 17~19%예요. 현재 실측 평균 16.4%에 같은 가정을 적용하면 18.4~20.4%가 되므로 두 시나리오를 구분해야 해요. 어느 값도 제거 후 실측이 아니며, 기준선에서 흡수분을 빼는 인용 식으로 통과를 확정할 수는 없어요.
-</p>
-<p>크레딧 잔량을 1차 지표로 고른 이유는 CPU 사용률이 베이스라인을 얼마나 오래 넘었는지 함께 보려는 것이었어요. CPU 사용률의 특정 분위수만 비교하는 대신, 배치 실행 후 크레딧이 감소하고 회복하는 추세를 확인하기로 했습니다.</p>
+<p>우선 15일은 CloudWatch에서 1분 간격의 값을 볼 수 있는 기간이에요. 제가 최소 15일을 지켜보기로 한 건 당시 계획이고, 실제로 며칠을 볼지는 배치가 언제 돌고 업무가 언제 몰리는지에 맞춰 정해야 해요.</p>
+
+<p>표의 계산식대로 베이스라인 20%에서 2~4%p를 빼면 16~18%가 나와요. 표에 적은 17~18%와도 다르죠. 삭제 후 CPU 사용률을 예상하려면 삭제 전 writer의 평균 CPU 사용률에 2~4%p를 더해야 해요.</p>
+
+<p>배치를 손본 뒤 writer의 평균이 목표치인 15%까지 내려간다면 삭제 후 예상치는 <b>15% + 2~4%p = 17~19%</b>예요. 배치를 손보기 전과 달리 4%p가 올라도 기준선 20% 아래예요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 통과 조건을 적용하기 전에 확인할 것</div>
-  일반적인 버스터블 인스턴스 설명에서 나오는 <code>standard</code>와 달리, 여기서 다룬 Aurora T계열은 <code>unlimited</code> 모드예요. 이 상품의 <code>unlimited</code> 동작을 기준으로 크레딧을 해석해야 해요.<br><br>
-  <code>unlimited</code>면 크레딧을 소진한 뒤의 초과 사용분이 요금으로 청구될 수 있어요. 크레딧 조건을 볼 때 성능뿐 아니라 비용도 고려해야 합니다.<br>
-  잔량이 0이라는 이유만으로 CPU가 자동 제한된다고 판단하지 말고, 삭제로 줄어드는 비용과 초과 크레딧 사용 비용을 함께 봐야 해요. 이번 분석에서 초과 요금이 실제 발생했는지는 확인하지 않았어요.
+  <div class="obsv-ct">⚠️ 크레딧이 바닥나면 추가 요금도 따져 봐야 해요</div>
+  당시 사용한 Aurora T 계열은 크레딧을 다 써도 CPU를 더 쓸 수 있는 <code>unlimited</code> 모드였어요. 잔량이 0이 됐다고 곧바로 CPU 사용이 제한된다고 보면 안 돼요.<br><br>
+  <a href="https://aws.amazon.com/rds/aurora/pricing/">AWS의 Aurora CPU 크레딧 요금 안내</a>에 따르면 최근 24시간의 평균 CPU 사용률이 기준선을 넘으면 초과분에 요금이 붙을 수 있어요. reader를 지워서 얼마나 아낄지 계산하려면 같은 기간에 줄어들 인스턴스 요금에서 writer에 추가로 들 크레딧 요금을 빼야 해요. 당시 초과 요금이 실제로 청구됐는지는 확인하지 못했어요.
 </div>
 
 <div class="obsv-fig">
@@ -256,53 +273,54 @@ reader DMLThroughput     92일 내내  0.00</div>
     </defs>
     <g stroke-linecap="round" stroke-linejoin="round">
       <path d="M24 46 C 84 43, 144 48, 202 44 C 205 68, 204 86, 203 104 C 144 107, 84 103, 26 105 C 23 86, 24 64, 24 46 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
-      <text x="113" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">① 배치 최적화</text>
-      <text x="113" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">수요를 줄인다</text>
+      <text x="113" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2f2c26">① 배치 개선</text>
+      <text x="113" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">쿼리 수 감축 계획</text>
 
       <path d="M208 74 C 234 72, 252 76, 274 74" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arrC)"/>
 
       <path d="M282 46 C 344 43, 404 48, 462 44 C 465 68, 464 86, 463 104 C 404 107, 344 103, 284 105 C 281 86, 282 64, 282 46 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.8"/>
-      <text x="372" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">② 15일 관찰</text>
-      <text x="372" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">1분 해상도 · 크레딧 추세</text>
+      <text x="372" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">② 최소 15일 관찰</text>
+      <text x="372" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">CPU 1분 · 크레딧 잔량 5분</text>
 
       <path d="M468 74 C 494 72, 512 76, 534 74" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#arrC)"/>
 
       <path d="M542 46 C 592 43, 630 48, 674 44 C 677 68, 676 86, 675 104 C 630 107, 592 103, 544 105 C 541 86, 542 64, 542 46 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.8"/>
-      <text x="608" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">③ 리더 제거</text>
-      <text x="608" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">공급을 줄인다</text>
+      <text x="608" y="71" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">③ 삭제 여부</text>
+      <text x="608" y="92" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">부하·비용 보고 결정</text>
 
       <path d="M30 148 C 240 145, 460 152, 670 147" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
       <path d="M120 172 C 200 169, 280 174, 356 171" fill="none" stroke="#e5533c" stroke-width="2.2" marker-end="url(#arrC)"/>
-      <text x="238" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">거꾸로 하면</text>
-      <text x="470" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">용량부터 줄어든다</text>
+      <text x="238" y="164" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">리더부터 지우면</text>
+      <text x="470" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">배치 부하는 그대로예요</text>
 
-      <text x="350" y="228" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">변경을 하나씩 넣어야 원인을 가릴 수 있다</text>
+      <text x="350" y="228" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">한 번에 하나씩 바꿔야 부하가 왜 달라졌는지 알 수 있어요</text>
     </g>
   </svg>
 </div>
 <div class="obsv-figcap">그림 4. 배치 최적화 효과를 확인한 뒤 reader 삭제 여부를 판단해요</div>
 
-<h2>6. 판정표에 남겨야 할 확인 항목</h2>
+<h2>6. 판정표에 기준의 출처와 배치 실행 시간도 남겨야 해요</h2>
 
-<p>판정표를 다시 보면서 찾은 오류는 아래 세 가지였어요. 측정값을 옮기는 데 그치지 않고 사양, 집계 조건, 단위를 대조했어야 했습니다.</p>
+<p>마지막에 오류 세 가지를 이렇게 정리했어요. 다시 읽어 보니 두 번째와 세 번째 줄은 오류를 고친 이유까지 잘못 적었어요.</p>
 
 <div class="obsv-code">베이스라인 30%      -&gt; 20%      문서 안의 576 으로 검산 가능했다
 2,208 데이터포인트  -&gt; 1시간    그 숫자 자체가 해상도의 증거였다
 WriteLatency 0.01ms -&gt; 0.01초  10마이크로초는 물리적으로 불가능했다</div>
 
-<p>위 인용의 “2,208개 자체가 해상도의 증거”와 “10마이크로초는 물리적으로 불가능”이라는 설명도 근거가 부족해요. 실제 집계 간격은 조회 조건으로 확인해야 하고, 지연 단위 정정의 근거는 공식 지표 정의예요. 이 지표의 0.01초가 10ms라는 환산을 확인한 것이지 보편적인 최소 지연을 검증한 것은 아니에요.
-</p>
-<p>크레딧 상한과 vCPU 수는 베이스라인 계산을 확인할 단서였어요. 조회 기간과 집계 간격, 지연 지표의 단위도 판정표에 함께 적어야 했습니다. 그래야 수치가 달라졌을 때 같은 조건으로 비교할 수 있어요.</p>
+<p>2,208은 92일을 시간으로 바꾼 숫자라서 실제로 몇 개의 값을 받았는지조차 알 수 없어요. 쓰기 지연을 0.01초로 고친 근거는 AWS가 정한 단위예요. 이 수치로 10마이크로초가 물리적으로 불가능하다고 단정할 근거는 없어요.</p>
 
-<p>기준값을 적었다면 그 값을 어디서 확인했는지도 남겨야 했어요. 이번에는 측정값은 모았지만, 비교 기준의 근거를 확인하는 과정이 빠져 있었습니다.</p>
+<p>같은 조건으로 다시 비교하려면 측정값 옆에 조회 기간과 집계 간격, 통계 방식, 단위를 적어 둬야 해요. 기준값 옆에는 그 숫자를 어디서 가져왔는지 남기고요. 예를 들어 CPU 기준선 옆에 크레딧 상한과 vCPU 수를 적어 두면 사양에 맞게 계산했는지 바로 검산할 수 있죠.</p>
 
-<p>판정표의 지표 여덟 개가 모두 CPU, 메모리, 커넥션 같은 자원 지표였다는 점도 부족했어요. 예를 들어 배치 실행 시간이 40분에서 60분으로 늘면 CPU가 18%라는 이유만으로 통과시켜서는 안 됩니다. 1.5배 느려졌다는 결과를 놓치지 않으려면 애플리케이션에서 배치 실행 시간도 수집해야 해요. 당시 표에는 그 항목이 빠져 있었습니다.</p>
+<p>당시 판정표에는 DB 지표가 여덟 개나 있었는데 정작 배치가 끝나는 데 얼마나 걸렸는지는 빠져 있었어요. 가령 CPU 사용률이 18%여도 배치 실행 시간이 40분에서 60분으로 늘었다면 일을 마치는 데 1.5배나 걸린 셈이에요. 이런 변화를 놓치지 않으려면 애플리케이션에서 잰 배치 실행 시간도 표에 같이 넣어야 해요.</p>
 
 <div class="obsv-summary">
-  <div class="obsv-st2">✍️ reader 삭제 판단에 남은 확인</div>
-  92일치 CloudWatch 지표로 만든 판정표에서 CPU 베이스라인, 집계 해상도, 지연 단위의 해석을 고쳤어요. 당시 크레딧 잔량이 높다는 사실만으로 reader 제거 후의 부하까지 확인한 것은 아닙니다.<br><br>
-  배치를 먼저 최적화한 뒤 크레딧 회복 추세, CPU, 배치 실행 시간과 쿼리 수를 관찰하고 reader 삭제 여부를 판단하기로 했어요. 여기까지는 분석과 통과 조건을 정한 단계이며, reader 삭제 결과를 확인한 단계는 아니에요.
+  <div class="obsv-st2">✍️ reader 삭제는 왜 보류했을까요?</div>
+  reader가 처리한 조회가 전부 연결 확인용인지는 알 수 없었어요. 게다가 writer의 CPU 기준선을 20%로 고쳐 보니, 당시 평균 16.4%에 예상 부하를 더하면 기준선을 넘을 수도 있었죠.<br><br>
+  그래서 배치를 먼저 손보고 쿼리 수와 실행 시간이 줄었는지, writer의 CPU 사용률이 얼마나 내려갔는지, 크레딧이 다시 쌓이는지 확인한 뒤에 삭제 여부를 정하기로 했어요. 당시에는 여기까지 계획만 세웠어요. 삭제 후 부하나 실제 절감액은 알 수 없어요.<br><br>
+  DB 드라이버 설정과 reader에서 실제로 실행된 SQL을 대조하는 일도 남았어요. 배치를 손본 결과만으로는 reader를 지웠을 때 어떤 조회가 writer로 옮겨갈지 알 수 없으니까요.
 </div>
+
+<p><a href="https://dding-shark.tistory.com/495">2편에서는 p99와 최댓값으로 부하가 몰린 시간을 알 수 없는 이유</a>를, <a href="https://dding-shark.tistory.com/496">3편에서는 reader의 조회가 커넥션 풀에서 왔다고 짐작한 근거</a>를 좀 더 자세히 살펴봐요.</p>
 
 </div>
