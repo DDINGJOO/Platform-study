@@ -1,5 +1,5 @@
 <!-- tags: PostgreSQL 트랜잭션, 빌드 식별자, statement_timeout, OpenTelemetry span, EvidenceTimeout -->
-<!-- lead: 메서드 이름이 같다고 이전 빌드의 스팬을 새 빌드에 붙이면 조회에 성공해도 내용은 틀려요. PostgreSQL에 만든 근거 저장소에서 발행 충돌과 롤백, 시간 초과, 허용하지 않은 필드, 이전 빌드의 트레이스를 어떻게 처리하는지 시험했어요. -->
+<!-- lead: 이전 빌드에서 남긴 실행 기록을 두 빌드에 각각 대조해 보니 이전 빌드에만 스팬 5개가 연결됐어요. PostgreSQL에 색인을 저장하다가 실패하거나 조회 도중 시간이 다 됐을 때도 어떤 결과가 남는지 확인했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -114,26 +114,35 @@
   <b>14편. 잘못된 빌드 연결과 저장 실패를 막는 검증</b> &larr; 지금 이 글<br>
 </div>
 
-<p>저장해 둔 분석 결과를 다시 읽어서 성공 응답을 받는 건 어렵지 않아요. 그런데 클래스와 메서드 이름이 같다고 이전 빌드에서 남은 스팬을 새 빌드에 붙이면, 화면은 그럴듯해도 실제로는 다른 코드의 실행 기록을 보게 돼요. 저장하다가 실패해서 호출 관계가 일부만 남아 있으면 다시 시도해서 받은 결과도 믿을 수 없어요.</p>
+<p>이전 빌드에서 실행한 메서드가 새 빌드에도 같은 이름으로 남아 있어요. 새 빌드를 디버깅하다가 그 이름으로 실행 기록을 찾아보면 어떨까요? 클래스와 메서드 이름만 맞춰 보면 예전 코드를 실행한 기록이 새 코드에서 나온 것처럼 보일 수 있어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 트레이스와 스팬</div>메서드 호출이나 외부 통신 같은 작업 한 구간의 기록이 스팬(span)이고, 요청 하나에서 이어진 스팬을 모으면 트레이스(trace)가 돼요.</div>
-<p>제가 만들고 있는 관측성 플랫폼 JJAM-TONG에서는 코드를 분석해서 얻은 메서드 목록과 호출 관계를 색인이라는 JSON으로 묶고, 디버깅할 때 근거로 쓸 수 있게 PostgreSQL에 버전별로 보관해요(13편). 이번에는 이 근거 저장소에 틀린 입력을 넣고 일부러 실패도 내 봤어요. 알고 싶었던 건 <b>빌드가 맞지 않는 기록을 거절하는지, 저장에 실패하면 쓰다 만 데이터가 남지 않는지, 제한 시간이 다 되면 그때까지 확인한 만큼만 답하는지</b>예요.</p>
-<p>저장과 조회가 지켜야 할 규칙(계약)은 DB 없이 검사했고, 실제로 저장하고 읽는 과정은 PostgreSQL에 붙여서 시험했어요. 예전에 남겨 둔 Java 분석 결과도 다시 조회해 봤고요.</p>
+<p>제가 만드는 관측성 플랫폼 JJAM-TONG에서는 코드를 실행하지 않고도 어떤 메서드가 어떤 메서드를 부를 수 있는지 분석해요. 이때 얻은 메서드 목록과 호출 후보를 빌드 정보와 함께 JSON 파일로 묶어요. <a href="https://dding-shark.tistory.com/741">13편</a>에서는 이렇게 만든 색인을 PostgreSQL에 버전별로 저장하는 기능을 만들었어요.</p>
+<p>이번에는 일부러 잘못된 색인을 넣고 저장이나 조회 도중에 실패하도록 해 봤어요. 저장하고 읽을 때 지켜야 할 규칙(계약)은 DB 없이 검사하고, 실제로 어떤 데이터가 남는지는 PostgreSQL에서 확인했어요.</p>
 
-<h2>1. 저장이 충돌하거나 실패했을 때 무엇이 남는지 봤어요</h2>
-<p>색인을 저장소에 올리는 일을 발행이라고 부를게요. 발행자 둘이 같은 분석 실행 ID로 서로 다른 색인을 동시에 보냈을 때 나중에 온 요청이 앞선 내용을 덮어쓰면 안 돼요. 그래서 같은 실행 ID로 저장된 색인이 이미 있으면 두 색인의 해시를 비교해 보고, 다르면 충돌로 거부해요. 색인 원본과 메서드, 호출 관계를 쓰다가 실패했을 때 일부 행만 남아도 안 되니까 한 번 발행할 때 쓰는 내용은 모두 트랜잭션 하나로 묶었어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 트랜잭션 (transaction)</div>DB 변경 여러 건을 한 작업으로 묶는 단위예요. 발행하다가 실패하면 이번에 쓴 원본과 메서드, 호출 관계가 함께 취소(롤백)돼야 처음부터 다시 발행할 수 있어요.</div>
-<p>아래는 시험한 결과예요. 투영은 색인에서 메서드와 호출 관계만 뽑아 만든 조회용 데이터이고, 테넌트는 데이터를 나누는 조직 라벨이에요.</p>
+<div class="obsv-callout"><div class="obsv-ct">이번 글에서 다룰 것</div>
+<ul>
+<li>같은 ID로 서로 다른 색인을 보내거나 저장 도중에 실패하면 무엇이 남을까요?</li>
+<li>조회 시간이 다 되면 이미 찾은 메서드도 버려야 할까요?</li>
+<li>색인에 허용하지 않은 필드가 섞이면 어디서 걸러낼까요?</li>
+<li>이전 빌드의 실행 기록을 새 빌드와 대조하면 어떻게 될까요?</li>
+<li>작은 예제로 어디까지 검증할 수 있을까요?</li>
+</ul></div>
+<h2>1. 같은 ID로 다른 색인을 보내면 거부하고, 쓰다가 실패하면 전부 되돌려요</h2>
+<p>색인을 저장소에 올리는 일을 발행이라고 해요. 같은 조직에서 같은 분석 실행 ID로 색인을 다시 보내면 어떻게 해야 할까요? 무조건 거부하면 같은 내용을 다시 보낼 때도 오류가 나고, 매번 덮어쓰면 전에 저장한 분석 결과가 바뀌어요.</p>
+<p>그래서 일단 색인을 저장해 봐요. 같은 조직에 같은 분석 실행 ID가 이미 있어서 새로 저장하지 못하면 그때 기존 색인의 해시를 읽어 와요. 해시는 색인 내용으로 계산한 요약값이에요. 두 색인의 해시가 같으면 같은 색인을 다시 보낸 걸로 보고 기존 기록을 그대로 둬요. 다르면 충돌로 보고 발행을 거부해요. 또 색인 원본만 남고 메서드나 호출 관계가 빠지는 일이 없도록 셋을 한 트랜잭션에 묶었어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 트랜잭션 (transaction)</div>DB에서 여러 건의 변경을 한꺼번에 확정하거나 취소할 수 있게 묶은 단위예요. 변경을 확정할 때는 커밋하고, 취소할 때는 롤백해요. <a href="https://www.postgresql.org/docs/17/tutorial-transactions.html">PostgreSQL 트랜잭션 설명</a>에서 두 동작을 예제로 볼 수 있어요.</div>
+<p>아래 표의 첫 번째 시험에서는 분석 실행 ID가 같고 내용은 다른 색인 두 개를 동시에 보냈어요. 투영은 색인에서 메서드와 호출 관계만 뽑아 만든 조회용 데이터이고, 테넌트는 데이터를 나누는 조직 라벨이에요.</p>
 <div class="obsv-code">검증 결과
 같은 실행 ID 동시 발행        한 발행자 성공, 다른 발행자 충돌
 관계 저장 뒤 투영 실패        원본·메서드·호출 관계 전체 ROLLBACK
 다른 테넌트 또는 해시 조회    데이터 선택 또는 해시 불일치 거부</div>
 <p>실제 PostgreSQL에서 두 색인을 동시에 발행해 보니 하나만 저장되고 다른 하나는 충돌로 거부됐어요. 롤백은 메서드와 호출 관계까지 다 쓴 다음 커밋하기 전에 일부러 예외를 내서 확인했는데, 원본도 메서드도 호출 관계도 남아 있지 않았어요. 같은 색인을 다시 발행하니 그때는 저장됐고요.</p>
-<p>저장에 성공하는 경우만 보고 저장소가 안전하다고 할 수는 없어요. <span class="obsv-mark">적어도 충돌은 거부하고, 실패하면 전부 롤백해야 잘못된 기록이 새로 생기지 않아요.</span></p>
+<p><span class="obsv-mark">충돌한 뒤에는 먼저 저장한 색인이 그대로 있어야 하고, 새 색인을 쓰다 실패한 뒤에는 이번에 쓴 행이 하나도 없어야 해요.</span> 두 경우에 확인할 데이터가 달라요.</p>
 <div class="obsv-callout"><div class="obsv-ct">⚠️ 테넌트로 데이터를 나눈다고 인증이 되는 건 아니에요</div>저장할 때도 조회할 때도 <code>tenant_id</code>와 실행 ID를 함께 써요. 테넌트 라벨이나 해시를 바꿔서도 조회해 봤는데 라벨에 맞는 데이터만 나왔고, 해시가 맞지 않으면 거부됐어요. 하지만 사용자를 인증하거나 권한을 판정하거나 감사 기록을 남기는 기능은 만들지도 시험하지도 않았어요.</div>
 
 <div class="obsv-fig"><svg class="fm fm-long" viewBox="0 0 700 352" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="같은 실행 ID로 서로 다른 색인을 동시에 발행하면 색인 하나만 저장되고 다른 하나는 충돌로 거부된다. 원본, 메서드, 호출 관계를 다 쓰고 커밋하기 전에 예외가 나면 셋이 함께 롤백된다">
 <defs><marker id="p14-tx-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<text x="30" y="32" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">같은 실행 ID로 서로 다른 색인을 동시에 발행하면</text>
+<text x="30" y="32" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">같은 조직에서 같은 실행 ID로 서로 다른 색인을 동시에 발행하면</text>
 <path d="M30 50 C88.2 47.9,153.8 52.1,212 50 C214.1 65.8,213.4 82.6,212 97 C153.8 99.4,88.2 95.9,30 98 C27.9 82.6,31.4 65.8,30 50 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" stroke-linejoin="round"/>
 <text x="121" y="82" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">한 발행자 · 색인 A</text>
 <path d="M30 118 C88.2 115.9,153.8 120.1,212 118 C214.1 133.8,213.4 150.6,212 165 C153.8 167.4,88.2 163.9,30 166 C27.9 150.6,31.4 133.8,30 118 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" stroke-linejoin="round"/>
@@ -160,11 +169,12 @@
 </svg></div>
 <div class="obsv-figcap">그림 1. 같은 ID로 다른 내용을 동시에 발행하면 하나만 저장돼요. 투영까지 다 썼더라도 커밋하기 전에 예외가 나면 이번에 쓴 내용이 모두 롤백돼요.</div>
 
-<h2>2. 시간이 다 되면 어디까지 확인했는지 구분해서 알려요</h2>
-<p>호출 그래프를 따라가다가 제한 시간이 다 됐다고 해서 이미 방문한 메서드와 호출 관계까지 버릴 이유는 없어요. 그래서 그때까지 찾은 결과를 돌려주면서 상태는 <code>PARTIAL</code>로, 이유는 <code>TIME_BUDGET</code>으로 남겨요. 깊이나 메서드 수, 호출 수가 상한에 걸렸거나 정적 분석에서 빠진 항목이 있을 때도 <code>PARTIAL</code>로 두고 이유를 적어요. 답의 일부가 빠졌는데 성공으로 보이면 안 되니까요. 메서드가 서로를 부르는 순환 호출이 있어도 한 번 방문한 메서드는 다시 따라가지 않아서 탐색이 끝나요.</p>
-<p>반대로 탐색을 시작하기도 전에 시간이 다 될 수도 있어요. 조회를 맡은 코드(그림 2의 reader)가 색인이 있는지 확인하다가 <code>EvidenceTimeout</code>을 받으면, 아직 확인한 게 없으니 시작 메서드가 없다고 답할 수도 없어요. 이럴 때는 <code>UNRESOLVED</code>와 <code>TIME_BUDGET</code>을 돌려줘요.</p>
-<p>시험은 시간 초과가 나는 시점별로 나눠서 했어요. 탐색하다가 취소되는 경우와 색인을 읽다가 취소되는 경우는 실제 DB에서 확인했는데, <code>statement_timeout</code>을 10ms로 줄인 다음 그보다 오래 기다리는 <code>pg_sleep(0.1)</code>을 실행해서 쿼리가 취소되게 만들었어요. 시작 메서드를 확인하기 전에 취소되는 경우는 취소 오류를 흉내 낸 모의 시험으로 봤고요. 탐색 도중에 취소되면 <code>PARTIAL</code>, 나머지 두 경우에는 <code>UNRESOLVED</code>가 나왔어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: statement_timeout</div>SQL 문장 하나가 정해 둔 시간보다 오래 걸리면 PostgreSQL이 그 문장을 취소하게 하는 설정이에요. 애플리케이션이 하던 일 전체가 멈추지는 않으니까 어느 단계에서 취소됐는지 상태로 구분해야 해요.</div>
+<h2>2. 시간이 다 되면 탐색 전에는 판단을 보류하고, 탐색 중에는 찾은 만큼 돌려줘요</h2>
+<p>한 메서드에서 시작해 호출 후보를 따라가다 보면 메서드끼리 어떻게 이어지는지 알 수 있어요. 이 관계를 그린 게 호출 그래프예요. 서로를 부르는 메서드가 있어도 탐색이 끝나도록 한 번 방문한 메서드는 다시 따라가지 않아요.</p>
+<p>탐색 도중에 시간이 다 되면 그때까지 찾은 메서드와 호출 관계를 돌려줘요. 일부만 찾았으니 상태는 <code>PARTIAL</code>, 중단한 이유는 <code>TIME_BUDGET</code>으로 표시해요. 깊이나 메서드 수, 호출 수 제한 때문에 더 살펴볼 항목을 남겨 두고 멈춰도 <code>PARTIAL</code>이 나와요. 분석 단계에서 빠진 항목이 있어도 상태가 같으니 이유까지 함께 봐야 해요.</p>
+<p>그런데 색인이 있는지 확인하는 단계에서 조회 코드(그림 2의 reader)가 시간 초과 오류인 <code>EvidenceTimeout</code>을 받으면 어떨까요? 시작 메서드가 있는지조차 확인하지 못했으니 메서드가 없다고 답하면 틀려요. 이때는 판단할 수 없다는 뜻으로 <code>UNRESOLVED</code>를 돌려주고 이유에 <code>TIME_BUDGET</code>을 남겨요.</p>
+<p>색인을 읽을 때와 호출 그래프를 탐색할 때 쿼리가 취소되면 어떻게 되는지 실제 DB에서 확인했어요. <a href="https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-STATEMENT-TIMEOUT">쿼리 제한 시간(<code>statement_timeout</code>)</a>을 10ms로 줄이고 <code>pg_sleep(0.1)</code>로 100ms를 기다리도록 해서 시간 초과를 유도했어요. 시작 메서드를 확인하기 전에 쿼리가 취소되는 상황은 모의 시험으로 확인했어요. 이때는 실제 DB를 쓰지 않고 쿼리 취소 오류를 흉내 냈어요. 탐색 도중에 취소되면 <code>PARTIAL</code>, 나머지 두 경우에는 <code>UNRESOLVED</code>가 나왔어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: statement_timeout</div><a href="https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-STATEMENT-TIMEOUT">PostgreSQL에서 SQL 문장 하나에 걸어 두는 시간 제한</a>이에요. DB는 시간을 넘긴 문장을 취소하고, 그때까지 찾은 결과를 돌려줄지는 조회 코드에서 정해요.</div>
 <div class="obsv-fig"><svg class="fm fm-long" viewBox="0 0 700 322" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="색인을 확인하다가 시간이 초과되면 UNRESOLVED, 호출 그래프를 탐색하다가 초과되면 그때까지 찾은 결과와 함께 PARTIAL을 돌려준다">
 <defs><marker id="p14-time-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
 <path d="M30 22 C72.2 19.5,119.8 24.5,162 22 C164.5 41.1,163.7 61.4,162 78.8 C119.8 81.7,72.2 77.5,30 80 C27.5 61.4,31.7 41.1,30 22 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" stroke-linejoin="round"/>
@@ -182,7 +192,7 @@
 <path d="M112 150 C250 147,390 153,520 150" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="6 6" marker-end="url(#p14-time-arr)"/>
 <path d="M30 150 C54 149,76 151,100 150" fill="none" stroke="#4a7fb5" stroke-width="5" stroke-linecap="round" pathLength="100" class="jjam14b-p1"/>
 <g class="fm-3"><path d="M104 133 C106 144,103 156,105 167" fill="none" stroke="#b3502f" stroke-width="4" stroke-linecap="round"/><text x="104" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">시간 초과</text><text x="104" y="187" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#b3502f">EvidenceTimeout</text></g>
-<g class="fm-4"><text x="238" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">아직 확인한 것이 없음</text><path d="M530 112 C578 109,632 115,680 112 C683 135.8,682 161,680 182.5 C632 186,578 181,530 184 C527 161,532 135.8,530 112 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.5" stroke-linejoin="round"/><text x="605" y="146" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">UNRESOLVED</text><text x="605" y="169" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">TIME_BUDGET</text></g>
+<g class="fm-4"><text x="238" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">시작 메서드 확인 전</text><path d="M530 112 C578 109,632 115,680 112 C683 135.8,682 161,680 182.5 C632 186,578 181,530 184 C527 161,532 135.8,530 112 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.5" stroke-linejoin="round"/><text x="605" y="146" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">UNRESOLVED</text><text x="605" y="169" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">TIME_BUDGET</text></g>
 <path d="M30 143 C34.2 143,37 146.2,37 150 C37 154.2,33.9 157,30 157 C25.8 157,23 153.8,23 150 C23 145.8,26.1 143,30 143 Z" fill="#b3502f" class="fm-mo jjam14b-d1"/>
 <path d="M468 246 C486 244,502 248,520 246" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="6 6" marker-end="url(#p14-time-arr)"/>
 <path d="M30 246 C168 244,308 248,446 246" fill="none" stroke="#4a7fb5" stroke-width="5" stroke-linecap="round" pathLength="100" class="jjam14b-p2"/>
@@ -198,18 +208,23 @@
 
 <h2>3. 허용하지 않은 필드가 있으면 저장하기 전에 색인을 거부해요</h2>
 <p>요청 본문이나 토큰, SQL, URL, 이벤트, 예외 메시지 같은 내용을 담은 필드가 색인에 섞여 들어오면 안 돼요. 그래서 저장할 필드의 이름과 구조를 허용 목록(allowlist)으로 미리 정해 두고, 목록에 없는 필드가 있으면 색인을 통째로 거부해요.</p>
-<p>호출 관계 안에 허용하지 않은 필드를 끼워 넣거나 소스 파일 경로 자리에 소스 본문을 넣어 봤더니 DB에 쓰기 전에 거부됐어요. CLI에 잘못된 색인을 줬을 때 오류 메시지에 입력 내용이 찍히지 않는 것도 확인했고요. 다만 이 목록으로 비밀 정보를 찾아내지는 못해요. 정해 둔 구조에서 벗어난 필드를 막을 뿐이라 허용한 필드에 민감한 값이 들어 있어도 형식만 맞으면 통과해요.</p>
+<p>호출 관계 안에 목록에 없는 필드를 넣어 보니 DB에 쓰기 전에 색인이 거부됐어요. 소스 파일 경로 자리에 소스 본문을 넣었을 때도 마찬가지였어요. 명령줄 도구(CLI)에 잘못된 색인을 줬을 때 오류 메시지에 입력 내용이 찍히지 않는 것도 확인했고요.</p>
+<p>다만 허용 목록으로 검사하는 건 필드 이름과 값의 형식이에요. 허용한 필드에 민감한 값을 넣어도 형식이 맞으면 통과하니까 비밀 정보를 찾아내는 용도로는 쓸 수 없어요.</p>
 <div class="obsv-callout"><div class="obsv-ct">💡 입력을 막는 것과 접근을 막는 것은 달라요</div>허용 목록으로는 저장할 수 있는 형식을 좁히고, 테넌트 조건을 넣은 SQL로는 다른 테넌트의 행이 조회되지 않게 해요. 하지만 누가 어떤 기록을 볼 수 있는지는 이 둘로 정할 수 없어요. 기업 환경에서 쓰려면 인증·인가와 감사를 따로 검증해야 해요.</div>
 
 <h2>4. 이전 빌드의 트레이스는 새 빌드에 연결되지 않았어요</h2>
-<p>예전에 남겨 둔 Java 분석 결과도 이 저장소에 넣고 다시 조회해 봤어요. 테스트용으로 만든 Java 프로그램(<code>fixture.board</code>)의 두 빌드를 분석한 색인과, 그중 이전 빌드를 실행했을 때 남은 스팬 로그를 썼어요. 이번에 JVM을 새로 띄우거나 업무 요청을 보내지는 않았어요. 저장과 조회는 로컬에서 돌리는 Python 프로그램으로 했고, 기존 Java 라이브러리에는 DB 드라이버를 넣지 않았어요.</p>
+<p>테스트용 Java 프로그램(<code>fixture.board</code>)의 두 빌드에서 만든 색인을 준비했어요. 이전 빌드에서 남긴 스팬 로그를 두 색인에 각각 대조했어요. 이렇게 하면 실행 기록을 그대로 두고 비교할 빌드만 바꿨을 때 결과가 어떻게 달라지는지 볼 수 있어요.</p>
+<p>기존 Java 라이브러리에 DB 드라이버를 넣지 않고 로컬에서 Python 프로그램으로 저장하고 읽었어요. 이번에는 자바 가상 머신(JVM)을 새로 띄우거나 업무 요청을 보내지 않았어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 재조회 (replay)</div>이미 남겨 둔 색인과 로그를 지금의 저장·조회 코드로 다시 읽는 작업이에요. JVM을 새로 띄우는 시험이나 운영 부하 시험을 대신할 수는 없어요.</div>
+<p>아래에서 <code>old</code>와 <code>new</code>는 각각 이전 빌드와 새 빌드의 색인을 가리켜요. 둘째 줄과 셋째 줄을 보면 같은 트레이스의 스팬이 각 색인에 몇 개씩 연결됐는지 알 수 있어요.</p>
 <div class="obsv-code">2 Java builds × 2 analyzers = 4 graph checks
 old build trace: 5 spans -&gt; OBSERVED
 new build trace: 0 spans -&gt; MISMATCH</div>
-<p>첫 줄은 호출 그래프를 비교한 횟수예요. 두 빌드를 정적 분석기 두 개로 분석해 둬서 모두 네 번 비교했어요. 시작 메서드 하나에서 호출을 따라가면 닿는 메서드 목록을 저장소에서 조회하고, 색인 원본의 호출 관계를 별도 코드로 따라가서 목록을 하나 더 구했어요. 두 목록은 네 번 모두 같았어요.</p>
-<p>나머지 두 줄은 이전 빌드에서 남은 트레이스 하나를 두 빌드의 색인과 각각 대조한 결과예요. 이전 빌드에는 스팬 5개가 연결됐고 결과는 <code>OBSERVED</code>였어요. 새 빌드와 대조했을 때는 스팬에 적힌 빌드 식별자가 색인과 달라서 하나도 연결되지 않았고 결과는 <code>MISMATCH</code>였어요. 그래서 메서드 이름이 같아도 이전 빌드의 스팬을 새 코드가 실행된 기록으로 보여 주지 않아요. 빌드 식별자가 같더라도 계측 설정의 해시가 맞지 않으면 스팬을 연결하지 않고요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 빌드 식별자 (build identity)</div>저장소·커밋·빌드·모듈·산출물 정보예요. 스팬의 resource에 적힌 값과 색인에 적힌 값을 대조해서 스팬이 그 빌드에서 나왔는지 가려내요. 다만 원격에서 만든 빌드의 출처가 정말 맞는지는 이 값만으로 알 수 없어요.</div>
+<p>첫 줄에서 센 건 호출 그래프를 비교한 횟수예요. 각 빌드에서 JavaParser와 WALA라는 두 분석기로 찾아 둔 호출 후보를 따라가 봤어요. 저장소에서 <code>Service.list</code>를 시작으로 호출을 최대 네 단계까지 따라가며 어떤 메서드에 도달하는지 조회했어요. 색인 원본에서도 같은 깊이까지 메서드 목록에 있는 호출 대상만 따라가서 양쪽에서 찾은 메서드 집합을 비교했어요.</p>
+<p>두 집합이 네 번 다 같았으니 호출 관계를 빠짐없이 찾았다고 보기 쉬워요. 그런데 공개한 JSON에서 <code>graphChecks</code>를 열어 보면 <b>네 번 모두 상태가 <code>PARTIAL</code>이에요.</b> 저장소에서 원본과 같은 메서드를 찾았어도 원본을 만들 때 분석기가 제외했거나 호출 대상을 알아내지 못한 항목은 남아 있거든요. 이렇게 빠진 항목이 몇 개인지는 분석 전체를 기준으로 집계했어요. 그래서 <code>Service.list</code>에서 출발한 경로에서 어떤 호출이 빠졌는지까지는 알 수 없어요.</p>
+<p>이전 빌드의 색인에는 스팬 5개가 연결돼 <code>OBSERVED</code>가 나왔어요. 반면 스팬에 적힌 빌드 식별자와 새 색인에 적힌 빌드 식별자는 달랐어요. 그래서 새 색인에는 스팬이 하나도 연결되지 않았고 상태는 <code>MISMATCH</code>였어요. 새 빌드가 실행됐는지는 이 결과로 알 수 없어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 빌드 식별자 (build identity)</div>저장소·커밋·빌드·모듈·산출물 정보예요. 스팬을 남긴 프로그램의 정보는 <a href="https://opentelemetry.io/docs/concepts/resources/"><code>resource</code></a>에 담겨요. 여기에 기록한 빌드 식별자를 색인의 빌드 식별자와 대조해요. 다만 원격에서 만든 빌드의 출처가 정말 맞는지는 이 값만으로 알 수 없어요.</div>
+<p>이번 재조회에서는 빌드만 바꿨지만 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/method_evidence/evidence.py#L245-L254">스팬을 연결하는 코드</a>에서는 어떤 실행 정보를 기록할지 정한 계측 설정도 따로 확인해요. 빌드 식별자가 같아도 스팬의 <code>resource</code>에 남은 계측 설정의 해시가 조회할 때 지정한 해시와 다르면 그 스팬은 연결하지 않아요.</p>
 <div class="obsv-fig"><svg class="fm" viewBox="0 0 700 286" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="이전 빌드의 트레이스에 든 스팬 5개는 빌드 식별자가 같은 이전 빌드의 색인에만 연결되고, 식별자가 다른 새 빌드의 색인에는 하나도 연결되지 않는다">
 <defs><marker id="p14-build-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
 <path d="M30 74 C88.2 71,153.8 77,212 74 C215 120.2,214 169.2,212 212.5 C153.8 216,88.2 211,30 214 C27 169.2,32 120.2,30 74 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" stroke-linejoin="round"/>
@@ -235,14 +250,16 @@ new build trace: 0 spans -&gt; MISMATCH</div>
 <p>구현하면서 남긴 검증 기록을 보면 <span class="obsv-mark">계약 검사 9개, PostgreSQL 쪽 시험 17개, 기존 트레이스 연결 기능의 회귀 검사 12개로 모두 38개가 통과했어요.</span> PostgreSQL 쪽 17개에는 실제 SQL을 실행하는 시험뿐 아니라 모의 시험과 CLI 검사도 들어 있어요.</p>
 <p>공개한 재조회 JSON에는 시험 전체의 실행 로그가 아니라 남겨 둔 입력을 다시 읽은 결과가 들어 있어요. PostgreSQL 컨테이너를 재시작한 뒤에 돌린 결과인데, 두 색인 모두 <code>publications.created</code>가 <code>false</code>로 나왔어요. 같은 색인이 이미 저장돼 있어서 다시 발행해도 기존 기록을 그대로 둔 거예요. 하지만 이 JSON만 봐서는 컨테이너를 정말 재시작했는지 알 수 없어요.</p>
 
-<h2>5. 아직 검증하지 않은 것이 남아 있어요</h2>
-<p>지금까지는 처음 만든 PostgreSQL 저장·조회 기능을 작은 입력으로 검증했어요. Neo4j 어댑터는 아직 없고, 규모가 큰 실제 코드를 계속 넣어도 감당할 수 있는지는 확인하지 않았어요. 12편에서 그래프 규모를 비교하며 잰 숫자로 이 저장소의 수용량을 짐작할 수도 없고요. 고가용성과 보존·삭제, 인증·인가·감사도 아직 구현하지 않았어요. 남은 일은 앞으로 검증할 순서대로 표에 적었어요.</p>
+<h2>5. 작은 예제로는 저장소가 부하를 얼마나 견딜지 알 수 없어요</h2>
+<p>이번에 확인한 건 작은 입력을 PostgreSQL에 저장하고 읽을 때 실패를 제대로 구분하는지예요. <a href="https://dding-shark.tistory.com/740">12편</a>에서 그래프 규모를 바꿔 가며 잰 수치로는 큰 프로젝트의 분석 결과를 계속 넣어도 이 저장소가 감당할지 알 수 없어요. 당시에는 Neo4j에 연결하는 코드(어댑터)도 없었고, 장애가 나도 서비스를 이어 가는 고가용성이나 데이터 보존·삭제, 인증·인가·감사 기능도 구현하기 전이었어요. 다음에 검증할 일을 순서대로 정리했어요.</p>
 <div class="obsv-table"><table><thead><tr><th>순서</th><th>앞으로 검증할 항목</th><th>검증하려는 이유</th></tr></thead><tbody>
 <tr><td>1</td><td>실제 Neo4j 어댑터, 조회용 데이터의 반영 지연과 재구축</td><td>DB가 달라져도 같은 계약대로 실패를 구분하는지 봐야 해요.</td></tr>
-<tr><td>2</td><td>더 큰 실제 코드와 계속 이어지는 부하</td><td>작은 테스트용 입력이 통과했다고 수용량이나 운영 성능까지 알 수는 없어요.</td></tr>
+<tr><td>2</td><td>규모가 더 큰 실제 프로젝트의 코드로 부하를 꾸준히 주면서 시험하기</td><td>적은 양의 데이터로 시험해 봐서는 운영 환경에서 얼마나 많은 요청을 얼마나 빨리 처리할 수 있을지 알 수 없어요.</td></tr>
 <tr><td>3</td><td>고가용성, 보존·삭제, 인증·인가·감사</td><td>테넌트 조건과 허용 목록만으로는 운영과 접근 통제 문제를 풀 수 없어요.</td></tr>
-<tr><td>4</td><td>부분 재분석(바뀐 부분만 다시 분석하기), 이름은 같고 인수가 다른 메서드(overload)의 정확한 식별, outbox를 거칠 때의 SDK 문맥(5편)</td><td>이름만 같은 메서드나 갱신된 분석 결과까지 정확히 연결하려면 필요해요.</td></tr>
+<tr><td>4</td><td>바뀐 부분만 다시 분석할 수 있는지 확인해요.<br>이름이 같은 메서드(overload)를 매개변수의 타입이나 개수로 구분할 수 있는지도 봐요.<br><a href="https://dding-shark.tistory.com/733">5편</a>처럼 이벤트를 outbox에 따로 저장했다가 발행할 때도 앱에 넣은 추적용 개발 도구 모음(SDK)이 추적 정보를 이어 가는지 확인해요.</td><td>분석 결과가 바뀌어도 실행한 메서드를 구분하고, 나중에 보낸 이벤트가 어느 요청에서 나왔는지 알아야 해요.</td></tr>
 </tbody></table></div>
 <p>시험 조건과 결과는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/docs/experiments/VERSIONED-EVIDENCE-STORE.md">버전별 근거 저장소 실험 기록</a>에, 코드는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/validation.py">입력 검증 코드</a>와 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/postgres.py">PostgreSQL 어댑터</a>에 있어요. 4절에서 말한 JSON은 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/docs/experiments/versioned-evidence-store-replay.json">보존 근거 재조회 결과</a>에서 볼 수 있어요.</p>
-<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>근거 저장소가 제대로 동작하는지는 저장에 성공했다는 응답만으로 알 수 없어요. 빌드가 맞지 않는 기록을 거절하는지, 쓰다 만 데이터가 남지 않는지, 모르는 것을 모른다고 답하는지까지 봐야 해요.</b><br><br>이번 시험에서는 같은 ID로 서로 다른 색인을 동시에 발행하면 하나만 저장됐고, 커밋하기 전에 실패하면 모두 롤백됐어요. 이전 빌드의 트레이스는 새 빌드에 연결되지 않았고요. 시험 38개가 통과했다는 건 검증 기록에 있는 내용이고, 재조회 JSON에 들어 있는 건 남겨 둔 입력을 다시 읽은 결과예요. Neo4j 어댑터를 만들고 더 큰 실제 코드를 넣어 보는 일, 가용성과 인증·인가는 아직 남아 있어요. 이름은 같고 인수가 다른 메서드(overload)를 정확히 구분하는 문제까지 위 표에 적은 순서대로 검증하려고 해요.</div>
+<p>직접 확인하려면 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/README.md">로컬 실행 안내</a>에 따라 DB를 준비한 뒤 저장·조회 시험을 실행하세요. 4절과 똑같이 재조회하려면 두 빌드의 색인과 이전 빌드의 스팬 로그, 당시 계측 설정의 해시가 필요해요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/a861e7cb1df7d606cd68d73194f8b947b567ad31/tools/evidence_store/verify_local.py">재조회 코드</a>는 <code>fixture.board.Service.list</code>를 찾도록 짰고 원시 로그는 공개 저장소에 없어요. 보관한 입력이 없다면 공개 JSON에서 <code>traceStatuses</code>와 <code>traceSpanCounts</code>를 같은 순서로 짝지어 보세요. 앞쪽이 이전 빌드, 뒤쪽이 새 빌드예요.</p>
+<p>저장소에서 색인 원본과 같은 메서드를 찾았더라도 화면에 원하는 메서드가 보이지 않으면 어디부터 확인해야 할까요? <a href="https://dding-shark.tistory.com/801">15편</a>에서는 화면에서 사라진 메서드를 찾아가 봐요.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div><b>두 빌드에서 메서드 이름이 같아도 이전 빌드의 스팬 5개는 이전 빌드에만 연결됐어요.</b> 저장할 때도 같은 ID로 다른 색인이 들어오면 기존 내용을 그대로 뒀고, 커밋 전에 실패하면 이번에 쓴 행을 전부 되돌렸어요.<br><br>조회 결과를 읽을 때는 상태와 이유를 함께 봐야 해요. 원본과 메서드 목록이 일치한 네 번의 조회도 분석 단계에서 빠진 항목이 있어 모두 <code>PARTIAL</code>이었어요. 당시 검증 기록에는 시험 38개가 통과했다고 나와요. 공개 JSON에서 직접 확인할 수 있는 건 보관해 둔 입력을 다시 읽은 결과예요.</div>
 </div>
