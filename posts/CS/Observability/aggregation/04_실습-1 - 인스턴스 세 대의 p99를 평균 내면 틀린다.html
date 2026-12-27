@@ -1,4 +1,4 @@
-<!-- lead: 인스턴스 세 대의 p99를 평균 낸 값, histogram_quantile로 합친 p99, k6가 잰 실제 p99를 비교했어요. 트래픽 비중에 따라 평균이 절반 아래로도 세 배 위로도 틀린 결과와 Micrometer에서 버킷을 켜면 백분위가 사라지는 이유를 정리했어요. -->
+<!-- lead: 요청을 빠른 순서로 줄 세웠을 때 99% 지점의 응답 시간이 p99예요. 세 대의 p99를 평균 냈더니 전체 요청에서 구한 값의 절반도 안 됐어요. 느린 한 대에 요청을 덜 보내자 이번엔 세 배가 넘었어요. -->
 <!-- tags: p99, histogram_quantile, 백분위 평균, Micrometer, Prometheus histogram -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -36,21 +36,23 @@
   실습-5. 같은 대시보드를 색각 이상의 눈으로 본다
 </div>
 
-<p>서비스 대시보드에 "전체 p99" 패널이 하나 있다고 해 볼게요. 쿼리를 열어 보니 <code>avg(...{quantile="0.99"})</code>예요. 인스턴스마다 자기 p99를 보고하고, 대시보드는 그걸 평균 내서 보여 주고 있었습니다. 숫자는 200ms 근처에서 얌전히 움직이고, 아무도 이상하다고 느끼지 않아요.</p>
+<p>같은 앱을 세 대 띄우고 요청을 골고루 보냈더니 세 대가 각각 계산한 p99의 평균은 202ms였어요. 요청을 보낸 쪽에서 잰 전체 p99는 448ms였고요. 가끔 느려지는 한 대에 요청을 덜 보내면 두 값은 어떻게 달라질까요? 전체 p99는 62ms로 줄었는데 세 대의 평균은 오히려 207ms로 올랐어요.</p>
 
-<p>1편에서 백분위는 합칠 수 없는 완성품이고, 합치려면 버킷을 재료째 보내야 한다고 했습니다. 이번 글은 그 말을 숫자로 확인합니다. 지연 분포가 다른 인스턴스 세 대에 부하를 주고, <b>p99의 평균</b>, <b>버킷을 합쳐 계산한 p99</b>, <b>k6가 모든 요청을 보고 잰 실제 p99</b>를 나란히 놓았어요. 화면과 숫자는 전부 이번에 돌린 결과입니다.</p>
+<p>요청을 응답 시간이 짧은 순서로 늘어놓으면 99% 지점의 값이 99번째 백분위수, 줄여서 <b>p99</b>예요. 대시보드에서 <code style="overflow-wrap:anywhere">avg(...{quantile="0.99"})</code>로 구한 값은 각 인스턴스에서 그 순번에 해당하는 시간을 하나씩 꺼내 평균 낸 거예요. 세 대에 보낸 요청을 한데 모아 줄을 세우면 그 자리에 어떤 요청이 올까요?</p>
+
+<p><a href="https://dding-shark.tistory.com/453">1편에서 다룬 평균의 평균</a>은 인스턴스마다 처리한 요청 수를 알면 바로잡을 수 있어요. 처리 시간을 전부 더해서 전체 요청 수로 나누면 되니까요. 그런데 인스턴스별 p99에 요청 수만큼 가중치를 줘도 응답 시간 구간별로 요청이 몇 건씩 있었는지는 알 수 없어요. 그래서 이번엔 각 인스턴스에서 기준 시간 안에 끝난 요청이 몇 건인지 받아 봤어요. 이렇게 기준 시간별로 누적 건수를 적어 두는 칸을 <b>버킷</b>이라고 해요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; p99 세 개를 평균 내면 실제 p99와 얼마나 차이 나는가?<br>
-  &bull; 트래픽 비중이 바뀌면 그 오차는 어느 방향으로 움직이는가?<br>
-  &bull; 버킷을 합친 p99는 정확한가, 아니면 운이 좋았던 것인가?<br>
-  &bull; 같은 타이머에 백분위와 버킷을 둘 다 켜면 무엇이 나오는가?
+  &bull; 느린 요청이 전체의 3.6%일 때와 0.5%일 때 p99가 어디에 있는지 비교해요.<br>
+  &bull; 같은 시간 기준으로 센 건수를 더해 전체 p99를 구해 봐요.<br>
+  &bull; 한 대만 따로 계산했을 때 p99 추정치가 최장 응답 시간보다도 크게 나온 이유를 살펴봐요.<br>
+  &bull; 앱에서 p99와 버킷을 함께 내보내도록 설정했는데도 p99가 안 보이면 어디를 확인할지도 짚어 봐요.
 </div>
 
-<h2>1. 실습 환경: 빠른 두 대와 가끔 느린 한 대</h2>
+<h2>1. 세 대 중 한 대에서만 가끔 응답을 늦췄어요</h2>
 
-<p>스프링 부트 앱 하나를 세 번 띄웁니다. <code>/work</code> 엔드포인트는 요청마다 20~60ms 사이에서 무작위로 잠들었다가 응답해요. 세 번째 인스턴스 <code>app-c</code>에만 환경변수 <code>LAB_SLOW_RATIO=0.1</code>을 줘서, 요청의 10%를 300~500ms로 늦췄습니다. GC가 자주 도는 노드나 이웃 컨테이너가 시끄러운 노드 하나를 흉내 낸 거예요.</p>
+<p>같은 스프링 부트 앱을 세 개 띄우고 부하 테스트 도구인 k6로 <code>/work</code>에 요청을 보냈어요. 보통은 앱에서 20~60ms 사이로 시간을 무작위로 골라 그만큼 기다렸다가 응답해요. <code>app-c</code>에만 환경 변수 <code>LAB_SLOW_RATIO=0.1</code>을 줘서 10% 확률로 300~500ms를 기다리게 했어요. 한 대에서만 가끔 처리가 지연되는 상황을 흉내 냈어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -82,17 +84,17 @@
   <path d="M388 230 C 430 212, 470 184, 500 162" fill="none" stroke="#4a7fb5" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrA1b)"/>
   <path d="M508 112 C 560 110, 620 113, 672 111 C 674 132, 673 160, 672 180 C 620 182, 558 179, 509 181 C 507 160, 508 132, 508 112 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
   <text x="590" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">Prometheus</text>
-  <text x="590" y="158" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">5초마다 긁는다</text>
+  <text x="590" y="158" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">5초마다 수집</text>
   <text x="590" y="174" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">p99 + 버킷</text>
   <text x="590" y="214" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">📊 Grafana가 읽는다</text>
-  <text x="350" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">느린 요청은 전체의 약 3.6%, 전부 app-c 에서 나온다</text>
+  <text x="350" y="290" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">첫 실행에서 300ms를 넘긴 요청은 전체의 3.6%로, 모두 app-c에서 나왔다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 같은 코드 세 대, 느린 꼬리는 한 대에만 있다</div>
+<div class="obsv-figcap">그림 1. 세 대에서 같은 코드를 실행했지만 느린 요청은 한 대에서만 나왔다</div>
 
-<p>세 대가 같은 양을 받으면 느린 요청은 전체의 약 3.3%가 됩니다. 실제 실행에서는 3.6%였어요(아래). 전체 p99는 "빠른 쪽에서 99%째 요청"이니 느린 요청 무리 안쪽 어딘가에 있어야 합니다. 그런데 p99를 셋 평균 내면 빠른 두 대의 60ms가 세 값 중 두 자리를 차지해요. 1편의 "평균의 평균" 함정이 백분위에서 어떻게 나타나는지 보려는 설정입니다.</p>
+<p>세 대가 요청을 똑같이 나눠 받으면 전체의 3분의 1이 <code>app-c</code>로 가요. 그중 약 10%가 느리니 전체로 보면 약 3.3%예요. 첫 실행에서는 전체의 3.6%가 300ms를 넘겼어요. 가장 느린 1%를 빼도 300ms 넘게 걸린 요청이 남아요. 그러니 전체 p99도 300ms를 넘겠죠.</p>
 
-<p>쓴 버전은 아래와 같아요.</p>
+<p>실습 당시에는 아래 버전으로 실행했어요.</p>
 
 <div class="obsv-code">Spring Boot           4.1.1   (Java 21, Micrometer 1.17.1)
 Prometheus            3.15.0
@@ -100,7 +102,7 @@ Grafana               13.2.3
 k6                    2.3.0
 실행 환경             Docker Desktop, Apple M5 Pro</div>
 
-<p>실습 코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/agg-01-percentile-avg">GitHub 저장소의 labs/observability/agg-01-percentile-avg</a>에 있습니다. 다른 실습과 동시에 띄워도 겹치지 않게 호스트 포트를 23000번대로 잡았어요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/agg-01-percentile-avg">실습 코드와 실행 안내</a>를 받아서 아래 순서대로 실행해 보세요. 다른 실습과 겹치지 않게 포트는 23000번대를 썼어요. 앱 세 대가 뜨면 지표를 수집하는 Prometheus에서 세 대가 다 보이는지 확인한 뒤 부하를 주세요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/observability/agg-01-percentile-avg
@@ -108,9 +110,9 @@ docker compose up -d --build
 docker compose --profile load run --rm load     # 초당 60건, 3분, 세 대에 차례로
 # Grafana: http://localhost:23000 → 대시보드 「실습-1 p99 평균 vs 버킷 합산」</div>
 
-<h2>2. 버킷을 켜자 p99가 사라졌다</h2>
+<h2>2. 같은 타이머에 버킷을 켜니 p99가 출력에서 빠졌어요</h2>
 
-<p>처음에는 스프링 부트의 자동 타이머 <code>http.server.requests</code> 하나에 두 가지를 다 켰어요. 인스턴스가 직접 계산하는 p99와, 백엔드가 합칠 수 있는 버킷입니다.</p>
+<p>스프링 부트에서 HTTP 요청을 처리하는 데 걸린 시간은 <code>http.server.requests</code>라는 타이머로 자동으로 재요. 처음에는 이 타이머 하나로 앱이 계산한 p99와 구간별 건수를 함께 보려고 아래처럼 설정했어요. 저장소에는 두 값을 따로 재도록 고친 설정이 들어 있어요.</p>
 
 <div class="obsv-code">management:
   metrics:
@@ -122,10 +124,10 @@ docker compose --profile load run --rm load     # 초당 60건, 3분, 세 대에
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 클라이언트 백분위 (client-side percentile)</div>
-  앱 프로세스 안에서 최근 요청들의 분포를 들고 있다가 p99 같은 값을 직접 계산해 내보내는 방식입니다. Prometheus에는 <code>quantile="0.99"</code> 라벨이 붙은 숫자 하나로 도착해서, 다른 인스턴스 값과 다시 합칠 재료가 남지 않아요.
+  여기서 클라이언트는 요청을 보낸 k6가 아니라 지표를 내보내는 앱 쪽을 가리켜요. 앱 안에서 최근 요청의 p99를 계산하면 Prometheus에는 <code>quantile="0.99"</code>라는 표시가 붙은 값 하나만 넘어가요.
 </div>
 
-<p>그런데 <code>/actuator/prometheus</code>를 열어 보니 <code>quantile</code> 줄이 하나도 없었습니다. 버킷 줄과 <code>_count</code>, <code>_sum</code>, <code>_max</code>만 있었어요. 버킷 설정만 끄고 다시 띄우자 그제야 나왔습니다.</p>
+<p>그런데 앱에서 지표를 내보내는 주소인 <code>/actuator/prometheus</code>를 열어 보니 <code>quantile</code>이 한 줄도 없었어요. 버킷과 <code>_count</code>, <code>_sum</code>, <code>_max</code>만 보이고 경고도 없었어요. 버킷 설정만 끄고 앱을 다시 띄웠더니 그제야 p99가 나왔어요.</p>
 
 <div class="obsv-code"># 버킷을 켰을 때
 # TYPE http_server_requests_seconds histogram
@@ -137,14 +139,16 @@ http_server_requests_seconds_count{...,uri="/work"} 1
 # TYPE http_server_requests_seconds summary
 http_server_requests_seconds{...,uri="/work",quantile="0.99"} 0.082837504</div>
 
-<p>원인은 Micrometer의 Prometheus 레지스트리 코드에 있었어요. Micrometer 1.13부터 쓰는 새 레지스트리(<code>io.micrometer.prometheusmetrics.PrometheusMeterRegistry</code>)는 타이머에 버킷이 하나라도 있으면 Prometheus의 histogram 타입으로 내보내고, <b>버킷이 없을 때만</b> summary 타입으로 만들면서 quantile 값을 넣습니다. 한 이름이 histogram이면서 summary일 수는 없으니, 버킷을 켜는 순간 앱이 계산한 백분위는 조용히 빠져요. 설정 오류 경고도 없었습니다. 1.12까지 쓰던 예전 레지스트리 소스에는 "Prometheus는 한 지표가 histogram이면서 summary여도 거부하지 않는다"는 주석과 함께 quantile 줄과 버킷 줄을 같이 내보내는 코드가 있었어요. 버전을 올리면서 동작이 바뀐 겁니다.</p>
+<p>앱에서 지표를 수집하는 라이브러리인 Micrometer가 Prometheus 형식으로 값을 내보내는 코드를 찾아봤어요. 1.12까지 쓰던 레지스트리에는 같은 지표에 버킷과 백분위가 함께 있어도 Prometheus가 거부하지 않는다는 주석이 있었고, 실제로 둘 다 내보냈어요.</p>
+
+<p><a href="https://github.com/micrometer-metrics/micrometer/wiki/1.13-Migration-Guide">Micrometer 1.13에서 도입한 새 레지스트리</a>에서는 버킷이 하나라도 있으면 <code>histogram</code> 형식으로 내보내요. 이 형식에는 <code>quantile</code>을 넣을 수 없어요. 그래서 이번 설정에서는 버킷을 꺼야 <code>summary</code> 형식으로 p99가 나왔어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: Prometheus의 summary와 histogram</div>
-  지연 분포를 내보내는 두 가지 지표 타입입니다. summary는 앱이 계산한 백분위 값(<code>quantile</code> 라벨)을 보내고, histogram은 "이 시간 이하가 몇 건"인 누적 버킷(<code>le</code> 라벨)을 보내요. 여러 인스턴스를 합칠 수 있는 쪽은 histogram입니다.
+  <code>summary</code>에서 <code>quantile="0.99"</code> 옆에 적힌 값은 앱이 계산한 시간이에요. 반면 이번에 쓴 <code>histogram</code>에서 <code>le="0.001"</code>이 붙은 줄은 0.001초 이하로 끝난 요청이 몇 건인지 알려 줘요. 이처럼 같은 경계까지 센 누적 건수는 세 대의 값을 더할 수 있어요.
 </div>
 
-<p>그래서 비교용 p99는 <code>lab.work</code>라는 타이머를 따로 만들어, 같은 요청에서 잠드는 구간만 따로 재게 했어요. 자동 타이머에는 버킷만, <code>lab.work</code>에는 클라이언트 p99만 켰습니다.</p>
+<p>두 값을 나란히 보려고 <code>lab.work</code>라는 타이머를 따로 만들었어요. <code>lab.work</code>로는 앱이 응답하기 전에 일부러 기다린 시간만 재서 p99를 구했어요. 자동 타이머로는 HTTP 요청을 처리하는 데 걸린 시간을 재서 버킷으로 내보냈어요.</p>
 
 <div class="obsv-code">management:
   metrics:
@@ -154,16 +158,24 @@ http_server_requests_seconds{...,uri="/work",quantile="0.99"} 0.082837504</div>
       percentiles:
         lab.work: 0.99                # 앱이 계산한 p99: 합칠 수 없다</div>
 
-<p>출력을 보다가 하나 더 걸렸어요. 설정에는 <code>http.server.requests</code>라고만 썼는데, 진행 중인 요청을 재는 <code>http.server.requests.active</code>(LongTaskTimer)에도 버킷 29줄이 따라 나왔습니다. 스프링 부트는 미터 이름을 점 단위로 하나씩 잘라 가며 맞는 설정을 찾기 때문이에요. <code>http.server.requests.active</code>에 대한 설정이 없으면 <code>http.server.requests</code>의 설정을 씁니다. 이름 앞부분이 같은 미터가 있다면 버킷 수가 그만큼 같이 늘어요.</p>
+<p>설정에 적지 않은 <code style="overflow-wrap:anywhere">http.server.requests.active</code>에도 버킷이 29줄 나왔어요. 아직 끝나지 않은 요청을 재는 타이머(LongTaskTimer)예요. 스프링 부트는 지표 이름에 딱 맞는 설정이 없으면 끝에서부터 점으로 구분한 이름을 하나씩 빼고 다시 찾아요. 그래서 <code>.active</code>를 뺀 <code>http.server.requests</code>의 설정이 여기에도 적용됐어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: 대시보드의 quantile 패널이 비어 있다면</div>
-  Micrometer 1.13 이상(스프링 부트 3.3 이상)으로 올린 뒤 <code>{quantile="0.99"}</code> 패널이 빈칸이 됐다면, 같은 타이머에 <code>percentiles-histogram</code>이 켜져 있는지 확인해요. 버킷을 켰다면 패널 쿼리를 <code>histogram_quantile</code>로 바꾸는 게 맞습니다. 버킷 없이 백분위만 쓰던 타이머는 그대로 나와요.
+  Micrometer 1.13 이상(스프링 부트 3.3 이상)에서 새 레지스트리로 바꾼 뒤 <code>{quantile="0.99"}</code> 패널이 비었다면 같은 타이머에 <code>percentiles-histogram</code>을 켰는지 먼저 보세요. 백분위만 켰다면 기존 쿼리를 쓰고, 버킷이 나온다면 아래처럼 건수로 p99를 추정하는 <code>histogram_quantile</code> 함수를 써요.
 </div>
 
-<h2>3. 세 대가 같은 양을 받을 때: 평균은 실제의 절반이 안 됐다</h2>
+<h2>3. 요청을 고르게 나눠도 p99의 평균은 전체 p99의 절반에 못 미쳤어요</h2>
 
-<p>k6로 초당 60건을 3분 동안 세 대에 차례로 보냈습니다. 10,801건이 나갔고, 인스턴스마다 3,600건 안팎(app-a 3,601건)을 받았어요. 300ms를 넘은 요청은 392건(전체의 3.6%)이었고 전부 <code>app-c</code>에서 나왔습니다. 부하가 끝난 시각에 Prometheus에서 값을 읽었어요.</p>
+<p>k6로 초당 60건씩 3분 동안 보냈더니 총 10,801건이었어요. 당시 기록을 보면 한 대에 3,600건 안팎이었고 <code>app-a</code>가 3,601건을 받았어요. 지금 실습 코드에서는 반복 번호가 0이거나 3의 배수일 때 <code>app-c</code>로 보내요. 0번부터 10,800번까지 빠짐없이 실행하면 <code>app-c</code>가 3,601건을 받아요.</p>
+
+<p>당시 응답에 300ms가 넘게 걸린 392건은 전부 <code>app-c</code>에서 나왔어요. 전체 요청으로 나누면 3.6%예요.</p>
+
+<p>부하가 끝난 시각에 Prometheus에서 값을 읽었어요. 앱마다 버퍼 3칸을 돌려 쓰면서 최근 2분 동안 일부러 기다린 시간으로 p99를 구해요. 버킷을 합산할 때는 직전 3분 동안 서버가 HTTP 요청을 처리한 시간을 봤어요.</p>
+
+<p>표의 ‘실제 p99’는 k6가 3분 동안 보낸 전체 요청의 <code>http_req_duration</code>에서 읽은 <code>p(99)</code>예요. <a href="https://grafana.com/docs/k6/latest/using-k6/metrics/reference/#http">k6는 요청을 보내기 시작해서 응답을 다 받을 때까지</a> 재요. 재는 구간과 집계 시간이 다르니 표에 나온 차이를 전부 평균 탓으로 돌릴 수는 없어요.</p>
+
+<p>두 번째 실행과 직접 비교하려면 첫 실행의 <code>out/raw.csv</code>를 다른 이름으로 보관해 두세요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/aggregation/images/lab-01/dashboard-run1.png" alt="Grafana 대시보드 두 패널. 위는 인스턴스별 p99로 app-a와 app-b가 59.8ms, app-c가 485ms다. 아래는 p99 평균 202ms, 최댓값 485ms, 버킷 합산 446ms 세 선이다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
@@ -177,25 +189,27 @@ p99 세 개의 최댓값 max(...)               485.5 ms    +8%
 버킷 합산 p99     histogram_quantile [3m] 447.8 ms    -0.1%
 실제 p99          k6, 10,801건 전체        448.3 ms</div>
 
-<p>표의 버킷 합산 값은 부하 구간 3분 전체를 창으로 잡아 다시 계산한 것이고, 그래프 선은 1분 창이라 범례의 마지막 값(446ms)과 조금 달라요.</p>
+<p>Grafana 그래프에서는 매 시점 직전 1분 동안의 버킷으로 p99를 구해요. 그래서 마지막 값이 446ms예요. 표에서는 k6로 부하를 준 3분에 맞춰 다시 계산했더니 447.8ms가 나왔어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: histogram_quantile</div>
-  Prometheus 함수입니다. 버킷별 누적 건수를 받아서, 원하는 백분위가 어느 버킷에 떨어지는지 찾고 그 버킷 안을 직선으로 나눠 값을 추정해요(선형 보간: 버킷 안에 값이 고르게 퍼져 있다고 보고 비례로 위치를 정하는 계산). <code>sum by (le)</code>로 인스턴스의 버킷을 먼저 더해 넣으면 전체 요청의 백분위가 됩니다.
+  <code>sum by (le)</code>로 경계가 같은 버킷끼리 건수를 더해요. 그런 다음 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile">Prometheus의 histogram_quantile</a>로 누적 건수가 전체의 99%에 이르는 구간을 찾아요. 구간 안에서는 응답 시간이 고르게 퍼져 있다고 보고 순번에 비례해서 시간을 추정해요. 이 계산을 선형 보간이라고 해요.
 </div>
 
-<p>평균은 201.7ms로 실제 p99 448.3ms의 절반도 안 됐어요. 사용자 100명 중 1명이 450ms 가까이 기다리는데, 대시보드는 200ms라고 말한 셈입니다. 빠른 두 대의 60ms가 느린 한 대의 485ms를 끌어내린 결과예요. 세 숫자에는 각 인스턴스가 몇 건을 처리했는지도, 꼬리가 얼마나 두꺼운지도 남아 있지 않아서 이 계산을 바로잡을 방법이 없습니다.</p>
+<p><b>전체 요청의 p99는 448.3ms였는데 세 대의 p99를 평균 내니 201.7ms였어요.</b> 약 60ms가 두 번, 약 485ms가 한 번 들어가니까요. 세 대가 비슷한 건수를 처리했으니 요청 수만큼 가중치를 줘도 결과는 거의 같아요. 이렇게 평균을 낼 때는 300ms를 넘긴 요청이 392건이었다는 사실을 따로 반영하지 않아요.</p>
 
-<p>최댓값 485.5ms는 실제보다 8% 높았어요. 이번처럼 느린 인스턴스가 3분의 1을 받는 경우에는 "제일 나쁜 인스턴스의 p99"가 그럴듯한 상한이 됩니다. 1편에서 말한 범위, 곧 "전체 p99는 가장 작은 p99와 가장 큰 p99 사이"가 그대로 성립했어요. 59.8ms와 485.5ms 사이에 448.3ms가 있습니다.</p>
+<p>가장 큰 p99인 485.5ms를 쓰면 어떨까요? 이번엔 전체보다 8% 높았어요. 1편에서 같은 기준으로 잰 전체 p99는 인스턴스별 p99의 최솟값과 최댓값 사이에 있다고 했어요. 여기서도 448.3ms는 59.8ms와 485.5ms 사이에 있었어요. 다만 앱과 k6가 잰 구간이 달라서 두 값을 비교할 때는 그 차이도 감안해야 해요.</p>
 
-<h2>4. 느린 인스턴스가 5%만 받으면: 평균이 이번엔 세 배 높았다</h2>
+<h2>4. 느린 한 대에 5%만 보내니 평균이 전체 p99의 세 배를 넘었어요</h2>
 
-<p>평균이 늘 낮게 나온다면 "평균보다 조금 높게 보면 된다"로 넘어갈 수도 있어요. 그래서 트래픽 비중만 바꿔 한 번 더 돌렸습니다. 앱을 재시작해 클라이언트 백분위 창을 비운 뒤, 20건 중 1건만 <code>app-c</code>로 보냈어요.</p>
+<p>이번에는 <code>app-c</code>에 보내는 비중만 줄였어요. 먼저 앱을 다시 띄워서 각 앱이 p99를 계산할 때 쓰던 이전 기록을 비웠어요. 그다음 <code>C_EVERY=20</code>으로 바꿔 20건 중 1건만 <code>app-c</code>로 보냈어요.</p>
+
+<p>아래 명령은 한 줄씩 실행하세요. 첫 줄을 실행해 앱을 다시 띄운 뒤 로컬 Prometheus의 수집 대상 목록을 여세요. 기본 포트를 쓰면 주소는 <code style="overflow-wrap:anywhere">http://localhost:23090/targets</code>예요. 앱 세 대 모두 마지막 수집 시각이 재시작 이후이고 상태가 <code>UP</code>인지 확인하세요. 그때 두 번째 줄로 부하를 주고, 끝나면 k6의 <code>http_req_failed</code>에서 실패한 요청이 있었는지도 확인하세요.</p>
 
 <div class="obsv-code">docker compose restart app-a app-b app-c
 docker compose --profile load run --rm -e C_EVERY=20 load</div>
 
-<p>10,801건 중 <code>app-c</code>가 541건을 받았고, 300ms를 넘은 요청은 54건(0.5%)이었습니다. 느린 요청이 1%보다 적으니 전체 p99는 빠른 쪽 분포 안에 있어야 해요.</p>
+<p>전체 10,801건 중 <code>app-c</code>가 받은 요청은 541건이었어요. 세 대를 통틀어 300ms를 넘긴 요청은 54건으로 전체의 0.5%였어요. 이번엔 느린 요청을 다 빼도 전체의 99%가 넘게 남으니 p99는 빠른 쪽에 있어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/aggregation/images/lab-01/dashboard-run2.png" alt="두 번째 실행의 비교 패널. p99 평균 207ms, 최댓값 502ms, 버킷 합산 61.3ms" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
@@ -209,16 +223,16 @@ p99 세 개의 최댓값 max(...)               502.3 ms   +714%
 버킷 합산 p99     histogram_quantile [3m]  61.4 ms    -0.5%
 실제 p99          k6, 10,801건 전체         61.7 ms</div>
 
-<p>표는 이번에도 3분 창으로 다시 계산했고, 그래프 범례(61.3ms)는 1분 창 값이에요. 인스턴스별 p99는 첫 실행과 거의 같아요. 각 인스턴스 안의 분포는 바뀌지 않았으니까요. 그런데 실제 p99는 448ms에서 62ms로 내려갔고, 평균은 207ms로 오히려 조금 올랐습니다. <span class="obsv-mark">p99의 평균은 트래픽 비중을 모르기 때문에, 틀리는 방향조차 정해져 있지 않습니다.</span> 첫 실행에서는 절반 아래로, 두 번째에서는 세 배 위로 틀렸어요. 최댓값도 상한 노릇만 할 뿐, 두 번째 실행에서는 실제의 8배였습니다.</p>
+<p>이번에도 그래프의 마지막 값 61.3ms는 직전 1분, 표의 61.4ms는 3분 동안의 버킷으로 구했어요. k6에서 본 전체 p99도 448ms에서 62ms로 줄었어요. 그런데 세 대의 p99를 평균 낼 때는 요청을 5%만 받은 <code>app-c</code>가 여전히 3분의 1을 차지해요. <span class="obsv-mark">전체 p99가 줄었는데도 평균은 202ms에서 207ms로 올랐어요.</span></p>
 
-<p>두 실행을 한 줄에 놓으면 이렇습니다.</p>
+<p>가장 큰 p99를 고르면 차이가 더 벌어져요. 첫 실행에서는 전체보다 8% 높았는데 이번에는 전체의 약 8배였어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 270" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
   <path d="M60 80 C 220 79, 420 81, 650 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round"/>
   <path d="M60 200 C 220 199, 420 201, 650 200" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round"/>
-  <text x="60" y="30" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">실행 1. 세 대가 같은 양 (느린 요청 3.6%)</text>
-  <text x="60" y="150" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">실행 2. app-c 가 5%만 (느린 요청 0.5%)</text>
+  <text x="60" y="30" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">실행 1. 세 대에 요청을 고르게 보냈다 (느린 요청 3.6%)</text>
+  <text x="60" y="150" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">실행 2. app-c에 요청의 5%만 보냈다 (느린 요청 0.5%)</text>
   <text x="60" y="100" font-family="Menlo, monospace" font-size="10" fill="#8a8272">0</text>
   <text x="626" y="100" font-family="Menlo, monospace" font-size="10" fill="#8a8272">550ms</text>
   <text x="60" y="220" font-family="Menlo, monospace" font-size="10" fill="#8a8272">0</text>
@@ -226,32 +240,32 @@ p99 세 개의 최댓값 max(...)               502.3 ms   +714%
   <path d="M276 66 C 277 72, 275 86, 276 94" fill="none" stroke="#5a9e6f" stroke-width="3" stroke-linecap="round"/>
   <text x="276" y="60" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">평균 202</text>
   <path d="M541 64 C 542 72, 540 86, 541 96" fill="none" stroke="#e5533c" stroke-width="3.5" stroke-linecap="round"/>
-  <text x="522" y="58" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">실제 448</text>
+  <text x="522" y="58" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">k6 448</text>
   <path d="M546 70 C 547 76, 545 86, 546 90" fill="none" stroke="#4a7fb5" stroke-width="2.5" stroke-linecap="round"/>
   <text x="552" y="118" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">버킷 448</text>
   <path d="M581 68 C 582 74, 580 86, 581 92" fill="none" stroke="#e5a33c" stroke-width="2.5" stroke-linecap="round"/>
   <text x="600" y="58" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">최대 486</text>
   <path d="M126 184 C 127 192, 125 206, 126 216" fill="none" stroke="#e5533c" stroke-width="3.5" stroke-linecap="round"/>
-  <text x="116" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">실제 62</text>
+  <text x="116" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">k6 62</text>
   <path d="M131 190 C 132 196, 130 206, 131 210" fill="none" stroke="#4a7fb5" stroke-width="2.5" stroke-linecap="round"/>
   <text x="142" y="238" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">버킷 61</text>
   <path d="M282 186 C 283 192, 281 206, 282 214" fill="none" stroke="#5a9e6f" stroke-width="3" stroke-linecap="round"/>
   <text x="282" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">평균 207</text>
   <path d="M599 188 C 600 194, 598 206, 599 212" fill="none" stroke="#e5a33c" stroke-width="2.5" stroke-linecap="round"/>
   <text x="599" y="178" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">최대 502</text>
-  <text x="350" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">실제 p99 는 크게 움직였는데 평균은 제자리에 있었다</text>
+  <text x="350" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">전체 p99는 448ms에서 62ms로 줄고 세 대의 p99 평균은 202ms에서 207ms로 올랐다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 4. 인스턴스 안의 분포는 그대로고, 바뀐 건 트래픽 비중뿐이다</div>
+<div class="obsv-figcap">그림 4. 인스턴스별 지연 설정은 그대로 두고 app-c로 보낸 요청 비중만 줄였다</div>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: k6의 constant-arrival-rate</div>
-  응답이 늦든 빠르든 정해진 초당 요청 수를 유지하는 k6 실행 방식입니다. 응답이 느려지면 가상 사용자를 더 꺼내 써요. 느린 인스턴스 때문에 요청 수가 줄어드는 일이 없어서, 두 실행의 총건수가 10,801건으로 같았습니다.
+  앞 요청이 끝나길 기다리지 않고 정해 둔 속도로 다음 요청을 시작해요. <a href="https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/">k6에서 이 방식을 쓸 때</a>는 요청을 맡을 가상 사용자가 충분해야 해요. 이번 두 실행에서는 각각 10,801건을 보냈어요.
 </div>
 
-<h2>5. 버킷 합산도 추정이다: 이번엔 경계 운이 좋았다</h2>
+<h2>5. 버킷으로 구한 p99가 한 대에선 최장 응답 시간도 넘었어요</h2>
 
-<p>버킷 합산 p99가 실제와 0.5ms 차이로 맞아서 "histogram_quantile은 정확하다"고 쓰고 싶어지는데, 숫자를 뜯어보면 그렇게 쓸 수 없어요. 첫 실행의 3분 버킷을 열어 봤습니다.</p>
+<p>버킷을 더해서 구한 전체 p99와 k6에서 잰 값의 차이는 두 번 다 0.5ms 이내였어요. 얼마나 가깝게 맞을지는 p99가 구간 안에서 어디에 있느냐에 따라 달라져요. 첫 실행이 끝난 시각을 기준으로 직전 3분 동안 각 버킷에 몇 건이 늘었는지 조회했어요. 전체 건수는 응답 시간에 상관없이 다 세는 <code>+Inf</code> 행에서 읽어요. 이번에는 0.537초 이하인 요청만 세어도 전체 건수와 같았어요.</p>
 
 <div class="obsv-code">sum by (le) (increase(http_server_requests_seconds_bucket{uri="/work"}[3m]))
 
@@ -264,40 +278,49 @@ le(초)          누적 건수
 p99 순번 = 0.99 × 10792.4 = 10684.5   (0.447 경계까지 10684.1건)
 → 0.447 ~ 0.537 버킷에 0.4건만 들어간 지점 = 447.8ms</div>
 
-<p>Micrometer가 미리 정한 버킷 경계 중 하나(0.447초)가 마침 실제 p99 바로 아래에 있었습니다. 99%째 요청이 경계에서 0.4건 떨어진 곳에 있으니 보간할 거리가 거의 없었던 거예요. 건수가 소수인 이유는 <code>increase</code>가 외삽을 하기 때문입니다. 창 양 끝에 샘플이 딱 맞지 않으면, 창 안에서 늘어난 속도대로 창 끝까지 늘었다고 보고 값을 늘려 잡아요.</p>
+<p>k6에서는 10,801건이었는데 여기서는 전체가 10,792.4건이에요. Prometheus는 5초마다 누적 건수를 읽어요. 조회한 3분의 시작과 끝에 딱 맞춰 수집한 값이 없으면 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#increase">increase 함수</a>가 구간 안에서 건수가 늘어난 속도를 바탕으로 양 끝까지 추정해요. 그래서 소수점이 생기고, 두 건수의 차이만으로 요청이 몇 건 빠졌는지 판단할 수는 없어요.</p>
 
-<p>같은 버킷으로 <code>app-c</code> 한 대의 p99를 구하면 사정이 달라요.</p>
+<p>전체의 99%에 해당하는 순번은 10,684.5인데 0.447초 경계까지 이미 10,684.1건이에요. 다음 구간으로 겨우 0.4건만큼 들어가면 되니 추정치도 경계에 바짝 붙은 447.8ms였어요. 마침 k6에서 잰 448.3ms가 이 경계와 가까웠어요.</p>
+
+<p>세 대가 3분 동안 처리한 요청의 전체 p99를 구하려면 위 쿼리를 다음처럼 <code>histogram_quantile</code> 함수에 넣으세요. 결과는 초 단위예요.</p>
+
+<p><code style="overflow-wrap:anywhere">histogram_quantile(0.99, sum by (le) (increase( http_server_requests_seconds_bucket{uri="/work"}[3m] )))</code></p>
+
+<p>한 대씩 보려면 위 쿼리에서 <code>sum by (le)</code>를 <code>sum by (instance, le)</code>로 바꾸세요. k6 결과도 첫 실행 때 보관한 <code>out/raw.csv</code>에서 <code>http_req_duration</code> 행 중 <code>target</code> 태그가 <code>app-c</code>인 표본만 골라 p99와 최댓값을 구하면 돼요.</p>
 
 <div class="obsv-code">histogram_quantile(0.99, sum by (instance, le) (increase(...[3m])))
   app-c   507.2 ms     ← k6 가 잰 app-c 의 실제 p99 는 482.1ms, 최댓값은 501.4ms</div>
 
-<p>버킷 추정이 <b>실제로 관측된 최댓값보다 큰 값</b>을 내놓았습니다. 0.447~0.537초 버킷 안에 값이 고르게 퍼져 있다고 가정하고 직선으로 나눴기 때문이에요. 실제 요청은 0.447~0.50초, 곧 그 버킷의 아래쪽 약 60%에만 있었습니다(버킷 중점은 492ms, 실제 최댓값은 501.4ms). 1편에서 말한 대로 histogram_quantile은 추정값이고, 오차의 상한은 그 백분위가 떨어진 버킷의 폭입니다. 이 구간에서는 90ms예요.</p>
+<p><code>app-c</code>의 버킷만으로 추정한 p99는 507.2ms였어요. k6로 잰 p99는 482.1ms였고 <b>가장 오래 걸린 요청도 501.4ms</b>였어요. 0.447~0.537초 구간의 한가운데가 492ms예요. k6로 잰 응답 시간은 길어도 약 0.50초였으니 이 구간에서 관측값이 나온 범위는 구간 폭의 아래쪽 약 60%예요. 반면 보간할 때는 0.537초까지 고르게 퍼져 있다고 가정해요. 1편에서 살펴본 것처럼 같은 관측값으로 구한 p99와 보간한 p99의 차이는 버킷 폭을 넘지 않아요. 여기서는 그 폭이 약 90ms예요. k6는 응답 시간을 재는 구간이 다르니 k6로 구한 p99와의 차이도 90ms 이내라고 장담할 수는 없어요.</p>
 
-<p>클라이언트 백분위와 k6 값도 그대로 비교할 수는 없어요. <code>app-a</code>의 p99를 k6는 61.5ms로, 앱은 59.8ms로 봤는데, 재는 범위가 다릅니다. <code>lab.work</code>는 앱 안에서 잠든 구간만 재고, k6는 HTTP 왕복 전체를 잽니다. 거기에 근사도 섞여 있어요. Micrometer는 클라이언트 백분위를 HdrHistogram으로 계산하는데, 정밀도 기본값이 유효숫자 1자리라 값이 계단 모양으로 떨어집니다. 두 실행에서 <code>app-a</code>와 <code>app-b</code>가 둘 다 정확히 59.768832ms를 보고한 건 그 계단 때문이에요. 계산 창도 최근 2분(3칸을 돌려 쓰는 원형 버퍼)이라 3분 전체와는 기준이 조금 달라요.</p>
+<p><code>app-a</code>가 처리한 요청의 p99는 앱에서 계산하면 59.8ms였고 k6로 재면 61.5ms였어요. 두 번 다 <code>app-a</code>와 <code>app-b</code>의 p99가 정확히 59.768832ms로 같았어요. Micrometer에서 시간을 구간별로 모아 두는 HdrHistogram의 기본 정밀도가 유효숫자 1자리여서 서로 조금 다른 시간도 같은 값으로 나올 수 있어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: HdrHistogram</div>
-  값의 범위를 로그 눈금으로 나눠 세는 자료구조입니다. 메모리를 고정해 두고 백분위를 빠르게 구하는 대신, 정밀도(유효숫자 자릿수)만큼만 값을 구분해요.
+  시간을 기록할 구간을 로그 눈금으로 나눠 둬요. 메모리를 정해 둔 만큼 쓰면서 백분위를 빠르게 계산할 수 있지만 같은 구간에 든 시간은 서로 구별할 수 없어요.
 </div>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는: 여러 인스턴스의 지연 백분위를 볼 때</div>
-  &bull; 전체 p99는 <code>histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))</code>로 구해요. <code>by (le)</code>에 남길 라벨(서비스, 엔드포인트)만 더하고 <code>instance</code>는 빼요<br>
-  &bull; <code>avg</code>, <code>max</code>로 묶인 <code>quantile</code> 패널이 있으면 지워요. 이번 실험처럼 맞아 보이는 순간도 있지만, 트래픽 비중이 바뀌면 방향도 크기도 예측할 수 없어요<br>
-  &bull; 지켜야 할 지연 목표가 있으면 그 값에 버킷 경계를 직접 두어요(<code>management.metrics.distribution.slo</code>). 경계 위의 비율은 추정이 아니라 셈이에요<br>
-  &bull; 인스턴스 한 대만 보고 싶을 때만 <code>by (instance, le)</code>로 묶어요. 그 값도 버킷 폭만큼 틀릴 수 있어요
+  &bull; 최근 5분 동안의 전체 p99가 필요하면 <code style="overflow-wrap:anywhere">histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))</code>처럼 버킷마다 초당 증가량을 구한 뒤 같은 경계끼리 더해요. 서비스나 엔드포인트별로 보려면 해당 라벨도 <code>le</code> 옆에 남겨요.<br>
+  &bull; 전체 p99 패널에 <code>avg</code>나 <code>max</code>로 묶은 <code>quantile</code>이 보이면 쿼리를 바꿔요. <code>max</code>로 구한 값은 인스턴스별 p99 중 가장 큰 값이에요.<br>
+  &bull; 응답 시간 목표를 넘긴 비율이 궁금하면 <code style="overflow-wrap:anywhere">management.metrics.distribution.slo</code>로 목표 시간에 경계를 두세요. 전체 건수에서 그 시간 안에 끝난 건수를 빼고 전체 건수로 나누면 구간 안에서 보간할 필요가 없어요.<br>
+  &bull; 인스턴스마다 p99를 따로 보려면 <code>by (instance, le)</code>로 묶어요. 이때도 p99가 들어간 구간이 얼마나 넓은지 확인하세요.
 </div>
 
-<h2>6. 개념 글과 다르게 나온 것: 기본 버킷 수</h2>
+<h2>6. 이번 앱에서는 요청 한 종류에 버킷이 69줄 나왔어요</h2>
 
-<p>1편에는 타이머가 버킷 범위를 1밀리초에서 1분으로 좁혀 차원 하나당 73개를 쓴다고 적혀 있어요. 이번 출력에서 <code>/work</code> 하나의 버킷 줄은 1ms부터 30s까지 68개, 그리고 <code>+Inf</code>까지 69줄이었습니다. Micrometer 1.17.1 소스의 <code>AbstractTimerBuilder</code>도 기본 최솟값을 1ms, 최댓값을 30초로 두고 있었어요. 1.9.0 소스도 30초였습니다. 마지막 경계 30.0은 미리 만든 눈금에 있는 값이 아니라, 최댓값 30초를 경계로 하나 더 넣은 것이에요.</p>
+<p>1편에서 인용한 Micrometer 문서에는 1밀리초부터 1분까지 태그 조합마다 버킷이 73개라고 나와요. 1편에 함께 적어 둔 실습 결과는 달랐어요. <code>/work</code> 요청의 출력을 세어 보니 1ms부터 30s까지 68줄에 전체 건수를 세는 <code>+Inf</code>까지 69줄이었어요.</p>
 
-<p>숫자는 조금 달라도 1편의 결론은 그대로예요. 버킷을 켜면 태그 조합 하나마다 시계열이 69개씩 생기고, 이번 앱에서는 이름 앞부분이 같은 LongTaskTimer까지 29개가 따라 붙었습니다. 버킷을 켤 타이머는 골라서 켜야 해요.</p>
+<p>Micrometer 1.17.1의 <code>AbstractTimerBuilder</code> 소스를 찾아보니 기본 범위가 1ms부터 30초까지였어요. 미리 정해 둔 눈금에 최댓값인 30초를 추가하면서 마지막 경계가 30.0이 됐어요. 1.9.0 소스에서도 최댓값은 30초였어요.</p>
+
+<p>이번 설정에서는 태그 조합이 하나 늘 때마다 버킷 값만 69개씩 따로 수집해요. 진행 중인 요청을 재는 LongTaskTimer에도 29줄이 생겼어요. 버킷을 켤 때는 필요한 타이머를 고르고 이름 앞부분이 같은 다른 타이머의 출력까지 살펴보세요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>인스턴스 세 대의 p99를 평균 내자 실제 p99 448ms가 202ms로, 트래픽 비중만 바꾼 두 번째 실행에서는 62ms가 207ms로 나왔다.</b> p99의 평균은 각 인스턴스가 몇 건을 처리했는지 모르기 때문에, 얼마나 틀릴지는 물론 어느 쪽으로 틀릴지도 정해져 있지 않다. 버킷을 <code>sum by (le)</code>로 합친 histogram_quantile은 두 번 모두 실제와 0.5ms 이내였지만, 그건 경계가 가까웠던 덕이고 오차의 상한은 버킷 폭이다.<br><br>
-  그리고 Micrometer 1.13 이후로는 같은 타이머에 버킷을 켜는 순간 앱이 계산한 백분위가 출력에서 빠진다. 합칠 수 있는 재료를 보내기로 했다면, 합칠 수 없는 완성품은 처음부터 대시보드에 올리지 않는 편이 낫다.
+  <b>세 대에 고르게 보냈을 땐 전체 p99가 448ms인데 평균은 202ms였어요. 느린 한 대에 5%만 보내니 전체 p99는 62ms로 줄었는데 평균은 207ms로 올랐어요.</b> 느린 요청이 전체의 3.6%에서 0.5%로 줄어도 세 대의 p99를 하나씩 더해 나누는 계산에는 그 비율이 들어가지 않아요.<br><br>
+  전체 p99를 구하려면 <code>sum by (le)</code>로 같은 경계까지 센 건수를 먼저 더하세요. 이번엔 두 번 다 k6와 0.5ms 이내로 맞았지만 한 대만 따로 보니 추정치가 k6의 최댓값보다도 컸어요. 버킷의 폭을 함께 봐야 하는 이유예요. Micrometer 1.13부터 나온 새 Prometheus 레지스트리를 쓴다면 같은 타이머에 버킷을 켰을 때 <code>quantile</code>이 빠지는 점도 기억해 두세요.<br><br>
+  <a href="https://dding-shark.tistory.com/588">다음 실습에서는 에러율을 구해 봐요.</a> 인스턴스마다 요청 수가 다를 때 어떤 건수를 더해서 분모에 넣어야 하는지 살펴볼게요.
 </div>
 
 </div>
