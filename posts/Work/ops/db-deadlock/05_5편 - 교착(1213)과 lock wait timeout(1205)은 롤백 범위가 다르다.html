@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
 ============================================================ -->
 <!-- tags: ERROR 1205, ERROR 1213, innodb_rollback_on_timeout, CannotAcquireLockException -->
-<!-- lead: MySQL 1205는 기본값에서 실패한 문장만 롤백해 앞선 변경이 커밋될 수 있어요. 1213과의 차이와 Spring 예외 변환을 기존 실습 결과로 확인하고, 트랜잭션 바깥에서 재시도할 조건을 정리해요. -->
+<!-- lead: MySQL에서 UPDATE가 1205로 실패했는데도 앞서 넣은 행은 커밋됐어요. 1213과 달리 어떤 변경과 잠금이 남는지 살펴보고, Spring에서 잠금 예외를 어디서 잡아야 하는지 확인해요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -34,27 +34,31 @@
   <b>5편. 교착(1213)과 lock wait timeout(1205)의 롤백 범위와 Spring 예외 처리</b> &larr; 지금 이 글
 </div>
 
-<p>두 에러 메시지는 끝이 똑같아요. <code>Deadlock found when trying to get lock; try restarting transaction</code> 과 <code>Lock wait timeout exceeded; try restarting transaction</code>. 둘 다 "트랜잭션을 다시 시작하라"고 안내하지만, 에러 뒤에 남는 데이터는 달랐어요. mysql 클라이언트에서 1205를 받은 직후 <code>COMMIT</code> 을 실행하면 성공했고, 에러 전에 넣은 행은 테이블에 그대로 남았어요.</p>
+<p>INSERT로 한 줄을 넣고 UPDATE로 다른 행을 고치려고 했어요. 두 작업을 한꺼번에 확정하거나 취소할 수 있게 하나의 트랜잭션으로 묶었어요.</p>
 
-<p>1213은 트랜잭션 전체를 되돌리고, 1205는 기본값에서 실패한 문장 하나만 되돌려요. MySQL 8.4와 Spring Boot 4.1.1로 확인했을 때 JdbcTemplate과 JPA 저장소에서는 두 에러가 같은 예외 타입으로 나왔고, EntityManager를 직접 쓰는 빈에서는 JPA 예외로 나왔어요. 그래서 롤백 범위와 예외 변환 경로를 나눠 확인한 뒤, 재시도 범위와 HTTP 응답 기준을 정리했어요. 아래 실습 결과는 저장된 실행 기록을 기준으로 설명하며, 이번 편집에서 다시 실행하지는 않았어요.</p>
+<p>그런데 다른 트랜잭션이 먼저 그 행을 고치고 잠금을 걸어 둔 상태였어요. 잠금이 풀릴 때까지는 다른 쪽에서 같은 행을 고칠 수 없어요. UPDATE는 이 잠금이 풀리길 기다리다 실패했어요. 이때 변경 내용을 확정하는 <code>COMMIT</code>을 실행하면 앞서 넣은 한 줄은 어떻게 될까요?</p>
+
+<p>MySQL 8.4 기본 설정에서는 그 한 줄이 그대로 남았어요. 잠금을 기다릴 수 있는 시간이 지나면 1205가 나는데, 이때 MySQL의 저장 엔진인 InnoDB는 실패한 UPDATE만 되돌려요. 반면 두 트랜잭션이 서로의 잠금을 기다리는 교착에 빠져 한쪽이 1213을 받으면 InnoDB가 그쪽의 INSERT까지 되돌려요. 이렇게 변경을 되돌리는 걸 롤백이라고 해요.</p>
+
+<p>두 에러 메시지는 똑같이 <code style="overflow-wrap:anywhere">try restarting transaction</code>으로 끝나요. 그런데 기본 설정에서 1205가 나면 트랜잭션이 계속 열려 있지만 1213을 받은 트랜잭션은 이미 끝난 상태예요. Spring에서 두 에러를 같은 예외로 받아도 그 뒤에 어떤 데이터가 남을지는 달라져요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; 1205 를 받은 트랜잭션은 아직 열려 있나? 그 상태로 COMMIT 하면 무엇이 남나?<br>
-  &bull; <code>innodb_rollback_on_timeout</code> 을 켜면 무엇이 바뀌고, 왜 서버 재시작이 필요한가?<br>
-  &bull; 교착 감지를 끄면 교착은 어떤 에러로 보이나?<br>
-  &bull; Spring 은 1213 과 1205 를 각각 어떤 예외로 주나? <code>DeadlockLoserDataAccessException</code> 은 아직 오나?<br>
-  &bull; 어떤 경우에 무엇을 재시도하고, 어떤 상태 코드로 응답하나?
+  <div class="obsv-ct">🧭 에러 뒤에 확인할 세 가지</div>
+  &bull; 앞서 바꾼 값과 잠금이 남았는지 확인해요.<br>
+  &bull; 서버에서 시간 초과 때 어디까지 롤백하는지, 교착을 감지하는지 살펴봐요.<br>
+  &bull; Spring에서 예외를 잡는 위치에 따라 커밋 결과가 어떻게 달라지는지 보고 재시도와 HTTP 응답 기준을 정해요.
 </div>
 
-<h2>1. 1205 뒤에 COMMIT 하면 앞 문장이 커밋된다</h2>
+<h2>1. 기본 설정에서 1205가 나도 앞서 넣은 행은 커밋할 수 있어요</h2>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: lock wait timeout (ERROR 1205)</div>
-  다른 트랜잭션이 보유한 행 잠금을 기다리다가 <code>innodb_lock_wait_timeout</code>(기본 50초)을 넘기면 발생하는 에러예요. 기다리던 문장이 실패해요. 교착처럼 대기가 순환하지 않아도 상대가 잠금을 오래 유지하면 발생할 수 있어요.
+  다른 트랜잭션이 잠근 행을 고치려면 잠금이 풀릴 때까지 기다려야 해요. <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_lock_wait_timeout">innodb_lock_wait_timeout</a>으로 정한 시간(기본 50초)이 지나면 기다리던 문장이 1205로 실패해요. 한쪽만 기다려도 이런 일이 생겨요.
 </div>
 
-<p>실습에서는 세션 두 개를 사용했어요. 세션 A가 <code>item</code> 1번 행을 UPDATE하고 잠금을 5초 동안 유지해요. 세션 B 는 기다림을 2초로 줄이고, 트랜잭션 안에서 <code>note</code> 에 한 줄을 넣은 뒤 같은 1번 행을 UPDATE해요. 실습 저장소의 <code>scripts/cli.sh s1</code> 이 이 순서를 돌려요.</p>
+<p>MySQL에 두 번 접속했어요. 먼저 연결한 쪽을 세션 A, 나중에 연결한 쪽을 세션 B라고 할게요. A에서 <code>item</code>의 1번 행을 고치고 5초 동안 잠가 둬요. 그사이 B에서는 2초만 기다리도록 설정하고 <code>note</code>에 <code>B-before</code>를 넣어요. 이제 B도 1번 행을 고치려 하면 A가 잠금을 풀기 전에 시간이 다 돼요.</p>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/db/dl-05-rollback-scope">로컬 실습 저장소</a>에서 같은 순서로 해 보려면 해당 폴더에서 <code style="overflow-wrap:anywhere">docker compose up -d --wait</code>로 MySQL을 띄우고 <code>mkdir -p out</code>으로 출력 폴더를 만든 뒤 <code>scripts/cli.sh s1</code>을 실행하세요. 스크립트에서는 mysql 클라이언트에 <code>--force</code>를 줘서 UPDATE가 실패해도 아래 조회와 커밋까지 이어서 실행해요.</p>
 
 <div class="obsv-code">-- 세션 B
 SET SESSION innodb_lock_wait_timeout = 2;
@@ -69,26 +73,28 @@ SELECT who FROM note;</div>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/ops/db-deadlock/images/lab-05/1205-commit.png" alt="scripts/cli.sh s1 실행 화면. UPDATE 가 ERROR 1205 로 실패한 뒤 innodb_trx 에 open_trx 1, rows_modified 1 이 보이고, COMMIT 이 성공한 뒤 note 테이블에 B-before 한 행이 남아 있다" style="max-width:100%">
 </div>
-<div class="obsv-figcap">그림 1. 1205 직후에도 트랜잭션은 열려 있고, COMMIT 하면 앞 문장이 커밋된다</div>
+<div class="obsv-figcap">그림 1. 1205 직후에도 트랜잭션이 열려 있어 COMMIT을 실행하자 B-before가 남았어요.</div>
 
-<p>UPDATE는 2초 뒤 <code>ERROR 1205 (HY000)</code> 로 실패했어요. 그런데 바로 다음 조회에서 이 세션의 트랜잭션이 <code>open_trx = 1</code>, <code>rows_modified = 1</code> 로 남아 있었어요. 수정한 행 1개는 바로 앞의 INSERT 결과예요. 이어서 COMMIT 은 아무 경고 없이 성공했고, <code>note</code> 에는 <code>B-before</code> 가 남았어요. 기존 글에는 세 차례 실행에서 같은 결과가 나왔다고 적혀 있어요. 다만 현재 저장된 실행 파일은 첫 회차뿐이라 반복 결과까지 대조하지는 못했어요.</p>
+<p>2초 뒤 UPDATE에서 <code>ERROR 1205 (HY000)</code>가 났어요. 바로 이어서 B의 트랜잭션을 조회해 보니 <code>open_trx = 1</code>이었고, 그 안에서 바꾼 행도 1개였어요(<code>rows_modified = 1</code>). 앞서 넣은 한 줄이죠. COMMIT은 아무 경고 없이 성공했고 <code>note</code>를 다시 읽어 보니 <code>B-before</code>가 있었어요.</p>
 
-<p>기존에 인용한 매뉴얼 설명과도 일치하는 동작이에요. <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html">innodb_lock_wait_timeout 설명</a>은 "When a lock wait timeout occurs, the current statement is rolled back (not the entire transaction)" 이라고 해요. <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html">InnoDB Error Handling</a> 은 기본값에서 실패한 문장을 재시도하라고 안내하고 "Locks are not released in a rollback of a single SQL statement" 라고 설명해요. 문장 하나만 되돌릴 때는 그 트랜잭션이 이미 잡은 잠금이 풀리지 않는다는 뜻이에요. 이 잠금이 다른 트랜잭션에 주는 영향은 3장에서 확인해요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/db/dl-05-rollback-scope/results/summary.txt">실습 결과 요약</a>에는 세 차례 모두 결과가 같았다고 적혀 있어요. 이번에 글을 고치면서 실험을 다시 돌리지는 않았어요. 아래에서 다룰 실습까지 모두 저장소에 남아 있는 첫 번째 실행 기록만 직접 대조했어요.</p>
 
-<p><span class="obsv-mark">에러 메시지가 "restarting transaction" 이라고 해도, 기본 설정에서 1205를 받은 트랜잭션은 애플리케이션이 끝내야 해요.</span> 잡아서 로그만 남기고 다음 줄로 넘어가는 코드라면 실패한 UPDATE 하나만 빠진 채 나머지가 커밋돼요.</p>
+<p><a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html">MySQL 8.4의 InnoDB 에러 처리 문서</a>를 보면 문장 하나만 되돌릴 때는 그 트랜잭션이 이미 잡은 잠금도 풀리지 않아요. 그 잠금 때문에 다른 요청까지 실패하는 예를 3장에서 볼게요.</p>
 
-<p>예를 들어 통계 갱신 실패가 본 작업에 영향을 주지 않게 하려고, 부가 UPDATE만 try/catch로 감쌌다고 해 볼게요. 교착이었다면 서버가 본 작업까지 이미 되돌렸고, timeout이었다면 본 작업의 변경과 잠금이 트랜잭션에 남아 있어요. 에러를 잡았다는 이유만으로 부가 작업의 실패가 나머지 작업과 분리됐다고 볼 수는 없어요.</p>
+<p><span class="obsv-mark">기본 설정에서 1205를 받았다면 열어 둔 트랜잭션을 애플리케이션에서 끝내야 해요.</span> 예외를 잡아서 로그만 남기고 그대로 커밋하면 실패한 UPDATE 하나만 빠질 수 있어요.</p>
 
-<h2>2. timeout 전체 롤백 설정은 서버 재시작이 필요해요</h2>
+<p>가령 본 작업을 마치고 통계를 갱신할 때 통계 UPDATE만 <code>try/catch</code>로 감쌌다고 해 볼게요. 1205라면 본 작업의 변경과 잠금이 남아 있지만 1213이라면 본 작업까지 이미 롤백됐어요. 같은 트랜잭션에서 예외를 잡는 것만으로는 통계 갱신이 실패해도 본 작업은 유지된다고 장담할 수 없어요.</p>
 
-<p>timeout 때 서버가 트랜잭션 전체를 롤백하게 하려면 <code>innodb_rollback_on_timeout</code> 을 켤 수 있어요. 다만 실행 중에 바꿀 수 있는 변수가 아니라서, 실습에서 변경을 시도했을 때 아래 에러가 나왔어요.</p>
+<h2>2. 1205 때 전체를 롤백하도록 바꾸려면 서버를 재시작해야 해요</h2>
+
+<p>1205가 났을 때 앞선 INSERT까지 되돌리려면 <code style="overflow-wrap:anywhere">innodb_rollback_on_timeout</code>을 켜면 돼요. 실행 중인 서버에서 이 값을 바꿔 봤더니 읽기 전용이라는 에러가 났어요.</p>
 
 <div class="obsv-code">mysql&gt; SET GLOBAL innodb_rollback_on_timeout = ON;
 ERROR 1238 (HY000): Variable 'innodb_rollback_on_timeout' is a read only variable</div>
 
-<p>→ 매뉴얼 표에도 <code>Dynamic: No</code>, 기본값 OFF 로 나와 있어요. 설정 파일이나 시작 옵션(<code>--innodb-rollback-on-timeout</code>)에 넣고 재시작해야 합니다. 파라미터 그룹으로 관리하는 DB라면 해당 값의 적용 방식과 재부팅 필요 여부도 확인해야 해요.</p>
+<p><a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_rollback_on_timeout">설정 설명</a>에도 기본값은 OFF, 실행 중 변경 가능 여부는 <code>Dynamic: No</code>로 나와요. 설정 파일에 적거나 시작 옵션에 <code style="overflow-wrap:anywhere">--innodb-rollback-on-timeout</code>을 넣고 서버를 다시 띄워야 해요. 파라미터 그룹을 쓰는 관리형 DB라면 변경한 값이 언제 적용되는지, 재부팅이 필요한지도 확인하세요.</p>
 
-<p>실습에서는 이 옵션으로 띄운 서버를 하나 더 두고 같은 순서를 돌렸어요(<code>s3</code>). 1205 직후 <code>open_trx = 0</code> 이었고, COMMIT 을 쳐도 <code>note</code> 는 비어 있었어요. 트랜잭션이 이미 닫혀서 COMMIT 이 할 일이 없었던 거예요.</p>
+<p><code>s3</code>에서는 이 옵션을 켠 서버인 <code>mysql-rbt</code>에서 앞과 같은 순서로 실행했어요. 1205 직후에 이미 <code>open_trx = 0</code>이었어요. 트랜잭션이 끝났으니 COMMIT을 해도 <code>note</code>에는 한 줄도 남지 않았어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 460" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -97,11 +103,11 @@ ERROR 1238 (HY000): Variable 'innodb_rollback_on_timeout' is a read only variabl
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">세션 B: INSERT 한 줄 → 잠긴 행 UPDATE (에러) → 그다음</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">세션 B에서 UPDATE가 실패하면 앞서 넣은 행은 어떻게 될까?</text>
   <text x="30" y="66" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#c07f18">① 1205 · 기본값</text>
   <path d="M40 78 C 102 78, 163 79, 216 79 C 218 98, 217 117, 217 134 C 163 132, 102 134, 41 134 C 42 117, 38 98, 40 78 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="128" y="100" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">INSERT B-before</text>
-  <text x="128" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">살아 있다</text>
+  <text x="128" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">아직 취소되지 않음</text>
   <path d="M220 106 C 232 105, 244 106, 256 106" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#d5a1)"/>
   <path d="M262 78 C 324 76, 385 77, 438 78 C 440 98, 439 117, 437 134 C 385 135, 324 133, 262 133 C 260 117, 263 98, 262 78 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="350" y="100" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">UPDATE 에러</text>
@@ -110,7 +116,7 @@ ERROR 1238 (HY000): Variable 'innodb_rollback_on_timeout' is a read only variabl
   <path d="M484 78 C 546 77, 607 80, 660 78 C 661 98, 659 117, 661 134 C 607 135, 546 136, 485 134 C 483 117, 483 98, 484 78 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="572" y="100" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">COMMIT</text>
   <text x="572" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">B-before 커밋</text>
-  <text x="350" y="160" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">트랜잭션이 열린 채 남는다 (open_trx=1), 잠금도 그대로</text>
+  <text x="350" y="160" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18">1205 직후에도 트랜잭션이 열려 있고(open_trx=1) 앞서 건 잠금이 남는다</text>
   <text x="30" y="186" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#c07f18">② 1205 · innodb_rollback_on_timeout=ON</text>
   <path d="M40 198 C 102 197, 163 196, 216 198 C 216 218, 214 237, 216 254 C 163 253, 102 253, 41 254 C 39 237, 40 218, 40 198 Z" fill="#f3efe6" stroke="#8a8272" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="128" y="220" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">INSERT B-before</text>
@@ -135,23 +141,25 @@ ERROR 1238 (HY000): Variable 'innodb_rollback_on_timeout' is a read only variabl
   <path d="M442 346 C 454 347, 464 346, 478 346" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#d5a1)"/>
   <path d="M484 318 C 546 317, 607 319, 660 318 C 660 338, 662 357, 661 374 C 607 376, 546 374, 484 374 C 484 357, 483 338, 484 318 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="572" y="340" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">INSERT B-after</text>
-  <text x="572" y="365" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">autocommit 로 커밋</text>
-  <text x="350" y="400" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">트랜잭션이 닫힌다. 그 뒤 문장은 트랜잭션 밖에서 바로 커밋된다</text>
-  <text x="350" y="442" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">= 같은 "try restarting transaction" 이어도 남는 것이 다르다</text>
+  <text x="572" y="365" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">새 트랜잭션에서 실행</text>
+  <text x="350" y="400" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">자동 커밋이 켜져 있어 다음 INSERT는 바로 커밋된다</text>
+  <text x="350" y="442" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">오류 메시지 끝은 같아도 롤백 범위는 다르다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 2. 같은 "try restarting transaction" 이어도 에러 뒤에 남는 것이 셋 다 다르다</div>
+<div class="obsv-figcap">그림 2. 에러 직전의 B-before와 에러 뒤에 넣은 B-after 중 어느 행이 남았는지 비교했어요.</div>
 
-<p>그림 2의 ③이 1213이에요. 교착 희생자로 뽑힌 세션도 <code>open_trx = 0</code> 이었어요. 앞의 INSERT까지 모두 롤백됐어요(<code>s4</code>). 이 실습은 autocommit이 켜져 있었으므로, 트랜잭션이 끝난 뒤 같은 연결에서 다음 문장을 실행하면 <code>autocommit</code> 으로 바로 커밋됩니다. 실습에서 1213 직후 <code>INSERT ... 'B-after'</code> 를 하고 <code>ROLLBACK</code> 했는데 <code>B-after</code> 는 남았어요. 에러 전의 변경은 롤백되고, 에러 뒤의 INSERT만 커밋됐어요.</p>
+<p><code>s4</code>에서는 기본 설정을 쓰는 <code>mysql</code> 서버로 돌아와 교착을 일으켰어요. A가 1번 행을, B가 2번 행을 잠근 다음 A가 2번 행을 기다리는 동안 B가 1번 행을 요청했어요. 1213을 받은 B에서도 <code>open_trx = 0</code>이었어요.</p>
+
+<p>이번엔 같은 연결에서 <code>B-after</code>를 넣고 바로 <code>ROLLBACK</code>을 실행했어요. 그런데 <code>B-before</code>는 사라지고 <code>B-after</code>는 남았어요. 처음 연 트랜잭션은 1213이 났을 때 끝났고, 그 뒤의 INSERT는 실행하자마자 자동으로 커밋됐거든요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: autocommit</div>
-  MySQL 연결의 기본 모드예요. <code>BEGIN</code> 없이 실행한 문장은 각각 그 자리에서 커밋됩니다. autocommit 을 켠 채 <code>BEGIN</code> 으로 트랜잭션을 연 세션은, 교착으로 트랜잭션이 끝나면 다시 이 모드로 돌아가요. Spring 처럼 autocommit 을 꺼 둔 연결이면 다음 문장이 새 트랜잭션을 엽니다(5장).
+  MySQL은 기본적으로 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-autocommit-commit-rollback.html">자동 커밋(autocommit)</a>을 켜 둬요. 이 상태에서 <code>BEGIN</code>으로 여러 문장을 한 트랜잭션에 묶어도 트랜잭션이 끝나면 다시 문장마다 커밋해요. 5장의 Spring 실습처럼 자동 커밋을 꺼 두면 다음 INSERT가 새 트랜잭션을 열어요.
 </div>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: 내 서버가 어느 쪽인지부터 확인</div>
-  세 설정값을 먼저 확인해요. 관리형 DB 는 파라미터 그룹의 값이 기본값과 다를 수 있으니 접속해서 직접 읽는 편이 확실해요.
+  <div class="obsv-ct">💡 서버 설정과 현재 연결의 대기 시간을 확인해요</div>
+  관리형 DB에서는 파라미터 그룹에 따라 값이 달라질 수 있어요. 접속해서 시간 초과 때 전체를 롤백하는지, 교착 감지가 켜져 있는지, 이 연결에서 몇 초까지 기다리는지 순서대로 읽어 보세요. 두 번째 쿼리의 주석에는 조사하려는 상황을 적어 뒀어요. 이 쿼리로 찾은 세션에서 왜 트랜잭션을 끝내지 않았는지는 따로 확인해야 해요.
 </div>
 
 <div class="obsv-code">SELECT @@innodb_rollback_on_timeout, @@innodb_deadlock_detect, @@innodb_lock_wait_timeout;
@@ -162,18 +170,22 @@ SELECT t.trx_mysql_thread_id, t.trx_started, t.trx_rows_modified, p.command, p.t
   JOIN performance_schema.processlist p ON p.id = t.trx_mysql_thread_id
  WHERE p.command = 'Sleep' AND p.time &gt; 10;</div>
 
-<p>두 번째 쿼리는 트랜잭션은 열려 있는데 연결이 쉬고 있는 세션을 찾아요. 1205 를 잡아서 로그만 남긴 뒤 연결을 유지한 채 다른 일을 오래 하는 코드가 있거나, 반납할 때 롤백하지 않는 커넥션 풀을 쓰면 이런 세션이 남고, 그 세션이 쥔 잠금 때문에 다른 요청이 또 1205 를 받습니다. 1205가 반복된다면 이런 세션부터 확인할 수 있어요. 누가 누구를 막고 있는지는 <code>sys.innodb_lock_waits</code>로 확인할 수 있어요. <a href="https://dding-shark.tistory.com/676">3편</a>에서는 이 뷰 대신 대기 정보와 트랜잭션 정보를 조인하는 예제를 사용해요.</p>
+<p>두 번째 쿼리로는 트랜잭션을 열어 둔 채 10초 넘게 쿼리를 보내지 않은 세션을 찾아요. 1205를 잡은 뒤 다른 일을 오래 하거나 연결을 풀에 돌려줄 때 롤백하지 않으면 이런 세션이 남을 수 있어요. 다만 <code>Sleep</code>만 보고 1205가 났다거나 다른 요청을 막고 있다고 단정할 수는 없어요.</p>
 
-<h2>3. 교착 감지를 끄면 교착이 1205 로 보인다</h2>
+<p>누가 누구를 기다리는지는 <a href="https://dev.mysql.com/doc/refman/8.4/en/sys-innodb-lock-waits.html">sys.innodb_lock_waits</a>에서 확인하세요. <a href="https://dding-shark.tistory.com/676">3편</a>에서는 대기 정보와 트랜잭션 정보를 직접 조인해서 확인했어요.</p>
 
-<p>트래픽이 몰리는 서버에서는 교착 감지 비용을 줄이려고 <code>innodb_deadlock_detect</code> 를 끄기도 해요. 매뉴얼은 감지가 켜져 있으면(기본값) timeout 이 교착에 적용되지 않는다고 적습니다. InnoDB 가 교착을 바로 찾아 한쪽을 되돌리기 때문이에요. 반대로 끄면 "InnoDB relies on innodb_lock_wait_timeout for transaction rollback when a deadlock occurs" 라고 해요. 그런데 1장에서 본 대로 timeout 은 기본값에서 트랜잭션이 아니라 문장을 되돌립니다. 감지를 끈 상태에서 문장만 롤백되면 남은 잠금이 어떻게 되는지 실습으로 확인했어요.</p>
+<h2>3. 교착 감지를 끄면 서로 기다리다가 양쪽 다 1205를 받을 수 있어요</h2>
+
+<p>A가 B를 기다리고 B도 A를 기다리면 어느 쪽도 먼저 일을 끝낼 수 없어요. 기본 설정에서는 InnoDB가 이 교착을 찾아 한쪽을 롤백해요. 트래픽이 몰릴 때 감지 비용을 줄이려고 <code style="overflow-wrap:anywhere">innodb_deadlock_detect</code>를 끄면 어떻게 될까요? <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlock-detection.html">MySQL의 교착 감지 문서</a>를 보면 이때는 잠금 대기 시간이 다 될 때까지 기다려요. 그런데 1장에서 봤듯이 기본 설정에서는 시간이 다 돼도 앞서 잡은 잠금이 남아요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 교착 감지와 희생자</div>
-  교착(deadlock)은 두 트랜잭션이 서로가 쥔 잠금을 기다리는 순환이에요. 기다려도 풀리지 않습니다. InnoDB 는 잠금을 기다리기 시작할 때 순환을 검사하고, 찾으면 넣고 고치고 지운 행이 적은 쪽을 희생자로 골라 트랜잭션 전체를 되돌려요. 희생자가 받는 에러가 1213 입니다.
+  InnoDB는 교착을 감지하면 트랜잭션 하나를 골라 통째로 롤백해요. 이때 선택된 트랜잭션을 희생자라고 해요. 그 트랜잭션을 실행하던 세션이 1213을 받아요. InnoDB는 추가하거나 수정하거나 삭제한 행 수가 적은 쪽을 고르려고 해요.
 </div>
 
-<p>A 는 1번 행, B 는 2번 행을 잡은 뒤 서로 상대 행을 요청하게 했어요(A 는 <code>note</code> 3줄을 먼저 넣어 수정한 행 수가 더 많게 했어요). 감지가 켜져 있을 때는 B 가 요청한 순간 1213 을 받았고 <code>lock_deadlocks</code> 카운터가 1 올랐습니다. 감지를 끄고 <code>innodb_lock_wait_timeout = 3</code> 으로 돌린 결과가 그림 3 이에요.</p>
+<p>A가 1번 행을, B가 2번 행을 먼저 고쳤어요. 그다음 A가 2번을 요청해 기다리는 동안 B가 1번을 요청하면 두 세션이 서로를 기다리게 돼요. A는 미리 <code>note</code>에 3줄을 넣어 B보다 많은 행을 바꾸도록 했어요.</p>
+
+<p>감지를 켜 두니 B가 1번을 요청하자마자 1213을 받았고, 감지한 교착 수를 세는 <code>lock_deadlocks</code>가 1 늘었어요. 이번에는 감지를 끄고 <code style="overflow-wrap:anywhere">innodb_lock_wait_timeout = 3</code>으로 맞췄어요. 실습 스크립트가 서버 전체의 감지 설정을 바꾸므로 이 비교는 다른 세션에 영향을 주지 않는 로컬 실습 서버에서 하세요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 408" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -182,7 +194,7 @@ SELECT t.trx_mysql_thread_id, t.trx_started, t.trx_rows_modified, p.command, p.t
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">교착 감지 OFF, lock_wait_timeout=3, 기본값 (s7)</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">교착 감지 OFF, innodb_lock_wait_timeout=3, 문장만 롤백 (s7)</text>
   <path d="M110 236 C 293 235, 477 238, 667 236" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" marker-end="url(#d5a2)"/>
   <path d="M110 231 C 111 234, 109 238, 110 241" stroke="#8a8272" stroke-width="1.4" fill="none"/>
   <text x="110" y="258" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">0s</text>
@@ -211,24 +223,24 @@ SELECT t.trx_mysql_thread_id, t.trx_started, t.trx_rows_modified, p.command, p.t
   <text x="168" y="97" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">1번 잠금</text>
   <text x="313.0" y="97" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">2번 기다림</text>
   <text x="400" y="64" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1205 (문장만)</text>
-  <text x="516" y="97" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1번은 계속 쥔다</text>
+  <text x="516" y="97" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1번 잠금 유지</text>
   <path d="M168 155 C 276 153, 383 155, 475 155 C 476 170, 475 184, 476 197 C 383 198, 276 198, 168 197 C 169 184, 169 170, 168 155 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M284 159 C 345 158, 406 160, 458 160 C 459 171, 460 183, 459 193 C 406 193, 345 193, 283 194 C 286 183, 284 171, 284 159 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="226" y="182" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">2번 잠금</text>
   <text x="371.0" y="182" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#c07f18">1번 기다림</text>
   <text x="458" y="150" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1205</text>
-  <text x="562.4" y="172" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">B 는 바로 COMMIT</text>
-  <text x="562.4" y="194" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">2번 UPDATE 만 커밋</text>
+  <text x="562.4" y="172" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">B가 바로 커밋</text>
+  <text x="562.4" y="194" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">note 1행과 2번 행 변경</text>
   <path d="M400 114 C 418 127, 435 138, 452 152" fill="none" stroke="#e5533c" stroke-width="1.8" stroke-dasharray="1 6" stroke-linecap="round"/>
-  <text x="350" y="296" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">1213 은 한 번도 나지 않는다. lock_deadlocks 도 그대로</text>
-  <text x="350" y="326" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">A 가 1205 직후 COMMIT 하면 (s5): B 가 진행, A 는 두 번째 UPDATE 만 빠진 채 커밋</text>
-  <text x="350" y="354" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">rollback_on_timeout=ON 이면 (s6): A 전체 롤백, B 진행</text>
-  <text x="350" y="390" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">= 감지를 끄면 교착은 1205 로 보이고, 기본값에서는 잠금이 풀리지 않는다</text>
+  <text x="350" y="296" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">1213은 없었고 lock_deadlocks도 그대로였다</text>
+  <text x="350" y="326" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">s5: A가 1205 직후 2번 행 변경만 빼고 커밋하자 B가 1번 행을 고쳤다</text>
+  <text x="350" y="354" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">s6: innodb_rollback_on_timeout=ON으로 A가 전체 롤백돼 B가 1번 행을 고쳤다</text>
+  <text x="350" y="390" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">감지를 끈 s7에서는 A의 잠금이 남아 B도 1205를 받았다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 감지를 끄면 순환이 있어도 1213 이 아니라 1205 가 난다</div>
+<div class="obsv-figcap">그림 3. A가 1205를 받고도 1번 행을 잠가 둬서 B도 1205를 받았어요.</div>
 
-<p>→ 먼저 기다린 A 가 5초쯤에 1205 를 받았어요. 1213 은 한 번도 나지 않았고 <code>lock_deadlocks</code> 도 그대로였습니다. 그다음은 A 가 에러 뒤에 무엇을 하느냐에 따라 갈렸어요. 기존 글에는 세 차례 같은 결과였다고 적혀 있지만, 현재 저장된 첫 회차 기록만 대조했어요.</p>
+<p>A가 2번 행을 요청한 건 실습을 시작하고 2초 뒤예요. 그때부터 3초를 기다렸으니 시작한 지 약 5초 만에 A가 먼저 1205를 받았어요. 1213은 한 번도 나오지 않았고 <code>lock_deadlocks</code>도 그대로였어요. B가 기다리던 1번 행을 언제 쓸 수 있었는지는 A가 트랜잭션을 언제 끝냈느냐에 따라 달랐어요.</p>
 
 <div class="obsv-code">시나리오                                  A 가 1205 뒤에           결과
 s5  감지 OFF, 기본값                       바로 COMMIT              B 진행. A 는 두 번째 UPDATE 만 빠진 채
@@ -238,23 +250,33 @@ s7  감지 OFF, 기본값                       4초 더 머문 뒤 ROLLBACK  A 
                                                                    커밋 (item 1=0, 2=1). 끝나기까지 약 9초
 s6  감지 OFF, rollback_on_timeout=ON       (이미 전체 롤백)         A 의 잠금이 풀려 B 진행 (item 1=1, 2=1)</div>
 
-<p>s7에서는 문장 롤백 뒤에도 잠금이 유지되는 것을 확인했어요. A 는 1205 를 받고도 1번 행을 계속 쥐고 있어서 B 도 결국 timeout 이 났습니다. 그리고 B 는 1205 뒤에 COMMIT 했고, 그 COMMIT 은 성공했어요. B에서는 1번 행의 UPDATE만 빠지고 나머지가 커밋됐어요. s5의 A와 마찬가지로, s7의 B도 의도한 변경 중 일부만 커밋한 거예요. 그러니 <span class="obsv-mark">교착 감지를 끌 계획이라면 <code>innodb_rollback_on_timeout</code> 을 함께 켜거나, 애플리케이션이 1205 를 받는 즉시 트랜잭션 전체를 롤백하게 만들어야</span> 해요. 그리고 교착 수를 <code>lock_deadlocks</code> 나 에러 로그로 세고 있었다면, 감지를 끈 순간 그 숫자는 더 이상 늘지 않습니다(s5·s7 에서 9 그대로였어요). 이 실습의 교착은 1205로 나타나므로 <code>lock_timeouts</code> 를 확인해야 해요(<a href="https://dding-shark.tistory.com/677">4편</a>에서도 지표 변화와 실제 교착 발생을 구분해서 봤어요).</p>
+<p>기본 설정에서도 A가 바로 커밋한 <code>s5</code>에서는 B가 1번 행을 고칠 수 있었어요. 대신 A가 하려던 일 중 2번 행을 고치는 일만 빠진 채 커밋됐어요.</p>
 
-<h2>4. Spring 은 두 에러를 어떤 예외로 넘겨주나</h2>
+<p><code>s7</code>에서는 A가 1205를 받고도 4초를 더 기다렸다가 롤백했어요. 그동안 B도 대기 시간을 다 써서 1205를 받았고 곧바로 커밋했어요. 이번에 일부만 커밋한 쪽은 B예요. B가 <code>note</code>에 넣은 한 줄과 2번 행의 변경은 남고 1번 행은 그대로였어요.</p>
 
-<p>애플리케이션에서도 같은 에러를 확인했어요. 작은 Spring Boot 프로젝트(Gradle wrapper 포함)로 같은 1213 과 1205 를 네 가지 경로에서 받아 예외 타입을 확인했어요. 버전은 Spring Framework 7.0.9, Hibernate ORM 7.4.5.Final, Connector/J 9.7.0, MySQL 8.4.11 입니다.</p>
+<p><span class="obsv-mark">교착 감지를 끈다면 1205를 받자마자 애플리케이션에서 전체를 롤백하거나, <code>s6</code>처럼 서버에서 <code style="overflow-wrap:anywhere">innodb_rollback_on_timeout</code>을 켜 두세요.</span></p>
+
+<p><a href="https://dding-shark.tistory.com/677">4편에서 다룬 교착 카운터</a>도 주의해서 봐야 해요. <code>s5</code>와 <code>s7</code>에서 두 세션이 서로 기다렸는데도 <code>lock_deadlocks</code>는 9에서 늘지 않았어요. 감지를 끄면 교착 로그와 카운터만으로는 이런 대기를 놓쳐요. 잠금 대기 시간이 초과된 횟수인 <code>lock_timeouts</code>도 함께 보세요. 다만 한쪽만 기다려도 1205가 나니 이 수치를 그대로 교착 건수로 셀 수는 없어요.</p>
+
+<h2>4. Spring 기본 설정에서는 두 에러가 같은 예외로 올 수 있어요</h2>
+
+<p>Spring에서 SQL을 직접 실행할 때 쓰는 <code>JdbcTemplate</code>과 자바 객체의 변경을 DB에 반영하는 JPA로 같은 두 에러를 내 봤어요. JPA에서 변경한 내용을 SQL로 DB에 보내는 작업을 <code>flush</code>라고 해요. 저장소 메서드에서 바로 보낼 때, 커밋하면서 보낼 때, 객체를 관리하는 <code>EntityManager</code>를 직접 호출할 때를 나눠 봤어요.</p>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/db/dl-05-rollback-scope/README.md">실습 환경</a>은 Spring Boot 4.1.1, Spring Framework 7.0.9, MySQL 8.4.11이에요. JPA 구현체로 Hibernate ORM 7.4.5.Final을, 자바에서 MySQL에 연결하는 드라이버로 Connector/J 9.7.0을 썼어요.</p>
+
+<p>앞에서 띄운 로컬 서버를 그대로 두고 JDK 21 이상에서 <code>./scripts/build.sh</code>로 앱을 빌드하세요. Gradle wrapper가 들어 있어요. <code style="overflow-wrap:anywhere">scripts/app.sh 39050 throw jdbc 1213</code>에서 <code>jdbc</code>를 <code>repo</code>, <code>commit</code>, <code>em</code>으로 바꾸면 나머지 세 경로를 비교할 수 있어요. 마지막 인자를 1205로 바꿔 같은 순서로 확인해 보세요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 예외 변환 (exception translation)</div>
-  드라이버가 던진 <code>SQLException</code> 을 Spring 의 <code>DataAccessException</code> 계층으로 바꿔 주는 단계예요. 그래야 DB 마다 다른 에러 코드를 몰라도 <code>catch</code> 할 수 있습니다. 바꾸는 주체가 JdbcTemplate, Hibernate, 저장소 프록시로 경로마다 달라요.
+  DB 드라이버가 던진 <code>SQLException</code>을 Spring의 <code>DataAccessException</code> 계열로 바꿔 주면 DB마다 에러 코드가 달라도 같은 <code>catch</code> 블록에서 처리할 수 있어요. 이렇게 예외를 바꾸는 과정을 예외 변환이라고 해요.
 </div>
 
 <div class="obsv-fig">
-<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/ops/db-deadlock/images/lab-05/exception-types.png" alt="scripts/app.sh 39050 throw 를 jdbc, repo, commit, em 네 경로에서 1213 으로 실행한 화면. jdbc, repo, commit 은 org.springframework.dao.CannotAcquireLockException, em 은 jakarta.persistence.PessimisticLockException 이고 원인은 모두 MySQLTransactionRollbackException SQLState 40001 errorCode 1213" style="max-width:100%">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/ops/db-deadlock/images/lab-05/exception-types.png" alt="오류 1213 실습에서 jdbc·repo·commit은 잠금 획득 예외로, em은 비관적 잠금 예외로 변환됐어요. 네 경로의 SQLState는 40001이에요." style="max-width:100%">
 </div>
-<div class="obsv-figcap">그림 4. 같은 1213 이 세 경로에서는 CannotAcquireLockException, EntityManager 직접 경로에서는 JPA 예외로 온다</div>
+<div class="obsv-figcap">그림 4. 1213을 받았을 때 네 경로 중 EntityManager를 직접 호출한 곳에서만 JPA 예외가 그대로 나왔어요.</div>
 
-<p>변환 경로와 드라이버 원인을 정리한 결과예요(<code>results/summary.txt</code>).</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/db/dl-05-rollback-scope/results">각 경로의 실행 기록</a>에서 호출자가 받은 예외와 그 원인이 된 드라이버 예외를 비교했어요. 네 경로 중 JdbcTemplate은 에러 코드표를 추가한 경우도 따로 적었어요. 마지막 줄의 SQLState는 에러를 분류하는 값이고 errorCode는 MySQL 에러 번호예요.</p>
 
 <div class="obsv-code">경로                                          1213                                1205
 JdbcTemplate (기본)                           CannotAcquireLockException          CannotAcquireLockException
@@ -265,17 +287,33 @@ Spring Data 저장소 saveAndFlush               CannotAcquireLockException     
 드라이버 원인 (전부 공통)                      MySQLTransactionRollbackException   MySQLTransactionRollbackException
                                               SQLState 40001, errorCode 1213      SQLState 40001, errorCode 1205</div>
 
-<p>기본 번역기, 드라이버의 SQLState, EntityManager 직접 호출을 각각 살펴볼게요.</p>
+<h3>기본 JdbcTemplate에서는 1213을 기존 catch 문으로 놓칠 수 있어요</h3>
 
-<p><b>첫째, <code>DeadlockLoserDataAccessException</code> 은 기본 설정에서 오지 않았습니다.</b> 이 클래스는 6.0.3 부터 deprecated 이고(<a href="https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/dao/DeadlockLoserDataAccessException.html">javadoc</a>은 <code>PessimisticLockingFailureException</code>/<code>CannotAcquireLockException</code> 을 대신 쓰라고 해요), 지금도 Spring 이 기본으로 들고 있는 <a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-jdbc/src/main/resources/org/springframework/jdbc/support/sql-error-codes.xml">sql-error-codes.xml</a> 의 MySQL 항목에는 <code>deadlockLoserCodes = 149,1213</code>, <code>cannotAcquireLockCodes = 1205,3572</code> 가 있습니다. 하지만 7.0.9 의 <a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-jdbc/src/main/java/org/springframework/jdbc/support/JdbcAccessor.java">JdbcAccessor</a> 는 클래스패스 루트에 <code>sql-error-codes.xml</code> 이 있기만 하면 기본 코드표 기반 번역기(<code>SQLErrorCodeSQLExceptionTranslator</code>, 기본 파일을 읽고 사용자 파일로 덮어씁니다)를 고르고, 없으면 <code>SQLExceptionSubclassTranslator</code> 를 씁니다. 실습에서 확인한 기본 번역기도 이 클래스였어요. 이 번역기는 드라이버 예외가 <code>SQLTransactionRollbackException</code> 이고 SQLState 가 <code>40001</code> 이면 <code>CannotAcquireLockException</code> 을 만듭니다. 파일을 루트에 얹어 다시 돌렸을 때만 1213 이 <code>DeadlockLoserDataAccessException</code> 으로 왔어요. 그러니 Spring 6.0 이상에서, 번역기를 따로 지정하지 않았고(Spring Boot 는 <code>SQLExceptionTranslator</code> 빈이 하나 있으면 JdbcTemplate에 설정해요) 루트 파일도 없다면, 이 타입을 <code>catch</code> 하는 코드는 아무것도 잡지 못합니다. Spring 5.3 의 JdbcAccessor 는 DataSource 가 있으면 코드표 기반 번역기를 썼고 이 선택이 6.0 에서 바뀌었어요. <b>Spring Boot 2 에서 3 으로 올리면서 이 <code>catch</code> 블록이 더 이상 실행되지 않을 수 있어요.</b></p>
+<p>이번 실습처럼 <code>JdbcTemplate</code>을 기본 설정으로 쓰면 <code style="overflow-wrap:anywhere">DeadlockLoserDataAccessException</code>만 잡는 <code>catch</code> 문으로는 1213을 처리할 수 없어요. <a href="https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/dao/DeadlockLoserDataAccessException.html">Spring API 문서</a>에서도 6.0.3부터 이 클래스 대신 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>이나 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>을 쓰라고 권해요.</p>
 
-<p><b>둘째, 1205 도 SQLState 40001 로 왔습니다.</b> 서버는 1205 를 <code>HY000</code> 으로 보내지만(그림 1), Connector/J 9.7.0 은 1205 에도 <code>MySQLTransactionRollbackException</code> 에 SQLState <code>40001</code> 을 붙였어요. 그래서 SQLState 로 갈래를 나누는 번역기는 두 에러를 구분하지 못하고, JdbcTemplate 기본 경로에서는 둘이 같은 타입이 됩니다. Hibernate 쪽은 <a href="https://github.com/hibernate/hibernate-orm/blob/7.4.5/hibernate-core/src/main/java/org/hibernate/dialect/MySQLDialect.java">MySQLDialect</a> 가 에러 코드 1205 를 <code>LockTimeoutException</code> 으로 먼저 잡고, 1213 은 SQLState 40001 을 보고 <code>LockAcquisitionException</code> 으로 만들어서 원인 타입은 서로 달랐어요. 하지만 앞의 것이 뒤의 것을 상속하고, Spring 의 <a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-orm/src/main/java/org/springframework/orm/jpa/hibernate/HibernateExceptionTranslator.java">HibernateExceptionTranslator</a> 가 <code>LockAcquisitionException</code> 을 <code>CannotAcquireLockException</code> 으로 바꾸므로 바깥에서는 다시 같은 타입이 돼요. <span class="obsv-mark">1213 인지 1205 인지 알아야 한다면 예외 타입이 아니라 원인 사슬의 <code>SQLException.getErrorCode()</code> 를 봐야</span> 합니다.</p>
+<p>그런데 Spring 7.0.9의 <a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-jdbc/src/main/resources/org/springframework/jdbc/support/sql-error-codes.xml">MySQL 에러 코드표</a>에는 여전히 <code style="overflow-wrap:anywhere">deadlockLoserCodes = 149,1213</code>과 <code style="overflow-wrap:anywhere">cannotAcquireLockCodes = 1205,3572</code>가 따로 있어요. 왜 이 표대로 예외가 나오지 않았을까요?</p>
 
-<p><b>셋째, EntityManager 를 직접 쓰는 평범한 빈에서는 Spring 예외가 아니었습니다.</b> 예외 변환은 Spring Data 저장소나 <code>@Repository</code> 빈의 프록시, 그리고 커밋을 처리하는 트랜잭션 매니저에서 일어나요. 서비스 빈에서 <code>em.flush()</code> 를 직접 부르면 그 어느 것도 거치지 않아서 <code>jakarta.persistence.PessimisticLockException</code> 이나 <code>LockTimeoutException</code> 이 그대로 나옵니다. 둘 다 <code>PessimisticLockingFailureException</code> 의 자식이 아니에요.</p>
+<p><a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-jdbc/src/main/java/org/springframework/jdbc/support/JdbcAccessor.java">JdbcAccessor</a>는 앱에서 변환기를 따로 지정하지 않으면 클래스패스 루트에 <code>sql-error-codes.xml</code>이 있는지 확인해요. 클래스패스 루트는 자바가 설정 파일을 찾는 최상위 경로예요. 파일이 없으면 드라이버가 던진 예외의 종류를 보는 <code style="overflow-wrap:anywhere">SQLExceptionSubclassTranslator</code>를 써요. 실습 앱의 기본 변환기도 이쪽이었어요.</p>
 
-<h2>5. 예외를 잡고 계속하면 JDBC와 JPA의 커밋 결과가 달라요</h2>
+<p>실행 명령 앞에 <code>ERRCODES=1</code>을 붙여 파일을 루트에 두자 기본 코드표에 사용자 설정을 덮어쓰는 <code style="overflow-wrap:anywhere">SQLErrorCodeSQLExceptionTranslator</code>로 바뀌었어요. 이때만 1213이 <code style="overflow-wrap:anywhere">DeadlockLoserDataAccessException</code>으로 왔어요.</p>
 
-<p>트랜잭션 안에서 잠금 실패를 잡고 다음 일을 계속하는 코드도 돌려 봤어요. 잠금 앞에 <code>B-before</code>, 잡은 뒤에 <code>B-after</code> 를 넣고 커밋하는 순서예요.</p>
+<p>Spring 5.3에서는 DB 연결을 얻는 <code>DataSource</code>가 있으면 코드표를 썼는데 <a href="https://docs.spring.io/spring-framework/reference/data-access/jdbc/core.html#jdbc-SQLExceptionTranslator">6.0부터 기본 변환기가 바뀌었어요</a>. Spring Boot 2에서 3으로 올린 뒤 기존 <code>catch</code>가 실행되지 않는다면 실제 변환기부터 확인하세요. Spring Boot에서는 앱에 등록한 <code style="overflow-wrap:anywhere">SQLExceptionTranslator</code> 빈이 하나면 JdbcTemplate에 그 변환기를 설정해요.</p>
+
+<h3>드라이버에서는 1205도 1213과 같은 SQLState로 나왔어요</h3>
+
+<p>mysql 클라이언트에서 1205 옆에 찍힌 값은 <code>HY000</code>이었어요. 그런데 Connector/J 9.7.0에서는 1205와 1213 모두 <code style="overflow-wrap:anywhere">MySQLTransactionRollbackException</code>에 SQLState <code>40001</code>이 붙었어요. 기본 변환기는 <code style="overflow-wrap:anywhere">SQLTransactionRollbackException</code> 계열에 이 값이 붙으면 둘 다 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 바꿔요.</p>
+
+<p>Hibernate에서는 중간에 두 에러가 갈려요. <a href="https://github.com/hibernate/hibernate-orm/blob/7.4.5/hibernate-core/src/main/java/org/hibernate/dialect/MySQLDialect.java">MySQLDialect</a>에서 1205는 에러 번호를 보고 <code>LockTimeoutException</code>으로, 1213은 SQLState 40001을 보고 <code style="overflow-wrap:anywhere">LockAcquisitionException</code>으로 바꿔요. 그런데 <code>LockTimeoutException</code>은 <code style="overflow-wrap:anywhere">LockAcquisitionException</code>을 상속해요. 그래서 <a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-orm/src/main/java/org/springframework/orm/jpa/hibernate/HibernateExceptionTranslator.java">Spring의 Hibernate 예외 변환기</a>를 거치면 둘 다 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>이 돼요.</p>
+
+<p><span class="obsv-mark">두 에러를 구분하려면 예외의 원인을 따라가서 <code style="overflow-wrap:anywhere">SQLException.getErrorCode()</code>로 MySQL 에러 번호를 읽으세요.</span></p>
+
+<h3>EntityManager를 직접 호출하니 JPA 예외가 그대로 나왔어요</h3>
+
+<p>Spring Data 저장소나 <code>@Repository</code>를 붙인 객체에서는 호출을 중간에서 받아 주는 프록시가 예외를 변환할 수 있어요. 커밋할 때라면 트랜잭션 매니저가 변환을 맡고요. 실습에서는 <code>@Repository</code>가 없는 객체에서 <code>em.flush()</code>를 직접 호출했더니 1213은 <code style="overflow-wrap:anywhere">jakarta.persistence.PessimisticLockException</code>으로, 1205는 <code style="overflow-wrap:anywhere">jakarta.persistence.LockTimeoutException</code>으로 나왔어요. 둘 다 Spring의 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>으로는 잡을 수 없어요.</p>
+
+<h2>5. 예외를 잡고 계속하니 JDBC에서는 일부만 커밋됐고 JPA 저장소에서는 커밋이 실패했어요</h2>
+
+<p>이번에는 B가 잠긴 행을 고치기 전에 <code>B-before</code>를 넣고, 잠금 예외를 잡은 뒤에 <code>B-after</code>를 넣도록 했어요. <code style="overflow-wrap:anywhere">scripts/app.sh 39050 catch jdbc 1205</code>처럼 실행하면 트랜잭션 안에서 예외를 잡고 커밋까지 시도해요. 아래 표는 <code>note</code>에서 B가 넣은 행만 비교한 결과예요. 1213이 났을 때 상대 세션 A가 커밋한 <code>A-before</code> 3줄은 제외했어요.</p>
 
 <div class="obsv-code">경로 / 에러          잡은 뒤 커밋          남은 note
 JdbcTemplate 1205    성공                  B-before, B-after       (실패한 UPDATE 만 빠짐)
@@ -283,18 +321,24 @@ JdbcTemplate 1213    성공                  B-after                 (앞부분�
 JPA 저장소 1205      UnexpectedRollbackException   없음
 JPA 저장소 1213      UnexpectedRollbackException   없음</div>
 
-<p>JdbcTemplate의 1213 결과에서도 2장처럼 에러 뒤의 INSERT만 남았어요. 트랜잭션을 시작할 때 연결의 autocommit 이 꺼졌기 때문에, 서버가 트랜잭션을 끝낸 뒤의 INSERT 는 새 트랜잭션을 열었고 Spring 의 커밋이 그걸 커밋했어요. 처음 연 트랜잭션이 서버에서 종료된 뒤에도 Spring의 커밋 절차는 계속됐어요. JPA 저장소 쪽은 반대로 커밋 자체가 <code>Transaction silently rolled back because it has been marked as rollback-only</code> 로 실패했어요. 실측으로 확인한 것은 이 결과뿐이에요. Spring의 트랜잭션 참여 규칙(REQUIRED)이 이 결과를 설명할 수 있어요. Spring Data 저장소 메서드는 그 자체가 <code>@Transactional</code> 이라, 예외가 저장소 메서드 밖으로 나가면 참여 중인 바깥 트랜잭션에 rollback-only 표시가 남아요. JdbcTemplate 은 트랜잭션 프록시가 아니라서 표시를 남기지 않습니다. 다만 Hibernate 가 예외가 난 트랜잭션에 스스로 롤백 표시를 하는 경로도 같은 결과를 낼 수 있어서, 어느 쪽이 표시했는지는 이 실습으로 가리지 않았어요. 이 실습에서는 note가 남지 않았지만, 바깥으로 나온 예외가 잠금 예외 대신 <code>UnexpectedRollbackException</code> 이어서 잠금 예외만 처리하는 코드에서는 잡히지 않아요.</p>
+<p>JdbcTemplate으로 실행하니 1205가 났을 때는 두 줄이 다 남았고 1213이 났을 때는 2장처럼 <code>B-after</code>만 남았어요. 다만 이번에는 연결에서 자동 커밋을 꺼 뒀어요. MySQL이 원래 트랜잭션을 롤백한 뒤 다음 INSERT가 새 트랜잭션을 열었고, Spring이 마지막에 커밋한 건 이 새 트랜잭션이에요.</p>
+
+<p>JPA 저장소에서는 두 경우 모두 B가 넣은 행이 하나도 남지 않았어요. 안에서 잡았을 때는 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>이었는데 커밋할 때 밖으로 나온 예외는 <code style="overflow-wrap:anywhere">UnexpectedRollbackException</code>이었어요. 메시지를 보니 이미 롤백하라는 표시가 붙어 있었어요(<code style="overflow-wrap:anywhere">Transaction silently rolled back because it has been marked as rollback-only</code>).</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: rollback-only</div>
-  트랜잭션에 "커밋하지 말고 롤백할 것"이라고 표시해 두는 상태예요. 바깥에서 커밋을 시도하면 롤백한 뒤 <code>UnexpectedRollbackException</code> 을 던져요.
+  트랜잭션을 커밋할 수 없고 롤백해야 한다는 표시예요. 안쪽에서 이 표시를 남긴 줄 모르고 바깥에서 커밋을 시도하면 Spring은 롤백한 뒤 <code style="overflow-wrap:anywhere">UnexpectedRollbackException</code>으로 알려 줘요.
 </div>
 
-<p>이 결과를 바탕으로 잠금 예외는 트랜잭션 경계 바깥에서 처리하도록 권해요. 예외가 발생한 트랜잭션을 끝낸 뒤 새 트랜잭션으로 재시도할 수 있어요.</p>
+<p>어디서 이 표시를 남겼을까요? <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html">Spring의 기본 트랜잭션 전파 방식인 REQUIRED</a>에서는 이미 열린 트랜잭션이 있으면 그 안에서 함께 일해요. 실습의 <code>saveAndFlush</code>처럼 <code>@Transactional</code>이 적용된 저장소 메서드 밖으로 예외가 나가면 함께 쓰던 트랜잭션에 롤백 표시가 남을 수 있어요. JdbcTemplate 호출 자체에는 이런 트랜잭션 프록시가 없어요.</p>
 
-<h2>6. 무엇을 재시도하고 어떻게 응답하나</h2>
+<p>Hibernate가 직접 롤백 표시를 남겨도 같은 결과가 나올 수 있어요. 이번 기록으로는 어느 쪽이 표시했는지 알 수 없어요. 분명한 건 커밋할 때까지 기다리면 처음 잠금 예외를 놓칠 수 있다는 점이에요. 그래서 잠금 예외는 트랜잭션을 끝낸 뒤 바깥에서 잡는 편을 권해요.</p>
 
-<p>매뉴얼은 1213 이면 트랜잭션 전체를, 1205 면 기본값에서는 그 문장을 다시 하라고 해요. 하지만 Spring 의 선언적 트랜잭션에서는 예외가 <code>@Transactional</code> 경계를 지나 롤백이 처리되면 실패한 문장만 같은 트랜잭션에서 다시 실행할 수는 없어요. 아래는 이 실측을 바탕으로 한 제 권고예요. 재시도 횟수는 예시값이니 각자의 지연 예산에 맞추세요.</p>
+<h2>6. 재시도는 새 트랜잭션에서 하고, 실패가 이어지면 HTTP 응답도 구분해요</h2>
+
+<p>MySQL 매뉴얼에서는 1213이면 트랜잭션 전체를, 기본 설정에서 1205가 났다면 실패한 문장을 다시 실행하라고 안내해요. 그런데 예외가 <code>@Transactional</code> 메서드 밖으로 나가서 Spring이 이미 전체를 롤백했다면 그 안에서 한 문장만 다시 실행할 수는 없어요.</p>
+
+<p>아래는 제가 권하는 처리 순서예요. 서버 상태는 에러 직후를 기준으로 적었어요. 아래 표에서 ‘1205, 교착 감지 OFF’는 대기 시간이 지나면 실패한 문장만 롤백하도록 설정한 경우예요. 전체 롤백 옵션도 켰다면 <code>s6</code>처럼 잠금이 풀려요. 지터는 여러 요청이 동시에 재시도하지 않도록 대기 시간에 임의의 값을 더하는 방법이에요.</p>
 
 <div class="obsv-code">받은 것                     서버에 남은 상태                  할 일
 1213                        트랜잭션 없음 (전체 롤백)         경계 바깥에서 트랜잭션 전체 재시도 (2~3회, 지터)
@@ -304,9 +348,19 @@ JPA 저장소 1213      UnexpectedRollbackException   없음</div>
 1205, 교착 감지 OFF         교착일 수 있음, 잠금 유지         즉시 롤백 후 전체 재시도. 롤백이 늦으면 상대도 1205
 트랜잭션 안에서 잡음         JDBC: 반쪽 커밋 / JPA: 커밋 실패  하지 않는다</div>
 
-<p>1205 를 1213 보다 덜 재시도하라고 적은 데는 이유가 있어요. 교착은 두 트랜잭션이 서로를 막은 우연한 순서라서, 한쪽이 롤백되면 상대가 진행할 수 있어요. 다만 재시도 성공까지 보장되는 것은 아니에요. 1205 는 상대가 기다림 한도보다 오래 잠금을 쥐고 있었다는 뜻이에요. 그 상대가 배치 작업이나 느린 외부 호출이 포함된 긴 트랜잭션이라면, 같은 요청을 다시 보내도 같은 행에서 대기하다 다시 실패할 수 있어요. 재시도를 늘리기보다 그 긴 트랜잭션을 찾는 쪽이 먼저예요. 기본 50초를 그대로 두면 요청 스레드가 50초씩 묶이니, 요청 경로라면 세션 단위로 기다림을 짧게 잡는 것도 검토할 만합니다.</p>
+<p><strong>표의 세 번째 줄에서 ‘할 일’에 ‘1213 과 같다’고 쓴 건 잘못이에요.</strong> <code style="overflow-wrap:anywhere">innodb_rollback_on_timeout</code>을 켜면 1205도 1213처럼 서버에서 트랜잭션 전체를 롤백해요. 그래도 상대가 여전히 잠금을 쥐고 있을 수 있으니 새 트랜잭션에서 다시 시도할 때는 다른 1205와 마찬가지로 횟수를 줄여요.</p>
 
-<p>전체 재시도가 안전하려면 트랜잭션 안에 되돌릴 수 없는 일(외부 API 호출, 메시지 발행)이 없어야 해요. 그리고 재시도 루프는 반드시 트랜잭션 바깥에 둬요. 이미 열린 트랜잭션 안에서 <code>TransactionTemplate</code> 을 다시 부르면 기본 전파(REQUIRED)라 새 트랜잭션이 아니라 같은 트랜잭션에 합류해요.</p>
+<p>마지막 줄은 에러 직후의 서버 상태가 아니라 5장에서 예외를 잡고 계속 실행한 결과예요. 이번 실습에서는 <code>JdbcTemplate</code>으로 실행한 작업은 일부만 커밋됐고 JPA 저장소의 <code>saveAndFlush</code>에서 난 예외를 잡았을 때는 커밋에 실패했어요.</p>
+
+<p>1213으로 한쪽이 롤백되면 상대가 일을 마칠 수 있어요. 물론 다시 시도해도 성공한다는 보장은 없어요. 1205라면 배치 작업이나 느린 외부 호출 때문에 상대가 여전히 같은 행을 잠그고 있을 수도 있어요. 다시 요청해도 또 기다리다 실패할 수 있어서 1205일 때는 재시도 횟수를 더 적게 잡고 잠금을 오래 쥔 트랜잭션부터 찾는 편을 권해요.</p>
+
+<p>기본 대기 시간인 50초를 그대로 두면 요청을 처리하는 스레드도 한 번에 50초씩 기다릴 수 있어요. 응답까지 허용할 수 있는 시간에 맞춰 세션별로 대기 시간을 줄이는 방법도 검토해 보세요.</p>
+
+<p>트랜잭션을 통째로 다시 실행하기 전에 외부 API 호출이나 메시지 발행처럼 DB에서 롤백할 수 없는 일이 섞여 있는지 확인하세요. 이런 일까지 반복해도 안전한지 모르면 아래 예시를 그대로 적용하기 어려워요.</p>
+
+<p>재시도 반복문은 트랜잭션 바깥에 둬요. 이미 트랜잭션이 열린 상태에서 <code>TransactionTemplate</code>을 부르면 기본값인 REQUIRED에서는 기존 트랜잭션에 합류하거든요. 아래 코드에서 같은 에러가 계속 나면 첫 시도를 포함해 1213은 총 3번, 1205는 총 2번 실행해요. 횟수와 대기 시간은 예시예요.</p>
+
+<p><strong>아래 코드에서 시도 횟수를 비교하는 조건은 <code style="overflow-wrap:anywhere">attempt &gt;= (code == 1213 ? 3 : 2)</code>로 고쳐서 쓰세요.</strong> 1213이 두 번 나고 세 번째에 1205가 나면 원래 코드에서는 3과 2가 같은지만 비교해서 네 번째 시도로 넘어가요. 그때부터는 두 한도를 다 지나쳐서 두 에러가 계속 나도 멈추지 않아요. <code>&gt;=</code>로 비교하면 세 번째에 1205가 나도 그 자리에서 멈춰요.</p>
 
 <div class="obsv-code">// 트랜잭션 바깥(서비스 진입점)에서 부른다
 public &lt;T&gt; T withLockRetry(Supplier&lt;T&gt; work) {
@@ -328,17 +382,21 @@ static Integer mysqlErrorCode(Throwable e) {
     return null;
 }</div>
 
-<p>→ 예외 타입 대신 에러 코드를 본 이유는 4장의 표 때문이에요. 경로마다 타입은 넷으로 갈렸지만(Spring 예외 둘, JPA 예외 둘) 원인 사슬의 에러 코드는 다섯 경로 모두 같았어요. 그리고 <code>UnexpectedRollbackException</code> 에는 이 실습에서 원인 사슬이 남지 않았어요. 원인의 에러 코드를 확인하려면 잠금 예외를 트랜잭션 안에서 잡고 계속 진행하지 않아야 해요.</p>
+<p>4장에서 비교한 다섯 가지 설정과 호출 경로에서 바깥에 보이는 예외는 Spring 예외 둘과 JPA 예외 둘로 갈렸어요. 그래도 원인을 따라가면 같은 MySQL 에러 번호를 읽을 수 있었어요. 반면 5장에서 잠금 예외를 잡고 계속 진행한 뒤 받은 <code style="overflow-wrap:anywhere">UnexpectedRollbackException</code>에는 원인 예외가 남아 있지 않았어요. 이때는 위 코드도 재시도할 근거를 찾지 못해요.</p>
 
 <h3>공통 예외 핸들러의 400 응답도 확인해요</h3>
 
-<p>제 회사 API 에서 같은 본문을 네 번씩 동시에 다시 보내는 시험을 했을 때 360건 중 195건이 실패했어요. 당시에는 <a href="https://dding-shark.tistory.com/674">1편</a>과 같은 계열의 교착으로 판단했고, 응답 코드는 500이 아니라 400이었어요. 공통 예외 핸들러가 따로 처리하지 않은 예외를 전부 400 으로 응답하고 있었거든요. 이렇게 응답하면 클라이언트가 잘못된 요청으로 판단해 재시도하지 않을 수 있고, 5xx 비율을 보는 알람에도 포함되지 않아요. 다만 이 운영 시험의 요청 수와 교착 원인, 핸들러 동작을 대조할 원본 로그는 이번에 확인하지 못했어요. 앞의 로컬 실습 결과와는 구분해서 봐야 해요.</p>
+<p>여기부터는 로컬 실습과 별개로 당시 회사 API를 시험하면서 남긴 기록이에요. 같은 본문을 네 번씩 동시에 다시 보냈을 때 360건 중 195건이 실패했고, 응답은 500이 아니라 400이었다고 적어 뒀어요. 당시에는 <a href="https://dding-shark.tistory.com/674">1편에서 다룬 교착</a>과 같은 원인으로 봤고, 공통 예외 핸들러가 따로 처리하지 않은 예외를 전부 400으로 보낸다고 봤어요. 요청 건수와 실패 원인, 핸들러 동작을 원본 로그와 다시 대조하지는 못했어요.</p>
 
-<p>잠금 실패는 같은 요청을 잠시 뒤 다시 보내면 성공할 수 있는 서버 쪽 일시 상태예요. 제 권고는 재시도를 다 쓴 뒤 503 에 <code>Retry-After</code> 를 붙이거나 409 로 돌려주는 방식이에요. 400 처럼 클라이언트 잘못으로 읽히는 코드는 피하세요. 그리고 아래 그림 5 에서 초록 상자 밖에 있는 JPA 예외 둘까지 같이 받아야 해요.</p>
+<p>서버에서 잠금을 얻지 못했는데 400을 보내면 클라이언트는 요청을 잘못 보냈다고 보고 재시도를 포기할 수 있어요. 5xx 비율로 알람을 걸었다면 이 실패도 집계에서 빠져요.</p>
+
+<p>서버에서 정해 둔 횟수만큼 다시 시도해도 실패할 수 있어요. 잠시 뒤 같은 요청이 성공할 수 있다면 저는 503 응답에 <code>Retry-After</code>를 붙여 클라이언트에 언제 다시 시도하면 좋을지 알려 주는 편을 권해요. 요청이 현재 상태와 충돌했다는 의미라면 409도 검토할 수 있어요.</p>
+
+<p>아래 핸들러에서는 Spring의 잠금 예외와 <code>EntityManager</code>를 직접 호출했을 때 나온 JPA 예외 두 개를 일시적인 실패로 보고 503을 보내요. 앞의 재시도 코드와 달리 예외 타입만 보기 때문에 4장의 코드표에 나온 3572도 같은 예외로 변환되면 여기에 걸려요. 1213과 1205에만 503을 보내려면 여기서도 원인 예외에서 MySQL 에러 번호를 확인하세요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 386" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">같은 1213 / 1205 가 Spring 에서 도착하는 곳</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">Spring 실습에서 1213과 1205를 어떤 예외로 받았나?</text>
   <path d="M30 52 C 254 53, 478 52, 670 52 C 670 100, 670 149, 671 190 C 478 191, 254 191, 29 189 C 30 149, 31 100, 30 52 Z" fill="#f4f9f2" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="350" y="80" text-anchor="middle" font-family="Menlo, monospace" font-size="15" fill="#2e6b41">PessimisticLockingFailureException</text>
   <path d="M52 96 C 154 95, 255 97, 342 96 C 340 123, 342 151, 341 174 C 255 172, 154 173, 52 173 C 51 151, 50 123, 52 96 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -347,21 +405,21 @@ static Integer mysqlErrorCode(Throwable e) {
   <text x="197" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5">JPA 저장소 · 커밋: 1213, 1205</text>
   <path d="M360 96 C 461 96, 562 96, 648 96 C 648 123, 647 151, 649 174 C 562 172, 461 174, 360 174 C 358 151, 361 123, 360 96 Z" fill="#f3efe6" stroke="#8a8272" stroke-width="2" stroke-dasharray="8 6" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="504" y="120" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">DeadlockLoserDataAccessException</text>
-  <text x="504" y="146" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">sql-error-codes.xml 둘 때만: 1213</text>
-  <text x="504" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">6.0.3 부터 deprecated</text>
+  <text x="504" y="146" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">sql-error-codes.xml 적용 시 1213</text>
+  <text x="504" y="166" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">6.0.3부터 deprecated</text>
   <path d="M30 214 C 135 213, 240 212, 330 214 C 328 244, 330 274, 330 300 C 240 300, 135 302, 31 300 C 31 274, 31 244, 30 214 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="180" y="238" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">jakarta.persistence.</text>
   <text x="180" y="256" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">PessimisticLockException / LockTimeoutException</text>
-  <text x="180" y="286" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">@Repository 아닌 빈의 EntityManager</text>
+  <text x="180" y="286" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">@Repository가 없는 빈에서 호출</text>
   <path d="M370 214 C 475 213, 580 213, 670 214 C 670 244, 672 274, 671 300 C 580 300, 475 299, 371 299 C 368 274, 370 244, 370 214 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="520" y="238" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">UnexpectedRollbackException</text>
-  <text x="520" y="264" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">JPA 에서 잡고 계속 진행한 뒤</text>
+  <text x="520" y="264" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">JPA에서 예외를 잡고 계속 진행한 뒤</text>
   <text x="520" y="286" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">커밋할 때</text>
   <text x="350" y="334" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">초록 상자 밖 = PessimisticLockingFailureException 핸들러가 못 잡는다</text>
   <text x="350" y="368" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">= 잠금 실패 처리는 부모 타입 하나로 끝나지 않는다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 5. 잠금 실패 처리는 PessimisticLockingFailureException 하나로 끝나지 않는다</div>
+<div class="obsv-figcap">그림 5. Spring의 잠금 예외만 처리하는 핸들러로는 JPA 예외 두 개와 커밋할 때 나온 UnexpectedRollbackException을 잡을 수 없어요.</div>
 
 <div class="obsv-code">@RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)   // Exception 을 잡는 공통 핸들러보다 먼저
@@ -379,22 +437,22 @@ class LockFailureAdvice {
     }
 }</div>
 
-<p>→ <code>UnexpectedRollbackException</code> 은 일부러 넣지 않았어요. 잠금 말고도 원인이 많은 예외라서, 이걸 503 으로 덮으면 다른 버그가 가려집니다. 이 예외가 보이면 핸들러가 아니라 트랜잭션 안에서 예외를 잡고 계속 진행하는 코드가 있는지 확인해야 해요.</p>
+<p><code style="overflow-wrap:anywhere">UnexpectedRollbackException</code>은 잠금과 무관한 문제로도 생길 수 있어요. 일괄해서 503으로 응답하면 다른 버그를 놓칠 수 있어서 처리 대상에서 뺐어요. 이 예외가 보이면 트랜잭션 안에서 처음 난 예외를 잡고 계속 진행한 곳부터 찾아보세요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 내 코드에서 바꿀 것</div>
-  &bull; <code>catch (DeadlockLoserDataAccessException e)</code> 를 찾으세요. Spring 6.0 이상에서 번역기를 따로 지정하지 않았고 클래스패스 루트에 <code>sql-error-codes.xml</code> 도 없으면 이 블록은 실행되지 않습니다(Boot 2 에서 3 으로 올린 프로젝트라면 특히). <code>PessimisticLockingFailureException</code> 으로 바꾸세요<br>
-  &bull; <code>@Transactional</code> 메서드 안에서 잠금 예외를 <code>catch</code> 하고 계속 진행하는 곳을 찾으세요. 이 실습에서는 JdbcTemplate의 일부 변경만 커밋됐고, JPA 저장소는 커밋할 때 <code>UnexpectedRollbackException</code> 이 발생했어요<br>
-  &bull; 1213 과 1205 를 나눠 처리해야 하면 예외 타입이 아니라 원인의 에러 코드로 나누세요. Connector/J 는 1205 에도 SQLState 40001 을 붙여 줍니다(9.7.0 에서 확인, 다른 드라이버는 확인하지 않았어요)<br>
-  &bull; 공통 예외 핸들러에서 잠금 실패가 어떤 상태 코드로 나가는지 직접 확인하세요. EntityManager 를 직접 쓰는 빈이 있다면 JPA 예외 두 개도 같이 받으세요<br>
-  &bull; <code>innodb_deadlock_detect</code> 를 끄려면 <code>innodb_rollback_on_timeout</code> 을 함께 켜는 재시작을 계획에 넣고, 교착 지표를 1205 쪽에서도 보세요
+  <div class="obsv-ct">💡 내 코드에서 확인할 곳</div>
+  &bull; Spring Boot 2에서 3으로 올렸다면 <code style="overflow-wrap:anywhere">catch (DeadlockLoserDataAccessException e)</code>가 여전히 실행되는지 확인하세요. Spring 6.0부터는 기본 변환기를 쓸 때 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>으로 잡는 편이 안전해요.<br>
+  &bull; <code>@Transactional</code> 안에서 잠금 예외를 잡고 계속 진행하는 곳이 있다면 커밋 후 어떤 행이 남는지 확인하세요.<br>
+  &bull; 1213과 1205를 구분할 때는 MySQL 에러 번호를 읽으세요. 두 에러에 같은 SQLState 40001이 붙는 건 Connector/J 9.7.0에서 확인했고 다른 드라이버는 확인하지 않았어요.<br>
+  &bull; 공통 예외 핸들러가 어떤 HTTP 상태 코드로 응답하는지 살펴보세요. EntityManager를 직접 쓴다면 JPA 예외도 확인하세요.<br>
+  &bull; 교착 감지를 끈다면 1205 직후에 누가 전체를 롤백할지 정하세요. 서버 옵션으로 처리하려면 재시작도 계획에 넣어야 해요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 확인한 결과와 처리 기준</div>
-  <b>1213 은 트랜잭션 전체를 되돌리고, 1205 는 기본값에서 그 문장만 되돌립니다. 1205 를 받은 트랜잭션은 열린 채 잠금을 쥐고 있고, 그대로 COMMIT 하면 앞 문장이 커밋돼요.</b><br><br>
-  <code>innodb_rollback_on_timeout</code> 은 재시작해야 켜지고, 교착 감지를 끄면 교착이 1205 로 바뀌어 기본값에서는 양쪽이 다 timeout 날 때까지 잠금이 풀리지 않았어요. Spring 에서는 JdbcTemplate 기본, 저장소, 커밋 경로 모두 두 에러를 <code>CannotAcquireLockException</code> 으로 줬고, deprecated 인 <code>DeadlockLoserDataAccessException</code> 은 <code>sql-error-codes.xml</code> 을 직접 둘 때만 왔습니다. EntityManager 를 직접 쓰면 Spring 예외가 아닌 JPA 예외가 왔어요.<br><br>
-  실습에서 확인한 범위에서는 잠금 예외를 트랜잭션 바깥에서 받고, 원인의 에러 코드와 서버 설정을 확인한 뒤 새 트랜잭션으로 재시도하는 방식이 적합했어요. 재시도 횟수와 HTTP 응답은 여기서 제안한 값이며 운영 적용 결과까지 확인한 것은 아니에요.
+  <b>1213을 받으면 앞서 실행한 INSERT까지 롤백돼요. 기본 설정에서 1205를 받으면 실패한 문장만 취소돼서 앞서 넣은 행을 그대로 커밋할 수 있어요.</b><br><br>
+  교착 감지를 끈 실습에서는 먼저 1205를 받은 쪽이 트랜잭션을 끝내지 않자 상대도 1205를 받았어요. Spring에서는 기본 JdbcTemplate과 JPA 저장소, 커밋 시점에 두 에러가 모두 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 나왔어요. 그래서 저는 트랜잭션 밖에서 예외를 잡고 MySQL 에러 번호와 서버 설정을 확인한 뒤, 다시 실행해도 안전한 작업만 새 트랜잭션에서 시도하는 편을 권해요.<br><br>
+  재시도 횟수와 HTTP 응답은 운영에 적용해 검증한 값이 아니에요. <a href="https://dding-shark.tistory.com/679">6편</a>에서는 같은 키를 동시에 넣는 다섯 가지 방법을 비교하면서 교착과 중복을 어떻게 구분하고 재시도했는지 살펴봐요.
 </div>
 
 </div>
