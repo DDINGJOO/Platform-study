@@ -1,5 +1,5 @@
 <!-- tags: terraform import, generate-config-out, ignore_changes, 프로바이더 스키마 -->
-<!-- lead: 운영 리소스를 import 한 뒤 첫 plan 에서 태그 외 변경 7건을 확인했어요. 생략하거나 null 로 둔 속성의 기본값 처리, 생성 설정의 검증 오류, 변경 속성을 비교하는 절차를 살펴봤습니다. -->
+<!-- lead: 운영 중인 AWS 리소스를 Terraform으로 관리하려고 첫 plan을 뽑아 보니 태그 외에도 7건이 바뀔 예정이었어요. apply를 멈추고 코드에서 생략하거나 null로 둔 속성을 하나씩 대조했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -27,21 +27,23 @@
   <b>17편. Terraform import 후 첫 apply 전에 기본값과 변경 속성 확인하기</b> &larr; 지금 이 글
 </div>
 
-<p>여러 해째 운영 중인 서비스 하나를 Terraform으로 관리하기로 했어요. 로드밸런서와 리스너, 타깃그룹, 데이터베이스, 서버를 가져오는 작업이었고, 모두 사용 중인 리소스였습니다. 작업 문서 첫 줄에는 이렇게 적었어요. "import 는 실물을 건드리지 않는다. state 에만 쓴다."</p>
+<p>운영 데이터베이스에서 켜 둔 삭제 보호를 Terraform 코드에 안 적으면 그대로 유지될까요? 당시 데이터베이스 설정을 보니 코드에서 삭제 보호를 빼고 그대로 적용하면 보호가 풀릴 수 있었어요. 이 데이터베이스 하나만 바꾼다면 변경 계획(plan) 요약에는 태그 하나만 고칠 때와 똑같이 <code>1 to change</code>가 찍혀요. 바뀌는 리소스가 하나라는 뜻이거든요.</p>
 
-<p><code>terraform import</code> 는 AWS 리소스를 읽고, Terraform의 리소스 주소와 실제 리소스의 연결을 state 파일에 저장해요. 이 단계에서는 실제 리소스의 설정값을 바꾸지 않습니다.</p>
+<p><a href="https://dding-shark.tistory.com/504">16편에서 관리 범위를 정할 때</a> 살펴본 것처럼, 이번에도 이미 쓰고 있는 리소스를 코드로 관리하려고 했어요. 여러 해째 운영 중인 서비스에서 요청을 나눠 보내는 로드밸런서와 데이터베이스, 서버가 대상이었어요. 리스너와 타깃그룹도 함께 가져오기로 했어요. 리스너는 로드밸런서에 들어온 요청을 어디로 보낼지 정해요. 그 요청을 받을 서버를 묶어 둔 게 타깃그룹이에요.</p>
 
-<p>하지만 그다음 apply 는 실제 설정을 바꿀 수 있어요. 저는 import 가 설정을 바꾸지 않는다는 이유로 직접 작성한 코드를 써도 안전하다고 판단했는데, 첫 plan 에서 코드와 실제 설정의 차이가 드러났습니다.</p>
+<p>작업 문서 첫 줄에 이렇게 적었어요. "import 는 실물을 건드리지 않는다. state 에만 쓴다."</p>
 
-<p>확인해야 할 것은 변경 개수만이 아니었어요. 삭제 보호를 끄는 변경도 태그 하나를 수정하는 변경도 요약에는 <code>~ 1</code> 로 표시됐습니다. 생략한 속성과 null 이 어떻게 처리되는지 확인하고, 바뀌는 속성까지 대조해야 했어요.</p>
+<p>이 문장에서 말하는 import는 <a href="https://developer.hashicorp.com/terraform/cli/import">terraform import 명령</a>이에요. 이 명령은 코드에 쓴 주소가 실제 AWS 리소스 중 무엇을 가리키는지 Terraform의 상태 파일(state)에 기록해요. 여기까지는 AWS 설정이 그대로예요. 저는 그래서 설정을 손으로 옮겨 적어도 괜찮겠다고 봤어요.</p>
 
-<h2>1. 생략한 속성이 첫 apply 에서 바뀔 수 있어요</h2>
+<p>문제는 계획대로 변경을 적용할 때(apply)였어요. 제가 쓴 코드로 첫 plan을 뽑아 보니 태그 외에도 7건이 바뀔 예정이었어요. apply를 멈추고 코드에 안 적은 값부터 실제 설정과 맞춰 봤어요.</p>
 
-<p><code>import</code> 는 state 에 리소스를 등록하는 명령이고, 설정 코드를 만들어주지는 않아요. import 직후 state 에는 읽어온 실제 속성이 있지만, 코드(<code>.tf</code>)에는 제가 작성한 속성만 있었습니다.</p>
+<h2>1. 생략한 속성이 첫 apply에서 바뀔 수 있어요</h2>
 
-<p>이후 apply 는 코드에 적힌 설정을 실제 리소스에 반영해요. <span class="obsv-mark">일부 속성은 코드에 생략하면 프로바이더 기본값으로 계획되기 때문에, 기존 설정이 기본값으로 바뀔 수 있습니다.</span> 리소스가 삭제되지 않아도 운영에 필요한 기능이 꺼질 수 있는 거예요.</p>
+<p><code>terraform import</code>로 읽어 온 삭제 보호 값은 state에 남아요. 그런데 이 명령이 설정 파일(<code>.tf</code>)까지 채워 주지는 않아요.</p>
 
-<p>생략한 속성이 모두 바뀌는 것은 아니에요. 기존 값을 유지하는 속성도 있고, 그 차이는 4장에서 설명할 스키마에 따라 달라집니다. 따라서 생략해도 되는지는 속성별로 확인해야 해요.</p>
+<p>Terraform에서 AWS와 통신하는 프로그램을 AWS 프로바이더라고 해요. 각 속성에 어떤 값을 쓸 수 있고 생략해도 되는지 정한 규칙이 스키마예요. <span class="obsv-mark">코드에 값을 안 적으면 프로바이더가 정한 기본값으로 바뀔 수 있어요.</span></p>
+
+<p>4장에서 볼 것처럼 기존 값을 그대로 쓰는 속성도 있어요. 그래서 코드에 적지 않은 속성은 plan을 보면서 현재 값과 적용 후 값을 비교했어요.</p>
 
 <p>가져오려던 데이터베이스에서는 최소 네 가지 설정이 바뀔 수 있었어요.</p>
 
@@ -52,27 +54,27 @@
   monitoring_interval                60     ->  0         향상된 모니터링이 멈춘다
   performance_insights_enabled       true   ->  false     성능 통계가 꺼진다</div>
 
-<p>네 가지 모두 실제 리소스에서는 켜져 있었지만 제 코드에는 없었어요. 이 속성들은 생략하면 기존 값을 유지하지 않고 기본값으로 바뀌는 경우였습니다.</p>
+<p>실제로는 네 기능을 다 쓰고 있었는데 제가 쓴 코드에는 넷 다 빠져 있었어요. 그대로 적용하면 삭제 보호가 풀리고 로그 내보내기와 모니터링, 성능 통계 수집도 멈출 수 있었어요.</p>
 
-<p>감사 로그와 성능 통계는 꺼진 뒤 다시 켜더라도 그 사이에 수집하지 못한 기록을 복구할 수 없어요. 삭제 보호를 다시 켜는 것과는 영향이 달랐습니다. apply 전에 확인해야 하는 이유였어요.</p>
+<p>AWS에서 여러 곳의 로그를 모아 검색할 때 쓰는 서비스가 <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/WhatIsCloudWatchLogs.html">CloudWatch Logs</a>예요. DB에서 로그 내보내기를 꺼 둔 동안에는 CloudWatch에 새 감사 로그가 쌓이지 않아요. DB에 원본 로그가 얼마나 남는지는 이 계획만으로 알 수 없어요. 성능 통계는 수집을 다시 켜도 그사이에 수집하지 못한 값을 되찾을 수 없고요.</p>
 
-<h3>공유 보안그룹이 제거되면 타깃 연결에 영향이 생겨요</h3>
+<h3>공유 보안그룹을 떼면 서버가 로드밸런서의 요청을 받지 못할 수 있어요</h3>
 
-<p>로드밸런서의 <code>security_groups</code> 도 확인해야 했어요.</p>
+<p>로드밸런서에 어떤 보안그룹을 연결할지도 <code>security_groups</code>에서 확인했어요. 보안그룹에는 어떤 트래픽을 허용할지 정해 둬요.</p>
 
-<p>해당 로드밸런서에는 계정의 퍼블릭 로드밸런서 30여 개가 함께 쓰는 공유 보안그룹 하나만 연결돼 있었어요. 코드에 이 속성을 적지 않으면 apply 가 그 연결을 제거하려 했고, 이때는 로드밸런서에서 타깃으로 가는 트래픽에 영향이 생깁니다.</p>
+<p>이 로드밸런서에는 같은 계정의 퍼블릭 로드밸런서 30여 개가 함께 쓰는 보안그룹 하나만 연결돼 있었어요. 코드에서 이 속성을 빼면 그 연결을 끊는 변경이 잡혔어요.</p>
 
-<p>타깃 쪽 보안그룹은 로드밸런서의 보안그룹을 참조해서 트래픽을 허용하고 있었어요. 로드밸런서에서 해당 보안그룹이 제거되면 그 허용 조건을 충족하지 못합니다. 외부 요청은 로드밸런서까지 도착해도 서버로 전달되지 못하고, 헬스체크도 실패할 수 있어요. 다만 healthy 타깃이 0이라는 사실만으로 응답을 503으로 확정할 수는 없습니다. ALB는 등록된 타깃이 모두 unhealthy이면 fail-open으로 그 타깃에 전달을 시도하므로, 실제 응답은 등록 상태와 연결 실패 양상을 함께 확인해야 해요.</p>
+<p>요청을 받는 서버(타깃) 쪽에서는 그 보안그룹을 단 로드밸런서의 트래픽을 허용했어요. 연결을 끊으면 서버로 가는 요청뿐 아니라 서버 상태를 확인하는 헬스 체크도 실패할 수 있어요.</p><p>그렇다고 정상 타깃이 0개면 응답이 503이라고 단정할 수는 없어요. <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html">AWS의 헬스 체크 설명</a>을 보면 애플리케이션 로드밸런서(ALB)는 등록된 타깃이 모두 비정상이어도 요청을 보내 봐요(fail-open). 실제 응답을 알려면 타깃 등록 상태와 어느 구간에서 연결이 끊겼는지를 함께 봐야 해요.</p>
 
-<p>같은 계정의 {다른 서비스}에서 이 원인으로 연결이 끊긴 이력이 있었어요. 그 기록을 보고 이번 import 점검 항목에도 포함했습니다.</p>
+<p>같은 계정의 {다른 서비스}에서 이렇게 연결이 끊긴 기록을 보고 이번 점검 항목에 넣었어요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ in-place 변경도 별도로 확인해야 해요</div>
-  &bull; 당시 삭제와 재생성을 막는 장치는 <code>prevent_destroy</code>, 라벨 게이트, 리뷰였어요.<br>
-  &bull; 이 중 삭제·재생성 판정이 보는 것은 <code>-</code> 와 <code>±</code> 이고, 기존 리소스를 수정하는 <code>~</code>(in-place)는 그 대상이 아니었어요.<br>
-  &bull; apply 가 실제 설정을 코드에 맞춘 결과라면 직후 드리프트도 0 으로 나와요. 드리프트 감지는 코드와 실제 설정의 차이를 찾기 때문입니다.<br>
-  &bull; 공유 보안그룹 제거로 healthy 타깃이 0 이 되면 알람이 오지만, 연결에 영향이 생긴 뒤의 알림이에요.<br>
-  &bull; 따라서 <code>-</code> 와 <code>±</code> 외에 <code>~</code> 안에서 어떤 속성이 바뀌는지도 확인해야 했어요.
+  <div class="obsv-ct">⚠️ 리소스를 지우지 않고 설정만 바꿔도 연결이 끊길 수 있어요</div>
+  &bull; 당시에는 <code>prevent_destroy</code>로 삭제를 막고 라벨과 리뷰로 삭제·재생성 여부를 확인했어요.<br>
+  &bull; 삭제(<code>-</code>)와 교체(<code>±</code>)를 거르는 검사에는 기존 리소스를 그대로 두고 수정하는 변경(<code>~</code>, in-place)이 걸리지 않아요.<br>
+  &bull; 코드와 실제 설정이 얼마나 다른지 확인하는 드리프트 검사도 마찬가지예요. 잘못 쓴 코드대로 설정을 바꾸면 둘이 일치해서 차이가 0으로 나와요.<br>
+  &bull; 공유 보안그룹을 떼고 나서 정상 타깃이 0개가 되면 알림이 와요. 그때는 이미 연결에 문제가 생긴 뒤예요.<br>
+  &bull; 따라서 <code>-</code>와 <code>±</code> 외에 <code>~</code> 안에서 어떤 속성이 바뀌는지도 확인해야 했어요.
 </div>
 
 <div class="obsv-fig">
@@ -96,37 +98,37 @@
 <text x="102" y="118" font-family="Menlo, monospace" font-size="12" fill="#8a8272">terraform import</text>
 
 <path d="M20 130 C 130 127, 280 133, 400 130 C 403 154, 402 180, 399 200 C 280 203, 130 197, 22 200 C 19 180, 20 154, 20 130 Z" fill="#fffdf7" stroke="#4a7fb5"/>
-<text x="40" y="158" font-size="21" fill="#4a7fb5">import · state 에만 쓴다</text>
+<text x="40" y="158" font-size="21" fill="#4a7fb5">import · state에만 등록</text>
 <text x="40" y="188" font-size="16" fill="#3d3a34">기존 리소스 설정은 바꾸지 않는다</text>
-<text x="424" y="172" font-size="17" fill="#8a8272">실물 설정값 변경 0개</text>
+<text x="424" y="172" font-size="17" fill="#8a8272">기존 설정 변경 없음</text>
 
 <path d="M80 204 C 76 216, 82 226, 80 236" stroke="#3d3a34" marker-end="url(#ia1)"/>
-<text x="102" y="228" font-size="17" fill="#8a8272">그다음 첫 apply</text>
+<text x="102" y="228" font-size="17" fill="#8a8272">첫 apply 전 계획 확인</text>
 
 <path d="M20 240 C 130 237, 280 243, 400 240 C 403 264, 402 290, 399 310 C 280 313, 130 307, 22 310 C 19 290, 20 264, 20 240 Z" fill="#fdf3dd" stroke="#e5a33c"/>
-<text x="40" y="268" font-size="21" fill="#c07f18">첫 apply · 코드의 설정을 적용</text>
-<text x="40" y="298" font-size="16" fill="#3d3a34">안 적은 속성 → 프로바이더 기본값으로</text>
+<text x="40" y="268" font-size="21" fill="#c07f18">첫 apply에서 예상한 변경</text>
+<text x="40" y="298" font-size="16" fill="#3d3a34">생략한 일부 속성에 기본값 적용</text>
 <text x="424" y="282" font-size="17" fill="#8a8272">기본값 적용 여부를 확인한다</text>
 
 <path d="M80 314 C 76 326, 82 336, 80 346" stroke="#e5533c" marker-end="url(#ia2)"/>
-<text x="102" y="338" font-size="17" fill="#b3502f">쓰기 API 는 여기서부터 나간다</text>
+<text x="102" y="338" font-size="17" fill="#b3502f">적용하면 설정 변경 요청을 보낸다</text>
 
 <path d="M20 350 C 130 347, 280 353, 400 350 C 403 374, 402 400, 399 420 C 280 423, 130 417, 22 420 C 19 400, 20 374, 20 350 Z" fill="#fbeee7" stroke="#e5533c"/>
-<text x="40" y="378" font-size="21" fill="#b3502f">되돌아간 실물 🔻</text>
-<text x="40" y="408" font-size="16" fill="#3d3a34">삭제 보호 꺼짐 · 로그 해제 · 모니터링 0</text>
-<text x="424" y="392" font-size="17" fill="#b3502f">설정 변경으로 처리된다</text>
+<text x="40" y="378" font-size="21" fill="#b3502f">그대로 적용했다면 🔻</text>
+<text x="40" y="408" font-size="16" fill="#3d3a34">삭제 보호 꺼짐 · 로그 내보내기 중단 · 모니터링 0초</text>
+<text x="424" y="392" font-size="17" fill="#b3502f">실제로는 적용 중단</text>
 
-<text x="20" y="452" font-size="20" fill="#b3502f">= import 이후 첫 apply 의 설정 변경을 따로 확인한다</text>
+<text x="20" y="452" font-size="20" fill="#b3502f">= import 후 첫 apply 전에 어떤 설정이 바뀌는지 확인한다</text>
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. import 는 state 에 등록하고, 첫 apply 는 실제 설정을 바꿀 수 있어요</div>
+<div class="obsv-figcap">그림 1. import는 state에 등록하고 첫 apply는 실제 설정을 바꿀 수 있어요</div>
 
 <h2>2. 직접 작성한 설정에서 태그 외 변경 7건이 나왔어요</h2>
 
-<p>설계 리뷰에서는 "사람이 손으로 쓴 설정으로 import 하지 마라"는 권고가 나왔어요. 직접 옮겨 적다가 값을 빠뜨리거나 잘못 적으면 실제 설정과 다른 코드로 apply 할 수 있기 때문이었습니다.</p>
+<p>설계 리뷰 때 "사람이 손으로 쓴 설정으로 import 하지 마라"는 권고를 받았어요. 콘솔에서 값을 옮기다가 빠뜨리거나 잘못 적으면 그 값대로 운영 설정을 바꾸게 되니까요.</p>
 
-<p>저는 리소스가 몇 개 안 되니 콘솔에서 읽은 값을 직접 옮기는 편이 빠르다고 판단했어요. 대신 첫 plan 에서 태그 외의 변경이 나오면 직접 작성한 코드를 버리고 생성 도구로 전환하겠다는 조건을 정했습니다.</p>
+<p>저는 리소스가 몇 개 안 되니 직접 적는 편이 빠르겠다고 봤어요. 대신 어떤 결과가 나오면 손으로 쓴 코드를 버릴지 미리 정해 뒀어요.</p>
 
 <div class="obsv-code">손으로 쓴다. 대신 갈아탈 조건을 미리 못 박는다.
 
@@ -134,9 +136,9 @@
     -> 손으로 쓴 것을 버리고 생성 도구로 갈아탄다
     -> apply 하지 않는다</div>
 
-<p>첫 plan 에서는 태그 외의 변경이 7건 나왔어요. 그중에는 운영 중인 443 리스너에 수정 API 를 보내는 변경도 있었습니다.</p>
+<p>첫 plan에서 태그 외 변경이 7건 나와서 여기서 멈췄어요. 그중에는 운영 중인 443 리스너의 설정 변경도 있었어요. 직접 옮겨 적기로 할 때는 값을 빠뜨릴 위험을 너무 작게 봤어요.</p>
 
-<p>직접 작성한 코드와 실제 설정을 대조하니 네 군데가 달랐어요.</p>
+<p>아래는 제가 쓴 코드와 실제 설정이 달랐던 네 군데예요. 첫 줄은 태그라서 앞서 센 7건에 들어가지 않아요. 당시 공개한 기록에는 plan 원본이 없어 이 표로 7건을 하나씩 대조할 수는 없어요.</p>
 
 <div class="obsv-code">손으로 쓴 것                         실물                                 그대로 apply 했다면
 ------------------------------------------------------------------------------------------------
@@ -145,20 +147,22 @@ forward 블록 생략 (축약형으로 씀)     ForwardConfig 명시            
 lambda_multi_value_headers 생략      = null                               ModifyTargetGroupAttributes
 stickiness / target_group_health     실물에 블록이 있음                    그 블록을 지우려 함</div>
 
-<p>리스너의 <code>Name</code> 태그는 실제 값을 확인하지 않고 예상한 이름으로 적은 것이었어요. 그대로 apply 했다면 실제 태그를 제가 추측한 값으로 바꾸게 됩니다. 태그 변경도 원래 값을 확인해야 한다는 점을 놓쳤어요.</p>
+<p>두 번째 줄은 요청을 어느 타깃그룹으로 보낼지 정하는 <code>forward</code> 설정이에요. 제가 축약해서 쓴 부분에 실제로는 <code>ForwardConfig</code>가 있었어요. plan에는 <code>forward</code> 변경이 잡혔어요. 당시에는 이 계획을 적용하면 AWS에 <code>ModifyListener</code> 요청을 보낼 거라고 봤어요.</p>
 
-<p>직접 작성하기로 한 판단에는 누락 위험을 충분히 반영하지 못했어요. 다만 전환 조건을 미리 정해 두었기 때문에 7건을 확인한 뒤에는 apply 하지 않고 생성 도구로 바꿀 수 있었습니다.</p>
+<p>세 번째 줄에 <code>lambda_multi_value_headers</code>라고 적은 인자의 정확한 이름은 <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb_target_group"><code>lambda_multi_value_headers_enabled</code></a>예요.</p>
 
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 직접 작성하기 전에 중단 조건을 정했어요</div>
-  이번에는 첫 plan 에 태그 외 변경이 하나라도 나오면 apply 하지 않고 생성 도구로 바꾸기로 했어요. "위험해 보이면 중단한다"는 표현 대신 plan 에서 확인할 수 있는 조건을 적었습니다.
+  <div class="obsv-ct">💡 태그만 바뀌어도 이름은 따로 확인해야 해요</div>
+  표 첫 줄에서 제가 짐작해서 적은 건 <code>Name</code> 태그의 값이에요. 리스너에 실제로 어떤 값이 붙어 있는지는 확인하지 않았어요. 이 한 줄만 바뀌었다면 제가 정한 기준을 통과했을 거예요. 기존 이름을 유지하려면 plan에서 <code>Name</code>의 변경 전후 값도 대조해야 해요.
 </div>
 
 <h2>3. 자동 생성한 설정에도 검증 오류가 있었어요</h2>
 
-<p>직접 작성한 코드 대신 <code>terraform plan -generate-config-out</code> 을 사용했어요. 실제 리소스를 읽어 <code>.tf</code> 설정을 생성하는 기능이라, 값을 사람이 옮겨 적는 과정은 줄일 수 있었습니다.</p>
+<p>손으로 쓰던 설정을 버리고 <code>terraform plan -generate-config-out</code>으로 설정 파일을 만들었어요. 앞에서는 <code>terraform import</code> 명령으로 state에 등록하는 원리를 설명했어요. 설정을 자동으로 만들 때는 이 명령으로 같은 주소를 미리 등록하지 않아요.</p>
 
-<p><span class="obsv-mark">하지만 생성된 설정도 프로바이더 검증에 걸려 <code>validate</code> 부터 실패했어요.</span> 아래에 모은 사례만 열일곱 가지입니다. 리소스 종류를 늘릴 때마다 다른 오류가 나왔고, 커밋 메시지에도 "일곱 번째다"라고 적을 정도로 반복됐어요.</p>
+<p><a href="https://developer.hashicorp.com/terraform/language/import/generating-configuration">Terraform의 설정 생성 절차</a>를 따라 해 보려면 state에 아직 등록하지 않았고 <code>resource</code> 블록도 없는 주소를 골라요. 그 주소와 가져올 대상의 ID를 <code>import</code> 블록에 적고 <code>terraform plan -generate-config-out=generated.tf</code>처럼 새 파일 이름을 지정해요. 이때 생성한 설정을 검토하고 나서 계획을 적용해야 state에 등록돼요.</p>
+
+<p><span class="obsv-mark">생성한 파일을 <code>terraform validate</code>로 검사했더니 프로바이더가 허용하지 않는 값과 조합이 나왔어요.</span> 리소스 종류를 늘릴 때마다 다른 오류가 나와서 커밋 메시지에 "일곱 번째다"라고 적기도 했어요. 아래에 모은 사례만 열일곱 가지예요. 당시 Terraform과 AWS 프로바이더 버전은 공개 기록에 남아 있지 않아 같은 오류가 날지는 각자 쓰는 버전에서 확인해야 해요.</p>
 
 <div class="obsv-code">생성된 설정이 프로바이더 자기검증에 걸린 것들
 
@@ -188,58 +192,62 @@ stickiness / target_group_health     실물에 블록이 있음                 
 [D] 필수 인자 없이 빈 블록을 낸다
   target_failover {}    target_health_state {}</div>
 
-<p>생성된 설정의 속성 조합이 프로바이더 규칙에 맞지 않는다는 오류였어요.</p>
+<p>[A] 마지막 줄에서 두 인자를 한데 묶었는데, <a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/instance#root_block_device">AWS 프로바이더의 루트 볼륨 설정</a>을 보면 지정할 수 있는 디스크 유형이 달라요. <code>iops</code>는 gp3, io1, io2에서 지정할 수 있고 <code>throughput</code>은 gp3에서만 지정할 수 있어요. 당시 쓰던 gp2에는 둘 다 지정할 수 없었어요.</p>
+
+<p>[B]의 첫 항목을 보면 클라이언트 인증서로 상대를 확인하는 기능이 꺼져 있어요. 그런데 인증서 만료를 무시할지도 함께 적혀 있어서 두 설정을 같이 쓸 수 없다는 오류가 났어요.</p>
 
 <div class="obsv-code">Error: Invalid Attribute Combination
 
   Attribute "mutual_authentication[0].ignore_client_certificate_expiry"
   cannot be specified when "mutual_authentication[0].mode" is "off".</div>
 
-<h3>미설정 값과 스키마 검증이 맞지 않았어요</h3>
+<h3>AWS에서 미설정을 뜻하던 0이 코드에서는 허용 범위를 벗어났어요</h3>
 
-<p>여러 오류는 AWS API 응답, 설정 생성 결과, 프로바이더 스키마가 "값이 없음"을 다르게 처리하는 데서 나왔어요. 스키마는 각 속성의 타입과 허용 범위 등을 정한 규칙입니다.</p>
+<p>[A]의 <code>target_control_port</code>를 보면 차이가 잘 보여요. 포트를 따로 설정하지 않았는데 AWS 응답에 포트 번호가 <code>0</code>으로 표시됐어요. 생성한 파일에도 그 값이 그대로 들어갔어요.</p>
 
-<p>여기서 문제가 된 AWS API 는 미설정 속성을 <code>0</code> 이나 <code>[]</code> 로 반환했어요. 생성 결과에도 <code>= 0</code> 과 <code>= []</code> 가 들어갔습니다. 그런데 프로바이더 스키마에는 "1 이상만 허용한다", "빈 집합은 허용하지 않는다"는 검증이 있었어요. API 에서는 미설정 상태를 나타내던 값이 설정 코드에서는 검증 오류가 된 거예요.</p>
+<p>그런데 코드에 <code>0</code>을 적으면 포트 번호를 0으로 지정한 셈이에요. 0은 최솟값인 1보다 작아서 검증에 걸려요. 빈 집합을 허용하지 않는 속성에 <code>[]</code>가 들어갔을 때도 같은 문제가 생겼어요.</p>
 
-<p>모든 AWS API 가 같은 방식으로 응답하는 것은 아니에요. 미설정 필드가 응답에서 빠져 생성 결과에 <code>= null</code> 이 들어가는 경우도 있었고, 그 경우에는 위와 같은 범위 검증 오류가 나지 않았습니다. 리소스 종류를 늘리면서 생성 결과를 각각 확인해야 했어요.</p>
+<p>AWS 응답에서 아예 빠진 필드도 있었어요. 그때는 생성한 파일에 <code>= null</code>이 들어가서 앞서 본 범위 오류는 나지 않았어요.</p>
 
-<p>[C] 는 다른 연결 유형에만 쓸 수 있는 속성이 생성된 경우예요. Transit Gateway 연결 전용 속성이 Virtual Private Gateway 연결의 설정에도 포함됐고, 프로바이더가 그 조합을 허용하지 않아 실패했습니다.</p>
+<p>[C]에서는 <a href="https://docs.aws.amazon.com/vpn/latest/s2svpn/how_it_works.html">가상 사설망(VPN)을 AWS 쪽에서 어디에 연결했는지</a>가 문제였어요. 당시에는 AWS의 가상 네트워크(VPC) 하나에 붙여 쓰는 Virtual Private Gateway에 VPN을 연결했어요. 여러 VPC와 외부 네트워크 사이에서 트래픽을 중계할 때는 Transit Gateway를 쓸 수 있어요. 그런데 생성한 파일에는 이 Transit Gateway에 VPN을 연결할 때만 쓸 수 있는 속성이 들어갔어요. 그래서 속성값만 바꿔서는 검증을 통과할 수 없었어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 생성 설정도 검증한 뒤 사용했어요</div>
-  직접 작성한 설정에서는 실제와 다른 값을 빠뜨리기 쉬웠고, 생성한 설정에서는 허용 범위나 속성 조합 오류가 나왔어요. 후자는 <code>validate</code> 에서 확인할 수 있었습니다. 열일곱 가지 오류를 정리하는 작업이 필요했지만, 값을 직접 옮기는 방식으로 돌아가지는 않았어요.
+  생성한 파일은 먼저 <code>terraform validate</code>로 검사하고 오류에 나온 속성을 실제 설정과 대조해요. 허용 범위를 벗어났다고 숫자부터 바꾸면 원래 쓰지 않던 값을 지정할 수 있어요. 저는 열일곱 가지 오류를 정리하고도 손으로 옮겨 적는 방식으로 돌아가지는 않았어요.
 </div>
 
-<h2>4. null 을 적어도 기본값이 적용되는 속성이 있어요</h2>
+<h2>4. null을 적어도 기본값이 적용되는 속성이 있어요</h2>
 
-<p>기존 값을 유지하려면 실제 설정을 코드에 반영해야 해요. 값이 없는 속성은 <code>= null</code> 로 남겨 두면 될 것 같았습니다.</p>
+<p>AWS 응답에 값이 없던 자리에 <code>= null</code>을 그대로 두면 기존 설정을 건드리지 않을 줄 알았어요. 그런데 코드 변경을 자동으로 검사하는 CI에서 plan을 보니 일부 속성에 수정 표시(<code>~</code>)가 남아 있었어요.</p>
 
-<p>그런데 일부 속성은 <code>= null</code> 로 적어도 스키마 기본값이 적용돼 plan 의 <code>~</code> 가 남았어요. 실제로 코드를 작성하고 CI plan 을 확인하면서 알게 된 차이였습니다.</p>
+<p><a href="https://developer.hashicorp.com/terraform/language/expressions/types#null">Terraform에서 리소스 인자에 null을 지정하면</a> 그 인자를 생략한 것처럼 처리해요. 생략하면 기본값을 쓰는 자리라면 <code>null</code>을 적어도 그 기본값을 써요.</p>
 
-<p>생략한 경우뿐 아니라 null 을 명시한 경우에도 기본값이 적용되는지 확인해야 했어요.</p>
+<p>그래서 같은 <code>null</code>이라도 어떤 속성에 적었는지에 따라 plan에 보이는 결과가 달랐어요.</p>
 
 <div class="obsv-code">겹 1.  생략하면        -> 프로바이더 기본값이 실물을 덮는다
 겹 2.  = null 로 적어도 -> 프로바이더 스키마 기본값이 이긴다
 
   즉 "명시적으로 비움" 이 통하지 않는 속성이 있다.</div>
 
-<h3>스키마의 Optional 과 Computed 를 확인했어요</h3>
+<h3>Optional만 보고는 기존 값을 유지할지 알 수 없어요</h3>
 
-<p>속성마다 결과가 다른 이유는 스키마의 <code>optional</code> 과 <code>computed</code> 설정에 있어요. 각각 사용자가 값을 생략할 수 있는지, 프로바이더가 값을 결정할 수 있는지를 나타냅니다.</p>
+<p>스키마에서 <code>optional</code>을 보면 사용자가 값을 안 적어도 되는지, <code>computed</code>를 보면 프로바이더가 값을 정할 수 있는지 알 수 있어요.</p>
 
-<p>Optional + Computed 속성은 생략했을 때 이전 state 의 값을 계획에 사용할 수 있어요. 3장의 <code>target_control_port</code> 는 생략해도 기존 값이 유지되는 경우였습니다.</p>
+<p>두 항목이 모두 참인 속성(Optional + Computed)은 값을 생략하면 이전 state에 있던 값을 쓸 수 있어요. 3장의 <code>target_control_port</code>는 코드에서 0을 빼니 기존 값이 그대로 남았어요.</p>
 
-<p>이 설명은 이전 state 에 값이 있는 import 상황을 기준으로 해요. 새 리소스를 만들 때는 이어받을 기존 값이 없으므로 같은 상황으로 볼 수 없습니다.</p>
+<p>새로 만드는 리소스에는 이어받을 값이 없어요. 여기서는 이미 쓰던 리소스를 가져와 state에 값이 있었어요.</p>
 
-<p>반면 기본값이 있는 Optional 속성은 생략하거나 <code>null</code> 로 적어도 기본값이 적용될 수 있어요. 1장에서 본 설정 변경은 이런 경우였고, <code>= null</code> 을 적어도 막을 수 없었습니다.</p>
+<p>반면 1장에서 본 삭제 보호처럼 기본값이 있는 선택 속성은 생략해도, <code>null</code>을 적어도 기본값으로 바뀔 수 있어요.</p>
 
-<p>리스너의 고정 세션 블록은 다른 처리가 필요했어요. 실제 지속 시간은 0 인데 프로바이더가 1 이상만 허용했고, 블록을 통째로 제거하면 운영 리스너에서 해당 블록을 없애는 변경이 생겼습니다. 그래서 허용 범위의 값을 적고 그 속성의 변경만 무시했어요. 고정 세션이 꺼진 상태라 지속 시간은 사용되지 않았습니다.</p>
+<p>리스너에서 <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-action-types.html">타깃그룹 고정 세션</a>을 켜면 로드밸런서가 처음 선택한 타깃그룹을 쿠키에 기록해요. 클라이언트가 정해진 시간 안에 이 쿠키를 다시 보내면 다음 요청도 같은 타깃그룹으로 가요.</p>
 
-<p>3장에는 같은 속성을 제거한 사례도 있어요. 그 스택에서는 실제 리소스에 블록이 없어 제거할 수 있었습니다. 같은 속성이라도 리소스의 기존 설정에 따라 처리 방법이 달라졌어요.</p>
+<p>3장에 나온 <code>forward.stickiness.duration</code>은 지속 시간이 0이라 검증에 걸렸어요. 한 리스너에는 고정 세션 블록이 아예 없어서 생성한 코드에서도 그 블록을 뺄 수 있었어요.</p>
 
-<p>당시 참고한 문서에는 Optional 이라는 설명만 있고 Computed 여부가 드러나지 않는 경우가 있었어요. 문서의 선택 속성이라는 설명만으로는 기존 값이 유지될지 판단하기 어려웠습니다.</p>
+<p>다른 운영 리스너는 고정 세션을 꺼 둔 상태였는데도 블록이 남아 있었어요. 기능이 꺼져 있으면 지속 시간을 쓰지 않지만 코드에 적으려면 1 이상이어야 해요. 블록을 통째로 빼 보니 이번에는 실제 리스너에서도 블록을 지우겠다는 변경이 잡혔어요. 그래서 허용 범위 안의 값을 적고 지속 시간의 변경만 무시했어요. 이렇게 한꺼번에 관리하는 리소스 묶음(스택)마다 기존 설정이 달랐어요.</p>
 
-<p><code>terraform providers schema -json</code> 으로 두 플래그를 확인할 수는 있지만, 기본값까지 나오지는 않아요. 이 작업에서는 코드를 적고 plan 을 돌려 <code>~</code> 가 사라지는지 확인하는 방법을 썼습니다.</p>
+<p>당시 문서에는 Optional이라고만 적혀 있어서 프로바이더가 값을 정하는지 알기 어려운 속성도 있었어요.</p>
+
+<p><a href="https://developer.hashicorp.com/terraform/cli/commands/providers/schema"><code>terraform providers schema -json</code>의 출력</a>에서 두 항목을 확인할 수 있지만 기본값까지 나오지는 않아요. 저는 코드를 고친 뒤 다시 plan을 뽑아 해당 속성의 <code>~</code>가 사라졌는지 확인했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 400" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -252,7 +260,7 @@ stickiness / target_group_health     실물에 블록이 있음                 
 
 <path d="M200 22 C 300 19, 420 25, 500 22 C 503 44, 502 60, 499 78 C 420 81, 300 75, 202 78 C 199 60, 200 40, 200 22 Z" fill="#fffdf7" stroke="#4a7fb5"/>
 <text x="350" y="48" text-anchor="middle" font-size="22" fill="#3d3a34">코드에 값이 없다</text>
-<text x="350" y="69" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">생략했거나 = null 이다</text>
+<text x="350" y="69" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">생략하거나 null로 지정</text>
 
 <path d="M290 82 C 240 96, 170 108, 128 122" stroke="#8a8272" stroke-width="2" marker-end="url(#ia4)"/>
 <path d="M350 82 C 352 96, 348 110, 350 122" stroke="#8a8272" stroke-width="2" marker-end="url(#ia4)"/>
@@ -260,36 +268,36 @@ stickiness / target_group_health     실물에 블록이 있음                 
 
 <path d="M20 128 C 90 125, 160 131, 225 128 C 228 160, 227 200, 224 244 C 160 247, 90 241, 22 244 C 19 200, 20 160, 20 128 Z" fill="#fffdf7" stroke="#5a9e6f"/>
 <text x="122" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="11.5" fill="#2e6b41">Optional + Computed</text>
-<text x="122" y="182" text-anchor="middle" font-size="19" fill="#2e6b41">실물이 유지된다 🟢</text>
-<text x="122" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">생략하면 그대로 남는다</text>
+<text x="122" y="182" text-anchor="middle" font-size="19" fill="#2e6b41">기존 값 유지 가능 🟢</text>
+<text x="122" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">이때는 기존 값을 유지했다</text>
 <text x="122" y="231" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">target_control_port</text>
 
 <path d="M248 128 C 318 125, 388 131, 452 128 C 455 160, 454 200, 451 244 C 388 247, 318 241, 250 244 C 247 200, 248 160, 248 128 Z" fill="#fbeee7" stroke="#e5533c"/>
 <text x="350" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="11.5" fill="#b3502f">Optional + 기본값</text>
 <text x="350" y="182" text-anchor="middle" font-size="19" fill="#b3502f">기본값이 적용된다 🔻</text>
-<text x="350" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">생략도 null 도 기본값</text>
+<text x="350" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">생략과 null 모두 기본값</text>
 <text x="350" y="231" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">deletion_protection</text>
 
 <path d="M475 128 C 545 125, 615 131, 680 128 C 683 160, 682 200, 679 244 C 615 247, 545 241, 477 244 C 474 200, 475 160, 475 128 Z" fill="#fdf3dd" stroke="#e5a33c"/>
-<text x="577" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="11.5" fill="#c07f18">Optional + 범위 검증</text>
-<text x="577" y="182" text-anchor="middle" font-size="19" fill="#c07f18">생략도 못 한다 🔧</text>
-<text x="577" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">블록이 값을 요구한다</text>
+<text x="577" y="152" text-anchor="middle" font-family="Menlo, monospace" font-size="11.5" fill="#c07f18">고정 세션 블록이 있으면</text>
+<text x="577" y="182" text-anchor="middle" font-size="19" fill="#c07f18">지속 시간 필수 🔧</text>
+<text x="577" y="208" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">1~604800초만 허용</text>
 <text x="577" y="231" text-anchor="middle" font-family="Menlo, monospace" font-size="10.5" fill="#8a8272">stickiness.duration</text>
 
 <path d="M40 268 C 200 265, 460 271, 664 267" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
 
-<text x="350" y="300" text-anchor="middle" font-size="18" fill="#8a8272">문서에는 Optional 한 단어만 있다. 판정은 plan 을 돌려야 나온다</text>
-<text x="350" y="328" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#2e6b41">terraform providers schema -json 이 두 플래그를 내주지만 기본값은 안 나온다</text>
+<text x="350" y="300" text-anchor="middle" font-size="18" fill="#8a8272">당시 문서에 Optional만 적힌 경우도 있었다. 실제 변경은 plan으로 확인한다</text>
+<text x="350" y="328" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#2e6b41">terraform providers schema -json으로 두 플래그는 확인할 수 있지만 기본값은 알 수 없다</text>
 
-<text x="350" y="370" text-anchor="middle" font-size="20" fill="#b3502f">= 값이 없음 하나가 스키마에 따라 세 갈래로 갈린다</text>
+<text x="350" y="370" text-anchor="middle" font-size="20" fill="#b3502f">= 값을 생략했을 때의 결과는 속성과 블록에 따라 다르다</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 미설정 속성의 처리는 스키마와 기존 블록에 따라 달라져요</div>
 
-<h3>변경 무시와 기본값 명시를 나눠 적용했어요</h3>
+<h3>나중에 코드로 관리할 속성에는 기본값을 적었어요</h3>
 
-<p><code>= null</code> 로도 변경이 사라지지 않을 때는 변경을 무시할지, 기본값을 명시할지 정했어요. 실제로 여섯 속성을 다음과 같이 처리했습니다.</p>
+<p><a href="https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#ignore_changes"><code>ignore_changes</code></a>에 속성을 넣으면 이후 수정 계획에서도 그 속성의 변경을 무시해요. 그래서 아래 여섯 속성은 AWS에 수정 요청을 보낼지, 나중에 코드로 관리할지 따져 봤어요. 표의 ‘미래 의미’는 나중에 설정을 바꿀 때도 이 값이 동작에 영향을 주느냐는 얘기예요.</p>
 
 <div class="obsv-code">속성                                  AWS 호출  미래 의미  확인 비용     처방
 ---------------------------------------------------------------------------------------
@@ -304,41 +312,41 @@ user_data_replace_on_change           없다      있다      -             기�
   동작은 ignore_changes 가 정하고, null 은 "AWS 가 이 값을 안 줬다" 는
   사실을 코드에 남긴다.</div>
 
-<p>타깃그룹에서는 다른 유형에만 사용하는 속성이 문제가 됐어요. <code>proxy_protocol_v2</code> 는 네트워크 로드밸런서 쪽 속성이어서 애플리케이션 로드밸런서의 타깃그룹에 수정 요청을 보내면 거부될 수 있었습니다. 관리 대상이 아닌 속성은 <code>ignore_changes</code> 에 명시했어요.</p>
+<p>타깃그룹에서는 다른 유형에만 사용하는 속성이 문제가 됐어요. <code>proxy_protocol_v2</code>는 네트워크 로드밸런서 쪽 속성이어서 애플리케이션 로드밸런서의 타깃그룹에 수정 요청을 보내면 거부될 수 있었어요. 관리 대상이 아닌 속성은 <code>ignore_changes</code>에 명시했어요.</p>
 
-<p>이 목록을 다른 유형의 리소스에 그대로 적용하면 안 돼요. 같은 계정의 네트워크 로드밸런서 타깃그룹에서는 <code>proxy_protocol_v2</code> 가 실제 값(<code>false</code>)으로 읽혔고, 무시 목록에는 <code>lambda_multi_value_headers_enabled</code> 만 넣었습니다. 속성 이름과 함께 리소스 유형도 확인했어요.</p>
+<p>이 목록을 다른 유형의 리소스에 그대로 적용하면 안 돼요. 같은 계정의 네트워크 로드밸런서 타깃그룹에서는 <code>proxy_protocol_v2</code>가 실제 값(<code>false</code>)으로 읽혔고, 무시 목록에는 <code>lambda_multi_value_headers_enabled</code>만 넣었어요. 속성 이름과 함께 리소스 유형도 확인했어요.</p>
 
-<p>데이터베이스의 write forwarding 플래그 둘은 당시 엔진 버전이 지원하지 않아 API 응답에 값이 없었어요. 하지만 apply 하면 운영 중인 라이터에 클러스터 수정 API 를 보내게 됐습니다. 미지원 기능에 대한 요청이 어떻게 처리될지 확인되지 않았고, 운영 라이터에서 시험할 수는 없어 변경을 무시하기로 했어요.</p>
+<p>데이터베이스에서 쓰기 요청을 전달하는 두 기능은 당시 엔진 버전에서 지원하지 않아 AWS 응답에도 값이 없었어요. 그대로 적용하면 쓰기를 담당하는 운영 DB(라이터)에 영향을 줄 수 있는 클러스터 수정 요청을 보내게 돼요. 지원하지 않는 기능을 바꾸라는 요청을 어떻게 처리할지 운영 DB에서 시험할 수는 없어서 두 속성의 변경을 무시했어요.</p>
 
-<p>며칠 뒤 엔진을 올리면서 해당 기능을 지원하는 버전이 됐어요. 기능은 사용하지 않았으므로 무시 설정을 유지하되, 주석의 이유를 "미지원"에서 "지원하지만 사용하지 않음"으로 고쳤습니다.</p>
+<p>며칠 뒤 두 기능을 모두 지원하는 버전으로 엔진을 업그레이드했어요. 여전히 쓰지 않는 기능이라 무시 설정은 두고 주석만 "미지원"에서 "지원하지만 사용하지 않음"으로 고쳤어요.</p>
 
-<p>DB 인스턴스의 강제 삭제 스위치는 Terraform 전용 필드여서 AWS 호출은 없었지만 변경을 무시했어요. 이 리소스는 태그 외 변경이 없어야 한다는 중단 조건을 두고 있었기 때문입니다. 무해한 변경이라도 항상 표시되면 예외로 넘겨 읽게 될 수 있다고 판단했어요.</p>
+<p>당시 표에 <code>force_destroy</code>로 적어 둔 항목은 AWS에 요청을 보내지 않아도 무시했어요. 이 스택에서는 태그 외 변경이 하나라도 있으면 멈추기로 했는데 매번 같은 예외를 넘기다 보면 다른 변경까지 놓칠 수 있다고 봤어요. 이 이름을 그대로 옮기기 전에 쓰는 프로바이더의 스키마에 해당 속성이 있는지 확인하세요.</p>
 
-<p>서버의 <code>user_data_replace_on_change</code> 는 기본값을 명시했어요. 이 속성도 Terraform 전용 필드라 AWS 호출은 없지만, 나중에 부팅 스크립트를 바꿀 때 인스턴스를 재생성할지 결정합니다. <code>ignore_changes</code> 에 넣으면 이후에도 변경을 무시하게 되므로, 기본값을 적어 첫 apply 후 state 에 반영했습니다.</p>
+<p>서버의 <code>user_data_replace_on_change</code>도 값만 바꿔서는 AWS에 수정 요청을 보내지 않아요. 다만 나중에 부팅 스크립트를 바꿀 때 서버를 새로 만들지 결정하는 값이라 계속 무시할 수는 없었어요. 기본값을 코드에 적고 첫 apply로 state에 반영했어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 변경을 무시할지 정할 때 확인한 항목</div>
   &bull; AWS 호출이 생기는지, 호출의 영향을 확인할 수 있는지 살폈어요.<br>
-  &bull; 나중에 관리할 속성인지도 확인했어요. <code>ignore_changes</code> 에 남기면 이후 변경도 무시하게 됩니다.<br>
-  &bull; AWS 호출이 없어도 태그 외 변경을 금지한 중단 조건을 유지하기 위해 무시한 속성이 있었어요.<br>
+  &bull; 나중에 관리할 속성인지도 확인했어요. <code>ignore_changes</code>에 남기면 이후 변경도 무시해요.<br>
+  &bull; 태그 외에 다른 속성이 바뀌면 적용을 멈추기로 했어요. 이 기준을 지키려고 AWS에 수정 요청을 보내지 않는 속성도 일부 무시했어요.<br>
   &bull; 운영 라이터에서 시험할 수 없어 확인하지 않은 경우에는 그 이유를 주석에 남겼고, 엔진 버전이 바뀐 뒤에는 이유도 갱신했어요.
 </div>
 
-<h3>미설정 상태의 의미도 확인해야 해요</h3>
+<h3>null은 기록으로 남기고 ignore_changes로 해당 속성의 변경을 막았어요</h3>
 
-<p>필드 부재와 명시적 null 을 구분하는 규약은 부분 갱신 API 에도 있어요. 일부 규약에서는 필드가 없으면 기존 값을 유지하고 null 이면 값을 지우도록 정합니다.</p>
+<p>설정의 일부를 수정하는 API 중에는 요청에서 필드를 빼면 기존 값을 유지하는 것도 있어요. 이런 API에서는 같은 필드에 <code>null</code>을 보내면 기존 값을 지우기도 해요. 이 규칙을 Terraform의 리소스 인자에 그대로 적용하면 안 돼요.</p>
 
-<p>다만 Terraform 에서는 미설정 상태를 어떻게 처리할지 프로바이더 스키마도 확인해야 해요. 이 작업에서는 Optional + Computed 속성의 기존 값이 유지되는 경우와, 기본값이 적용되는 경우를 나눠 확인했습니다.</p>
+<p>당시 AWS 응답에 값이 없었다는 걸 기록해 두려고 제가 생성한 코드에 <code>= null</code>을 남겼어요.</p>
 
-<p>생성 결과의 <code>null</code> 줄은 어떤 상태에서 생성됐는지 확인하고 다뤘어요. <code>= null</code> 을 남겨도 기본값에 따른 변경이 계획되는 속성이 있었고, 그중 변경을 보내면 안 되는 속성에는 <code>null</code> 과 별도로 <code>ignore_changes</code> 가 필요했습니다.</p>
+<p>그 속성을 나중에도 수정하지 않도록 한 건 <code>ignore_changes</code>였어요. 두 줄을 함께 뒀어도 각각 하는 일이 달랐어요.</p>
 
-<h2>5. plan 요약의 &quot;~1&quot; 만으로는 판단하기 어려워요</h2>
+<h2>5. ~1은 속성이 몇 개 바뀌는지 알려 주지 않아요</h2>
 
-<p>이런 변경은 plan 의 요약에서 다음과 같이 표시돼요.</p>
+<p>리소스 하나를 수정할 때 plan 끝에는 이렇게 나와요.</p>
 
 <div class="obsv-code">Plan: 0 to add, 1 to change, 0 to destroy.</div>
 
-<p>태그 하나를 바꿔도 같은 요약이 나옵니다. 삭제 보호를 끄는 변경도 <code>~ 1</code>, 라벨 오타를 고치는 변경도 <code>~ 1</code> 이라서 요약만으로는 영향을 구분할 수 없어요.</p>
+<p>수정할 리소스가 하나라면 라벨 오타만 고칠 때도 태그와 삭제 보호를 함께 바꿀 때도 요약에는 <code>1 to change</code>가 나와요.</p>
 
 <p>코드로 관리하지 않던 인스턴스에서도 기본값과 실제 값이 다른 두 속성을 확인했어요.</p>
 
@@ -349,11 +357,13 @@ user_data_replace_on_change           없다      있다      -             기�
   전자는 그 인스턴스를 통한 라우팅을 끊고,
   후자는 종료 보호를 푼다.</div>
 
-<p>태그와 같은 리소스에서 바뀌면 <code>~ 1</code> 이 그대로 <code>~ 1</code> 일 수 있고, 다른 리소스가 함께 바뀌면 <code>~ 2</code> 로 보일 수 있어요. 변경 개수와 속성의 위험은 따로 확인해야 합니다.</p>
+<p>이 두 속성이 태그와 같은 인스턴스에서 바뀌면 요약은 여전히 <code>~ 1</code>이에요. 다른 인스턴스까지 바뀌면 <code>~ 2</code>가 될 수 있어요.</p>
 
 <h3>변경되는 속성 경로를 출력했어요</h3>
 
-<p>판정 스크립트는 바뀌는 속성의 경로를 출력하도록 만들었어요. 스택 README 의 중단 조건도 처음부터 허용할 속성 이름으로 적혀 있었습니다.</p>
+<p>먼저 <code>terraform plan -out=tfplan</code>으로 계획을 저장하고 <a href="https://developer.hashicorp.com/terraform/cli/commands/show"><code>terraform show -json tfplan &gt; plan.json</code></a>으로 JSON 파일을 만들어요. 두 파일 모두 민감한 값이 들어갈 수 있으니 공개 저장소에 올리지 마세요.</p>
+
+<p>당시 저장소에는 <code>plan-verdict.py</code>라는 스크립트를 만들었어요. <code>plan.json</code>에서 바뀌는 속성 경로를 뽑아 <code>--expect</code> 뒤에 적은 목록과 비교해요. 어떤 경로를 허용할지는 스택마다 README에 적어 뒀어요.</p>
 
 <div class="obsv-code">스택 README 의 중단 조건 (첫 판부터 이 문장이었다)
 
@@ -365,33 +375,35 @@ user_data_replace_on_change           없다      있다      -             기�
   ::error:: 코드가 실제와 다릅니다. apply 하지 말고
             코드를 실제에 맞춘 뒤 plan 부터 다시 하세요.</div>
 
-<p>변경 1건까지 허용한다는 조건만으로는 그 리소스 안에서 태그와 삭제 보호가 함께 바뀌는 경우를 구분하지 못해요. 속성 이름으로 비교하면 태그 100개가 바뀌어도 허용할 수 있고, 태그 외 속성이 하나라도 나오면 중단할 수 있습니다.</p>
+<p>스크립트가 없어도 <a href="https://developer.hashicorp.com/terraform/internals/json-format">계획 JSON의 <code>resource_changes</code></a>에서 확인할 주소를 찾아보면 돼요. 예를 들어 <code>change.before</code>에서 <code>deletion_protection</code>이 <code>true</code>인데 <code>change.after</code>에서는 <code>false</code>라면 삭제 보호가 꺼질 예정이에요. 태그 100개가 바뀌어도 태그만 바뀌었다면 허용하지만 삭제 보호까지 바뀌면 여기서 멈춰요.</p>
 
-<p>출력에는 속성의 값 없이 경로만 넣었어요. plan JSON 에는 민감값이 평문으로 들어갈 수 있고, 결과가 PR 코멘트로 나가기 때문입니다. 허용한 속성이 맞는지 비교하는 데는 경로만 사용했어요.</p>
+<p>코드 변경을 검토하는 풀 리퀘스트(PR)에 결과를 댓글로 남길 때는 민감한 값이 드러나지 않도록 스크립트에서 경로만 출력했어요.</p>
 
-<h3>속성 비교는 아직 수동 확인이었어요</h3>
+<h3>속성 비교 명령은 사람이 직접 실행해야 했어요</h3>
 
-<p>다만 당시 CI 는 <code>--expect</code> 를 자동으로 실행하지 않았어요. 매 PR 에 적용되는 것은 뒤에서 설명할 import 블록 수 대조였고, PR 코멘트에는 여전히 <code>+0 ~0 -0 ±0 · 파괴적 변경 없음</code> 처럼 개수가 표시됐습니다. 워크플로 네 파일 여섯 지점에 복제된 판정을 스크립트로 합치는 작업이 남아 있었어요.</p>
+<p>당시 CI는 PR마다 import 블록 수를 대조했지만 <code>--expect</code>는 실행하지 않았어요. PR 댓글에도 <code>+0 ~0 -0 ±0 · 파괴적 변경 없음</code>처럼 개수가 나왔어요. 워크플로 파일 네 개를 통틀어 판정 코드가 여섯 군데에 흩어져 있었어요. 이 코드를 스크립트 하나로 합치는 일이 남아 있었어요.</p>
 
-<p><code>--expect</code> 는 스택 README 를 보고 사람이 직접 실행하는 명령이었어요. 15편에서 다뤘던 수동 확인과 같은 한계가 있었습니다. 제가 실행하지 않고 머지해도 이 속성 비교가 자동으로 막아주지는 않았어요.</p>
+<p><a href="https://dding-shark.tistory.com/488">15편에서 다룬 수동 확인</a>과 한계가 같았어요. 제가 README에 적힌 명령을 건너뛰고 코드를 합쳐도 속성 비교에서 막힐 일이 없었어요.</p>
 
-<p>스택마다 기대 목록도 달랐어요. 어떤 스택은 <code>tags,tags_all</code> 만 허용하고, 다른 스택은 속성을 하나 더 허용했습니다. 목록을 README 문장으로만 관리하면 스택이 다섯일 때 다섯 문서를 각각 확인해야 해요. 자동 검사로 만들려면 스택 옆에 기대 목록을 데이터로 두고 워크플로가 읽도록 하는 작업이 필요했습니다.</p>
+<p>스택마다 허용하는 속성도 달랐어요. 어떤 스택은 <code>tags,tags_all</code>만 허용하고 다른 스택은 속성을 하나 더 허용했어요. 허용할 속성을 각 스택의 README에 글로만 적어 두면 스택이 다섯 개일 때 문서도 다섯 개를 일일이 확인해야 해요. 검사를 자동화하려면 스택별로 허용할 속성 목록을 파일에 저장하고 워크플로에서 그 파일을 읽게 해야 했어요.</p>
 
-<h3>계산 예정인 값은 변경 목록에서 제외했어요</h3>
+<h3>적용할 때까지 모르는 값은 삭제로 세지 않았어요</h3>
 
-<p>속성을 비교할 때는 실제 변경과 아직 계산되지 않은 값을 구분해야 했어요. 그렇지 않으면 정상 import 도 변경으로 잘못 판정할 수 있습니다.</p>
+<p>plan에서 변경 전(<code>before</code>)에는 보이던 값이 변경 후(<code>after</code>)에는 안 보이면 그 값을 지우겠다는 뜻일까요? 아직 값을 몰라서 비어 있을 수도 있어요.</p>
 
-<p>생성 코드에서 불필요한 기본값 블록을 제거하면 plan JSON 의 <code>after</code> 에서 그 값이 빠질 수 있어요. 프로바이더가 apply 때 계산할 값은 <code>after_unknown</code> 에 따로 표시됩니다. 실제로 기본값 블록 넷을 제거한 plan 에서도 <code>0 to change</code> 가 나왔어요.</p>
+<p>가령 <code>change.before</code>에 있던 <code>id</code>가 <code>change.after</code>에서 빠졌다고 해 볼게요. 같은 경로인 <code>change.after_unknown.id</code>가 <code>true</code>라면 적용할 때까지 값을 모른다는 뜻이에요.</p>
 
-<p>그래서 스크립트는 <code>after_unknown</code> 에 표시된 속성을 변경 목록에서 제외했어요. 이를 구분하지 않으면 정상 import 에도 경고가 반복되고, <code>--expect</code> 목록을 불필요하게 넓히거나 검사를 생략하게 될 수 있습니다.</p>
+<p>당시 생성한 설정에서 불필요한 기본값 블록 넷을 뺐을 때는 요약에 <code>0 to change</code>가 나왔어요. 공개 기록에는 그때의 <code>after_unknown</code>이 없어서 어느 값이 미정이었는지는 알 수 없어요.</p>
 
-<h3>no-op 으로 표시되는 import 도 확인했어요</h3>
+<p>당시 스크립트는 <code>after_unknown</code>에 표시된 경로를 확정된 변경 목록에서 뺐어요. 그 값이 그대로라는 보장은 없어요. 아직 모르는 값까지 바뀐 것으로 세면 정상적인 import에도 경고가 반복돼 허용 목록을 넓히거나 검사를 건너뛰기 쉬워져요.</p>
 
-<p>반대로 import 를 놓치는 문제도 있었어요. 이 문제 때문에 판정 스크립트를 만들기 시작했습니다.</p>
+<h3>설정을 안 바꿔도 state에 등록할 일이 남아 있어요</h3>
 
-<p>설정 변경이 없는 import 는 액션이 <code>no-op</code> 이고, import 라는 표시가 따로 붙어요. 당시 저장소의 판정은 <code>no-op</code> 을 모두 건너뛰고 있었습니다. 며칠 전 데이터 소스 읽기 세 건이 "기타"로 집계돼 파괴적 변경 가드가 오탐한 뒤 넣은 필터였는데, import 도 함께 제외된 거예요.</p>
+<p>반대로 아무 일도 없다고 잘못 판단한 적도 있어요. 판정 스크립트를 만들게 된 계기였어요.</p>
 
-<p>이 때문에 판정 결과와 실제로 적용할 작업이 어긋났어요.</p>
+<p>며칠 전 데이터를 읽는 작업 세 건을 "기타"로 집계하면서 파괴적 변경 경고가 잘못 떴어요. 그 뒤에 설정을 바꾸지 않는 작업(<code>no-op</code>)을 전부 건너뛰도록 했어요. 그런데 설정 변경 없이 기존 리소스를 가져올 때도 동작은 <code>no-op</code>이고 가져올 대상이라는 표시는 따로 붙어요.</p>
+
+<p>예를 들어 <code>change.actions</code>가 <code>["no-op"]</code>이어도 <code>change.importing</code>에 가져올 대상 정보가 있으면 state에 등록해야 해요. 당시에는 이 표시를 놓쳐서 등록할 리소스까지 검사에서 빠졌어요.</p>
 
 <div class="obsv-code">운영 중인 prod 리소스가 state 로 들어오는 PR 에서
 
@@ -402,15 +414,15 @@ user_data_replace_on_change           없다      있다      -             기�
 
   즉 사람이 보는 화면 전부가 "아무 일도 없음" 이었다.</div>
 
-<p>이 경우에는 경고가 반복되는 것과 달리 검사 결과가 정상처럼 보여요. import 가 누락됐다는 사실을 PR 코멘트와 후속 점검에서 모두 놓칠 수 있었습니다.</p>
+<p>PR 댓글에도 후속 점검에도 문제가 없다고 나왔지만 정작 state에 리소스를 등록할 apply를 건너뛰었어요.</p>
 
-<p>설정 변경이 없어도 import 가 있으면 apply 대상이라고 판정하도록 고쳤어요. 코드의 import 블록 수와 plan 의 import 건수를 비교하는 단언도 넣었고, 이 검사는 당시 CI 에서 매 PR 에 실행됐습니다. import 블록이 0개일 때는 대조할 대상이 없고, 블록이 추가되면 plan 에 반영된 건수와 비교해요.</p>
+<p>그래서 <code>no-op</code>이어도 import 표시가 있으면 스크립트가 apply 대상으로 판정하도록 고쳤어요. 당시 CI에서는 PR마다 코드에 import 블록이 있으면 plan에 잡힌 import 건수와 블록 수를 비교했어요. 블록이 0개면 대조할 대상이 없었어요.</p>
 
-<p>속성 비교에서는 <code>update</code> 안의 값이 계산 예정인지 확인해야 했고, import 판정에서는 <code>no-op</code> 옆의 import 표시를 확인해야 했어요. 액션 이름만으로 작업 내용을 판단할 수는 없었습니다.</p>
+<p>결국 <code>update</code>에서는 바뀔 값이 확정됐는지, <code>no-op</code>에서는 새로 등록할 대상이 있는지까지 봐야 했어요.</p>
 
-<h3>일회성 예외가 상시로 남은 곳도 있었어요</h3>
+<h3>개발용 스택의 README에는 이 변경을 계속 허용한다고 적혀 있었어요</h3>
 
-<p>서버를 가져오는 PR 에서는 <code>user_data_replace_on_change</code> 가 <code>null</code> 에서 <code>false</code> 로 함께 바뀌었어요. AWS 호출이 없고 첫 apply 후 반영되는 값이므로, 그 PR 에서 실행하는 확인 명령에만 허용 속성으로 추가했습니다.</p>
+<p>서버를 가져올 때는 <code>user_data_replace_on_change</code>가 <code>null</code>에서 <code>false</code>로 바뀌는 것도 허용했어요. AWS에 요청을 보내지 않고 첫 apply 때 state에 기본값을 기록하면 끝나는 변경이라 그 PR의 확인 명령에만 속성을 추가했어요.</p>
 
 <div class="obsv-code"># 평소
 python3 scripts/plan-verdict.py plan.json --expect tags,tags_all
@@ -419,9 +431,9 @@ python3 scripts/plan-verdict.py plan.json --expect tags,tags_all
 python3 scripts/plan-verdict.py plan.json \
     --expect tags,tags_all,user_data_replace_on_change</div>
 
-<p>한 번만 필요한 예외를 기본 목록에 추가하면 이후에도 계속 허용하게 돼요. 이 경우에는 해당 PR 의 확인 명령에만 남겼습니다.</p>
+<p>두 명령의 차이는 맨 끝에 붙인 속성 하나예요. 이걸 평소 목록에 넣으면 다음 PR에서 값이 다시 바뀌어도 검사를 통과해요.</p>
 
-<p>하지만 같은 서비스의 dev 스택에서는 같은 예외가 README 의 중단 조건에 상시로 적혀 있었어요. 한쪽에서는 PR 한 번의 예외였고 다른 쪽에서는 계속 허용되는 상태였습니다. 예외의 적용 범위를 맞추는 작업도 남아 있었어요.</p>
+<p>같은 서비스의 개발용(dev) 스택에서는 이미 README에 이 속성을 계속 허용한다고 적혀 있었어요. 한 번만 필요한 예외를 어디까지 허용할지 두 스택의 기준을 맞추는 일도 남았어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 382" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -433,7 +445,7 @@ python3 scripts/plan-verdict.py plan.json \
 <g font-family="'Nanum Pen Script', cursive" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
 
 <path d="M20 24 C 110 21, 240 27, 330 24 C 333 52, 332 86, 329 116 C 240 119, 110 113, 22 116 C 19 86, 20 52, 20 24 Z" fill="#fffdf7" stroke="#5a9e6f"/>
-<text x="38" y="52" font-size="21" fill="#2e6b41">무해한 변경 🟢</text>
+<text x="38" y="52" font-size="21" fill="#2e6b41">태그 수정 🟢</text>
 <text x="38" y="80" font-family="Menlo, monospace" font-size="13" fill="#3d3a34">~ tags.ManagedBy</text>
 <text x="38" y="106" font-size="17" fill="#8a8272">태그 한 개가 바뀐다</text>
 
@@ -451,35 +463,33 @@ python3 scripts/plan-verdict.py plan.json \
 
 <text x="20" y="278" font-size="18" fill="#8a8272">숫자는 태그 수정과 삭제 보호 해제를 구분하지 못한다</text>
 
-<text x="20" y="312" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">plan-verdict.py plan.json --expect tags,tags_all → 속성 이름을 낸다 (지금은 사람이 손으로)</text>
+<text x="20" y="312" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">plan-verdict.py plan.json --expect tags,tags_all → 변경 속성 출력 (당시 수동 실행)</text>
 
 <text x="20" y="354" font-size="20" fill="#b3502f">= 자동 검사에서도 바뀌는 속성 경로를 확인해야 한다</text>
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 태그 수정과 삭제 보호 해제는 같은 <span style="font-family:Menlo,monospace">~1</span> 로 요약돼요</div>
+<div class="obsv-figcap">그림 3. 태그 수정과 삭제 보호 해제는 같은 <span style="font-family:Menlo,monospace">~1</span>로 요약돼요</div>
 
-<h2>6. 첫 apply 전 확인과 남은 자동화</h2>
+<h2>6. 첫 apply 전에는 가져올 대상과 바뀔 속성을 따로 확인해요</h2>
 
-<p>직접 작성한 설정에서 시작했지만, 첫 plan 을 확인한 뒤 생성 도구로 전환하고 속성별 처리까지 검토하게 됐어요.</p>
+<p>처음에 쓴 "import 는 실물을 건드리지 않는다"는 말은 <code>terraform import</code> 명령을 설명할 때는 맞아요. 하지만 <code>import</code> 블록을 쓴 계획을 적용할 때는 state에 등록하면서 운영 설정까지 바꿀 수 있어요.</p>
 
-<p>import 자체가 설정을 바꾸지 않는다는 사실만으로 이후 apply 까지 안전하다고 판단할 수는 없었습니다. 직접 작성한 코드의 첫 plan 에 태그 외 변경이 7건 나왔고, 그 결과를 보고 apply 를 중단했어요.</p>
+<p>그래서 먼저 코드에 적은 대상이 plan에 잡혔는지 확인해요. 설정을 그대로 둘 리소스라도 아직 state에 없다면 <code>no-op</code> 옆에 import 표시가 있어야 해요.</p>
 
-<p>이 작업에서는 import 와 첫 apply 를 나눠 확인했어요. 특히 생략했거나 null 로 남긴 속성이 기존 값으로 유지되는지, 기본값으로 바뀌는지를 plan 에서 확인해야 했습니다.</p>
+<p>그다음에는 속성별로 현재 값과 계획한 값을 나란히 봐요. 코드에 안 적었거나 <code>null</code>로 남긴 속성이 기본값으로 바뀌는지, 아직 값을 몰라서 비어 있는지 여기서 구분해요.</p>
 
-<p>같은 <code>~ 1</code> 이 태그 수정과 삭제 보호 해제를 모두 나타낼 수 있어 속성 경로를 비교하는 검사도 만들었어요.</p>
+<p>이번처럼 태그만 바꾸기로 했다면 <code>~ 1</code>이라도 삭제 보호가 함께 바뀌는 순간 멈춰야 해요. 허용한 태그도 <code>Name</code>처럼 직접 적은 값은 원래 값과 맞춰 봐야 하고요.</p>
 
-<p>다만 import 블록은 멱등적이에요. 같은 주소가 이미 state에 있으면 다시 편입하지 않으므로, apply 뒤 블록을 남겨도 다음 plan은 성공하면서 import 건수가 0이 될 수 있어요. 블록 수와 편입 건수가 다르면 실패하도록 한 것은 이 저장소의 추가 검사이며, Terraform 자체가 기존 블록을 거부하는 동작은 아닙니다. 따라서 이 검사에 오탐이 없다고 단정할 수는 없어요.</p>
+<p>건수 대조에도 예외가 있어요. <a href="https://developer.hashicorp.com/terraform/language/import">Terraform의 import 블록</a>을 적용한 뒤 코드에 남겨 둬도 이미 state에 있는 주소는 다시 가져오지 않아요. 그래서 다음 plan이 성공해도 import는 0건일 수 있어요. 이때 블록 수와 건수가 다르다고 실패하는 건 저희 저장소에 추가한 검사 때문이에요.</p>
 
-<p>"경고 5건 이하", "커버리지 80% 이상", "실패 테스트 0건" 같은 수치가 각 검사의 내용을 모두 설명하지는 않듯이, 이 plan 에서도 변경 개수 외에 어떤 속성이 바뀌는지 읽어야 했습니다.</p>
-
-<p>당시 자동화된 것은 import 건수 대조까지였어요. 속성 경로를 비교하는 명령은 사람이 직접 실행해야 했고, 기대 목록 관리와 워크플로 통합은 남아 있었습니다.</p>
+<p>"경고 5건 이하", "커버리지 80% 이상", "실패 테스트 0건"만 보고 어떤 검사를 통과했는지 알 수 없듯이 변경 건수만으로는 무엇을 바꿔도 되는지 결정할 수 없어요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 정리</div>
-  직접 작성한 설정의 첫 plan 에서 태그 외 변경 7건을 확인하고 apply 를 중단했어요. 생성 도구로 바꾼 뒤에도 열일곱 가지 검증 오류가 있었고, 생략하거나 null 로 남긴 속성은 스키마에 따라 기존 값 유지와 기본값 적용을 구분해야 했습니다.<br><br>
-  설정 변경은 <code>-</code> 를 확인하는 장치만으로 막을 수 없었어요. 생성 결과의 <code>0</code>, <code>[]</code>, <code>= null</code> 을 검토하고, 기본값으로 바뀌면 안 되는 속성에는 별도 처리를 했습니다. plan 요약의 <code>~ 1</code> 만 보지 않고 속성 경로를 비교하는 명령도 만들었어요.<br><br>
-  당시 CI 에서 자동 실행한 것은 import 건수 대조까지였습니다. 속성 경로 비교는 사람이 직접 실행해야 했고, 기대 목록의 관리 방식과 워크플로 통합은 남아 있었어요.
+  첫 plan에서 태그 외 변경이 7건 나와 손으로 쓴 설정을 적용하지 않았어요. 자동으로 생성한 파일도 그대로 쓸 수는 없었어요. 허용 범위를 벗어난 값과 함께 쓸 수 없는 조합 등 열일곱 가지 오류가 나왔어요.<br><br>
+  <code>0</code>이나 <code>[]</code>는 검증에서 걸렸지만 <code>= null</code>은 검증을 통과하고도 기본값으로 바뀔 수 있었어요. 그래서 <code>~ 1</code> 안에서 어떤 속성이 바뀌는지 확인했어요.<br><br>
+  당시 CI는 가져올 건수를 대조했고 속성은 사람이 명령을 실행해 비교했어요. <a href="https://dding-shark.tistory.com/507">18편에서는 기존 퍼블릭 S3를 가져올 때 어떤 기준으로 Checkov 검사 예외를 허용했는지</a> 살펴볼게요.
 </div>
 
 </div>
