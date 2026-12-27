@@ -1,5 +1,5 @@
 <!-- tags: 개인정보 마스킹, OTTL, baggage, Loki -->
-<!-- lead: Collector에서 고객 속성을 지웠는데 예외 메시지와 로그에는 같은 값이 남았어요. 가상 표식을 넣은 두 서비스를 실행해 Tempo·Loki·HTTP baggage·원본 콘솔을 대조하고, 수집 후 변환과 발생 지점 최소화의 차이를 확인했어요. -->
+<!-- lead: 고객 정보를 지우도록 수집기를 설정했는데도 다음 서비스가 받은 요청과 콘솔 로그에는 같은 값이 남았어요. 가상 고객 값 하나로 어디서 지워야 어디까지 사라지는지 확인해 봤어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -25,15 +25,21 @@
 3편. Java agent와 Micrometer Tracing을 같이 켜면 어떻게 될까<br>
 <b>4편. Collector에서 지운 개인정보는 어디까지 사라졌을까</b> &larr; 지금 이 글<br>
 </div>
-<p>Collector에 고객 속성을 지우는 설정을 넣었어요. Tempo에서 그 속성은 사라졌는데, 같은 요청의 예외 메시지에는 값이 남아 있었어요. Loki 로그 본문에서도 같은 문자열이 보였습니다.</p>
-<p>그래서 작은 HTTP 서비스 두 개를 만들고, <b>같은 값이 서로 다른 위치에 들어갔을 때 어디까지 지워지는지</b> 직접 확인했어요. 실제 개인정보 대신 <code>PRIVATE_CUSTOMER_ALPHA</code>라는 가상 표식만 사용했습니다. 이메일 형식 탐지나 개인정보 판별 정확도를 시험하는 글은 아니에요.</p>
-<h2>1. 같은 값을 네 경로에 넣었어요</h2>
-<p><code>front</code>가 요청을 받고 <code>downstream</code>을 호출해요. Python OTel SDK 1.39.1로 서버 스팬 두 개와 클라이언트 스팬 한 개를 만들었어요. 서비스마다 로그를 한 번씩 기록하고, front는 예외 이벤트도 남깁니다. Java agent의 자동 계측과 달리, 이번에는 어떤 필드에 값을 넣었는지 코드에서 보이도록 직접 계측했어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 스팬 (span)</div>요청 처리나 외부 호출 한 구간을 기록한 데이터예요. 하나의 요청을 따라가는 트레이스 안에 서버·클라이언트 스팬을 함께 남겨요.</div>
-<p>표식은 스팬의 <code>synthetic.customer</code> 속성, 예외 메시지와 스택 추적, 로그 본문에 넣었어요. 예외의 내용을 스팬 상태 설명에도 넣었습니다. 별도로 요청 헤더에는 <code>private.customer</code> baggage를 보냈어요. 로그는 OTel 수집과 원본 콘솔 출력에 동시에 기록해요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 예외 이벤트 (exception event)</div>예외 종류·메시지·스택 추적을 스팬 안에 남기는 기록이에요. 스팬의 일반 속성과 다른 위치라 각각 확인해야 해요.</div>
-<p>Collector contrib 0.162.0이 스팬을 Tempo 2.10.8로, 로그를 Loki 3.7.8로 보냅니다. Grafana 13.2.3에서는 Loki 로그를 조회해요. <code>raw</code>는 원본 대조군, <code>narrow</code>는 스팬 속성만 삭제, <code>scrubbed</code>는 필드별 변환, <code>minimized</code>는 발생 지점에서도 기록과 전파를 줄인 모드예요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: OTLP</div>OTel SDK가 Collector로 스팬과 로그를 보내는 전송 규약이에요. 서비스 사이의 업무 HTTP 요청과 별도로 전송해요.</div><div class="obsv-fig"><svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="서비스의 HTTP baggage 전달과 Collector의 텔레메트리 후처리가 서로 다른 경로임을 보여준다">
+<p>작은 HTTP 서비스 두 개를 만들고 실제 고객 정보 대신 <code style="overflow-wrap:anywhere">PRIVATE_CUSTOMER_ALPHA</code>라는 표식을 넣어 봤어요. 앱이 보낸 실행 기록과 로그는 OpenTelemetry의 <b>Collector</b>가 받아서 가공해요.</p>
+<p><code>scrubbed</code> 모드에서는 Collector가 예외 메시지와 로그까지 가공하도록 설정했어요. 그러고 나서 새로 저장한 실행 기록과 로그를 찾아보니 표식이 한 번도 나오지 않았어요. 그런데 다음 서비스가 받은 요청 세 건에는 모두 표식이 들어 있었어요. 같은 요청인데 어디서 차이가 났을까요?</p>
+<div class="obsv-callout"><div class="obsv-ct">이번 글에서 다룰 것</div><ul><li>서비스가 주고받는 요청과 Collector로 보내는 기록은 어디서 갈라질까요?</li><li>고객 속성을 지운 뒤에도 예외와 로그에 남은 값은 어떻게 지울까요?</li><li>다음 서비스와 콘솔에도 표식이 남지 않게 하려면 앱의 어느 부분을 고쳐야 하나요?</li><li>조회 결과가 0건이면 표식을 잘 지운 건지 기록이 누락된 건지 어떻게 구분할까요?</li></ul></div>
+
+<p><a href="https://dding-shark.tistory.com/702">3편에서는 Java agent와 Micrometer Tracing을 함께 켰을 때</a> 요청이 어떻게 기록되는지 살펴봤어요. 이번에는 어느 위치에 표식을 넣었는지 코드에서 바로 보이도록 Python용 OpenTelemetry(OTel) 개발 도구인 SDK 1.39.1로 직접 기록했어요.</p>
+<h2>1. 두 서비스가 주고받은 요청은 Collector를 거치지 않았어요</h2>
+<p>먼저 <code>front</code>가 요청을 받아 <code>downstream</code>을 호출해요. front와 downstream은 요청을 받을 때 각각 한 번씩 기록하고, front는 downstream에 요청을 보낼 때도 한 번 더 기록해요. 그래서 처음 보낸 요청 하나에 실행 기록이 세 개 생겨요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 요청 하나에 스팬이 세 개인 이유</div>
+요청을 처리하거나 다른 서비스를 호출한 한 구간의 기록을 스팬(span)이라고 해요. 두 서비스에서 요청을 처리한 서버 스팬 두 개와 front가 downstream을 호출한 클라이언트 스팬 한 개가 같은 추적 ID로 묶여요. 이 묶음이 트레이스예요.</div>
+<p>두 서버 스팬에 <code>synthetic.customer</code>라는 속성을 만들어 표식을 넣었어요. front에서는 일부러 예외를 일으켜 메시지에 같은 표식을 넣고 그 메시지를 스팬의 오류 상태 설명에도 적었죠. 로그는 서비스마다 한 번씩 남겼는데 본문과 속성 양쪽에 표식을 넣었어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 예외는 스팬 안에 따로 남아요</div>
+예외가 났을 때 종류와 메시지, 어떤 코드를 거쳐 왔는지 보여 주는 스택 추적을 묶어 스팬에 기록했어요. 이 예외 이벤트에도 속성이 있어서 스팬 자체의 속성과 구분해서 봐야 해요.</div>
+<p>앱에서 스팬과 로그를 Collector로 보낼 때는 OTLP라는 전송 규약을 써요. 이 실습에서 Collector contrib 0.162.0은 트레이스를 저장하는 Tempo 2.10.8로 스팬을 보내고 로그 저장소인 Loki 3.7.8로 로그를 보내요. Loki에 쌓인 로그는 Grafana 13.2.3 화면에서 볼 수 있어요.</p>
+<p>로그는 Collector로 보내면서 앱 콘솔에도 따로 출력했어요.</p>
+<p>서비스끼리 HTTP 요청을 주고받을 때는 <a href="https://opentelemetry.io/docs/concepts/signals/baggage/">baggage</a>라는 헤더에 키와 값을 담아 보낼 수 있어요. 실습 스크립트는 네 모드 모두 front에 요청을 보낼 때 이 헤더에 두 항목을 넣었어요. <code>private.customer</code>에는 표식을, <code>tier</code>에는 <code>gold</code>를 넣고 front가 downstream을 호출할 때 어느 항목을 다시 보내는지 비교했어요.</p><div class="obsv-fig"><svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="서비스의 HTTP baggage 전달과 Collector의 텔레메트리 후처리가 서로 다른 경로임을 보여준다">
 <defs><marker id="privacy-arr-one" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1.5 C4 3 6 4 8.5 5 C6 6 4 7 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6"/></marker></defs>
 <path d="M30 45 C90 43 156 47 215 44 C218 70 216 112 214 137 C150 140 86 137 31 139 C28 108 31 73 30 45Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.5"/>
 <text x="122" y="80" text-anchor="middle" font-size="22" font-family="'Nanum Pen Script',cursive" fill="#3d3a34">front 서비스</text><text x="122" y="110" text-anchor="middle" font-size="13" fill="#3d3a34">속성 · 예외 · 로그 생성</text>
@@ -47,7 +53,7 @@
 <text x="350" y="302" text-anchor="middle" font-size="17" font-family="'Nanum Pen Script',cursive" fill="#b3502f">Collector에서 바꿔도 이미 전달한 HTTP 헤더는 그대로예요</text>
 </svg></div><div class="obsv-figcap">그림 1. 업무 요청의 헤더와 관측 데이터의 전송 경로를 따로 확인해요</div>
 <h2>2. 속성 하나를 지워도 예외와 로그는 남았어요</h2>
-<p>먼저 narrow 모드의 트레이스 파이프라인에 아래 설정만 넣었어요. 같은 baggage를 단 요청을 모드마다 세 번 보냈고, 실행마다 고유한 <code>lab.run</code> 값을 남겼어요.</p>
+<p>아무것도 바꾸지 않는 <code>raw</code>와 스팬 속성 하나만 지우는 <code>narrow</code>부터 비교해 볼게요. 모드마다 같은 baggage를 넣어 요청을 세 번씩 보냈어요. 어느 실행에서 나온 기록인지는 <code>lab.run</code>으로, 어떤 설정을 썼는지는 <code>lab.mode</code>로 구분해요.</p>
 <div class="obsv-code">processors:
   attributes/narrow:
     actions:
@@ -56,12 +62,14 @@
 
 # traces/narrow 파이프라인의 processors에 연결해요.
 # logs/narrow 파이프라인에는 이 처리를 연결하지 않았어요.</div>
-<p><code>synthetic.customer</code> 키만 스팬 속성에서 삭제하라는 뜻이에요. <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.162.0/processor/attributesprocessor/README.md">고정 버전 attributes processor 문서</a>를 기준으로 설정하고 실제 결과를 확인했어요.</p>
-<p>원본에서는 서버 스팬 여섯 개에 표식이 있었어요. narrow에서는 그 수가 0개가 됐지만 예외 이벤트 세 개, 상태 설명 세 개, 로그 여섯 개에는 그대로 남았어요. <span class="obsv-mark">속성 삭제가 성공했다는 결과와 그 요청의 다른 필드도 정리됐다는 결과는 별개였어요.</span></p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 주의: 검색 결과 0건만으로 판정하지 않아요</div>특정 속성 검색에서 결과가 없어도 예외 이벤트나 로그 본문에는 같은 값이 있을 수 있어요. 이번에는 스팬 속성·이벤트·상태·로그 본문을 나눠 세고, 원본 대조군도 함께 확인했어요.</div>
-<h2>3. 예외와 로그는 문맥을 나눠 바꿨어요</h2>
-<p>scrubbed에서는 Transform processor로 처리 범위를 넓혔어요. 스팬 속성은 지우고, 상태 설명과 예외 메시지의 표식은 <code>[redacted]</code>로 바꿨어요. 예외 스택 추적은 통째로 삭제하고, 로그에서도 속성과 문자열 본문을 각각 처리했습니다.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: OTTL</div>Collector에서 데이터를 읽고 바꾸는 표현식 언어예요. 여기서는 span·spanevent·log 문맥을 나눠서 각 위치를 처리해요.</div><div class="obsv-code">transform/privacy:
+<p><a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.162.0/processor/attributesprocessor/README.md">Collector 0.162.0의 속성 처리 설정</a>에서 <code>delete</code>로 지울 키를 골랐어요. 이 설정을 트레이스가 거치는 처리 과정에만 넣어서 로그는 원래대로 보내요.</p>
+<p><code>raw</code> 모드에서 Collector가 파일로 내보낸 스팬을 확인해 보니 서버 스팬 여섯 개에 모두 표식이 있었어요. Tempo에서 <code>narrow</code> 트레이스를 열어 보니 <span class="obsv-mark">스팬 속성에서 사라진 표식이 같은 스팬의 예외 메시지와 스택 추적에는 그대로 남아 있었어요.</span> 예외 이벤트 세 개와 상태 설명 세 개에 표식이 남았고 Loki에서 조회한 로그 여섯 개도 마찬가지였어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 속성 검색에서 0건이 나왔다면</div>
+같은 요청의 추적 ID로 트레이스를 열어 보세요. 스팬 속성에서 지운 값이 예외 메시지와 스택 추적, 오류 상태 설명에도 남았는지 살펴보고 로그 본문과도 대조해 보세요.</div>
+<h2>3. 예외와 로그까지 따로 처리하니 새로 저장한 기록에 표식이 없었어요</h2>
+<p>이번에는 <code>scrubbed</code> 모드로 바꿔서 Collector가 데이터를 가공할 때 쓰는 Transform processor에 규칙을 더 넣었어요. 스팬과 로그에서는 고객 속성을 지우고 상태 설명과 예외 메시지, 로그 본문에서는 표식을 <code>[redacted]</code>로 바꿔요. 예외의 스택 추적은 통째로 지웠어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 OTTL로 값을 바꿀 위치를 지정해요</div>
+Collector에서 데이터를 읽고 바꾸는 규칙을 적는 언어가 OTTL이에요. 아래 설정에서 <code>context</code>가 <code>span</code>이면 스팬을, <code>spanevent</code>면 그 안에 기록한 이벤트를, <code>log</code>면 로그를 다뤄요.</div><div class="obsv-code">transform/privacy:
   error_mode: propagate
   trace_statements:
     - context: span
@@ -77,28 +85,30 @@
       statements:
         - delete_key(attributes, &quot;synthetic.customer&quot;)
         - replace_pattern(body, &quot;PRIVATE_[A-Z_]+&quot;, &quot;[redacted]&quot;) where IsString(body)</div>
-<p>이 설정은 알려진 표식과 이 실습의 필드만 처리해요. 문자열이 아닌 구조화된 로그 본문에는 위 <code>IsString</code> 조건이 적용되지 않아요. 실제 서비스의 다른 속성·이벤트·URL·DB 문장도 각각 점검해야 합니다. 문맥과 오류 처리 방식은 <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.162.0/processor/transformprocessor/README.md">Transform processor 0.162.0 문서</a>에서 확인했어요.</p>
-<p>처리 후에는 해당 모드의 Tempo 트레이스와 Loki 로그에서 표식이 0건이었어요. 예외 종류와 치환한 메시지는 남지만 스택 추적은 사라져요. 디버깅 정보가 줄어드는 비용도 함께 생겼습니다.</p>
-<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는: 변환 실패 정책도 같이 정해요</div><code>error_mode: propagate</code>는 변환 오류를 상위 처리에 전달해요. 오류가 발생한 데이터를 그대로 보내는 일을 피하려고 선택했지만, 해당 데이터 전송이 실패할 수 있어요. 재시도·유실·경보를 함께 검토해야 하고, 이번에는 변환 오류 자체를 주입하지 않았어요.</div>
+<p>로그 본문을 바꾸는 마지막 줄에는 <code>IsString</code> 조건이 붙어 있어요. 본문이 문자열일 때만 바꾸니까 여러 항목을 묶은 객체나 배열 안에 같은 값이 있어도 이 규칙으로는 지울 수 없어요.</p>
+<p>Tempo에서 요청별로 트레이스를 열고 Loki에서 이번 실행의 로그를 조회해 보니 <code>scrubbed</code>에서는 표식이 한 건도 나오지 않았어요. 대신 예외가 난 코드를 따라가기는 어려워졌어요. 예외 종류와 바꾼 메시지는 남아 있지만 스택 추적을 지웠으니까요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 변환 중 오류가 나면 어떻게 할까요?</div>
+처리에 실패한 데이터를 그대로 보내지 않으려고 <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.162.0/processor/transformprocessor/README.md">Transform processor 0.162.0의 오류 처리 방식</a> 중 <code>error_mode: propagate</code>를 골랐어요. Transform processor가 변환 중에 생긴 오류를 호출자에게 돌려주면 해당 데이터 전송도 실패할 수 있어요. 운영 환경이라면 언제 다시 보낼지, 유실 여부를 어떻게 확인하고 알릴지도 정해야 해요. 이번 실습에서는 일부러 변환 오류를 내 보지는 않았어요.</div>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/d5884f3ba8142a70a9ac08bb4303b8277a7b919a/posts/CS/Observability/otel-practice/images/lab-04/grafana-privacy.png" alt="실제 Grafana의 Loki 로그 네 패널. raw와 narrow에는 가상 표식이 남고 scrubbed는 redacted, minimized는 omitted로 표시돼요" style="max-width:100%;border:2px solid #d8cfba;border-radius:10px;"></div>
 <div class="obsv-figcap">그림 2. 같은 실행의 실제 Loki 로그 24개를 모드별로 조회했어요</div>
-<h2>4. 하위 서비스 헤더와 원본 콘솔은 그대로였어요</h2>
-<p>scrubbed의 저장 결과만 보면 정리가 끝난 것 같지만, downstream 응답은 다른 결과를 보여줬어요. 세 요청 모두 <code style="overflow-wrap:anywhere;">private.customer=PRIVATE_CUSTOMER_ALPHA</code>를 받았어요. 원본 콘솔 로그 여섯 개에도 표식이 남았습니다.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: baggage</div>현재 요청의 문맥에 넣은 키와 값을 하위 호출의 HTTP 헤더로 전달하는 규약이에요. 관측 저장소에 보낼 스팬 속성과는 별개예요.</div>
-<p><a href="https://opentelemetry.io/docs/concepts/signals/baggage/">OTel baggage 문서</a>에서도 baggage는 스팬 속성과 독립적이고 개인정보를 담을 위험이 있다고 설명해요. 이번 코드는 baggage를 자동으로 속성으로 바꾼 것이 아니에요. 스팬 속성 생성 코드와 헤더 전파 코드를 따로 작성하고 따로 확인했어요.</p>
-<p>Collector는 이미 전송된 업무 HTTP 헤더나 다른 handler가 출력한 콘솔을 바꾸지 못해요. <span class="obsv-mark">scrubbed에서 확인한 0건은 그 파이프라인이 처리한 신규 관측 데이터의 결과예요.</span> 같은 실행의 raw·narrow 자료는 Tempo와 Loki에 여전히 남아 있어요. 과거 저장 자료를 삭제하는 실험도 하지 않았습니다.</p>
+<h2>4. 새 기록에서 빠진 표식이 HTTP 헤더와 콘솔에는 남았어요</h2>
+<p>그럼 <code>scrubbed</code>에서 downstream이 받은 요청은 어땠을까요? 응답에 담아 돌려준 HTTP 헤더를 보니 세 번 모두 <code style="overflow-wrap:anywhere;">private.customer=PRIVATE_CUSTOMER_ALPHA</code>가 들어 있었어요. 두 서비스가 콘솔에 출력한 로그 여섯 개에도 표식이 남았고요.</p>
+
+<p><a href="https://opentelemetry.io/docs/concepts/signals/baggage/">OpenTelemetry의 baggage 문서</a>를 보면 baggage에 넣은 값은 자동으로 스팬 속성이 되지 않아요. 다만 요청을 따라 다른 서비스까지 전달될 수 있으니 개인정보를 넣지 않도록 주의해야 해요. 이 실습에서도 스팬에 속성을 넣는 코드와 HTTP 헤더를 만드는 코드를 따로 썼어요. Collector에서 스팬 속성을 지워도 이미 보낸 헤더나 앱에서 따로 출력한 콘솔 로그는 바뀌지 않아요.</p>
+<p><span class="obsv-mark">저장소에서 표식이 0건이었던 건 scrubbed 설정을 거쳐 새로 보낸 기록에 한해서예요.</span> 같은 실행에서 <code>raw</code>와 <code>narrow</code>로 보낸 기록을 조회하면 여전히 표식이 나와요.</p>
 <div class="obsv-fig"><svg viewBox="0 0 700 280" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="Collector 처리 범위와 서비스 발생 지점 최소화의 차이를 비교한다">
 <path d="M24 35 C121 32 224 37 329 33 C332 91 329 168 330 222 C223 225 116 220 25 224 C22 161 25 91 24 35Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5"/>
 <text x="177" y="72" text-anchor="middle" font-size="24" font-family="'Nanum Pen Script',cursive" fill="#3d3a34">scrubbed</text>
-<text x="47" y="112" font-size="15" fill="#3d3a34">Tempo · Loki 표식 0건</text><text x="47" y="148" font-size="15" fill="#b3502f">downstream baggage 3건</text><text x="47" y="184" font-size="15" fill="#b3502f">source console 표식 6건</text>
+<text x="47" y="112" font-size="15" fill="#3d3a34">Tempo · Loki 표식 0건</text><text x="47" y="148" font-size="15" fill="#b3502f">다음 서비스가 받은 표식 포함 요청 3건</text><text x="47" y="184" font-size="15" fill="#b3502f">표식이 찍힌 콘솔 로그 6건</text>
 <path d="M367 35 C467 32 571 37 674 33 C677 91 674 168 675 222 C571 225 465 220 368 224 C365 161 368 91 367 35Z" fill="#f1f5fa" stroke="#5a9e6f" stroke-width="2.5"/>
 <text x="522" y="72" text-anchor="middle" font-size="24" font-family="'Nanum Pen Script',cursive" fill="#3d3a34">minimized</text>
-<text x="390" y="112" font-size="15" fill="#3d3a34">Tempo · Loki 표식 0건</text><text x="390" y="148" font-size="15" fill="#2e6b41">downstream baggage 0건</text><text x="390" y="184" font-size="15" fill="#2e6b41">source console 표식 0건</text>
-<text x="350" y="261" text-anchor="middle" font-size="18" font-family="'Nanum Pen Script',cursive" fill="#3d3a34">발생 지점에서 생략하고 전파할 키만 명시했을 때 경로 전체가 달라졌어요</text>
+<text x="390" y="112" font-size="15" fill="#3d3a34">Tempo · Loki 표식 0건</text><text x="390" y="148" font-size="15" fill="#2e6b41">다음 서비스가 받은 표식 포함 요청 0건</text><text x="390" y="184" font-size="15" fill="#2e6b41">표식이 찍힌 콘솔 로그 0건</text>
+<text x="350" y="261" text-anchor="middle" font-size="18" font-family="'Nanum Pen Script',cursive" fill="#3d3a34">minimized에서는 앱이 표식을 빼고 baggage에 tier=gold만 담아 보냈어요</text>
 </svg></div><div class="obsv-figcap">그림 3. 같은 Collector를 거쳐도 애플리케이션에서 생성한 값과 전파한 키에 따라 결과가 달라져요</div>
-<h2>5. 발생 지점에서 생략하고, 전파할 키만 남겼어요</h2>
-<p>minimized에서는 스팬 속성에 표식을 기록하지 않고 예외와 로그를 만들 때도 표식을 생략했어요. 들어온 baggage는 <code>tier</code>만 남긴 문맥으로 바꾼 뒤 하위 호출을 진행했습니다. Collector는 scrubbed와 같은 설정을 사용해요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 허용 목록 (allowlist)</div>전파해도 되는 키를 먼저 명시하는 방식이에요. 이번에는 tier만 남기며, 키의 허용 여부 외에 값과 출처를 검증하는 정책은 별도로 필요해요.</div><div class="obsv-code">ctx = extract({key.lower(): value for key, value in self.headers.items()})
+<h2>5. 앱에서 표식을 빼니 다음 서비스가 받은 요청과 콘솔 로그에서도 사라졌어요</h2>
+<p><code>minimized</code>에서도 Collector 설정은 <code>scrubbed</code>와 같아요. 이번에 바꾼 쪽은 앱이에요. 스팬에 고객 속성을 넣지 않고 예외와 로그를 만들 때도 표식 대신 <code>[omitted]</code>라고 적었어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 허용 목록으로 전달할 키를 골라요</div>
+다음 서비스에 넘겨도 되는 키를 미리 정해 두는 방식을 허용 목록(allowlist)이라고 해요. 여기서는 들어온 baggage에서 <code>tier</code>만 남겨요. 키를 골랐다고 값과 출처까지 믿을 수 있는 건 아니니 둘은 별도로 검증해야 해요.</div><div class="obsv-code">ctx = extract({key.lower(): value for key, value in self.headers.items()})
 allowed = baggage.get_baggage(&quot;tier&quot;, context=ctx)
 ctx = baggage.clear(context=ctx)  # trace context는 보존하고 baggage만 비워요.
 if allowed is not None:
@@ -109,28 +119,34 @@ try:
     handle_request()
 finally:
     context.detach(token)</div>
-<p>선택한 baggage를 넣은 문맥을 요청 중에만 적용하고, 마지막에는 원래 문맥을 복원하는 코드의 핵심 부분이에요. 실제 HTTP 헤더는 대소문자를 구분하지 않지만 파서에 넘기는 Python 사전의 키는 구분하므로 소문자로 맞췄어요. <a href="https://github.com/open-telemetry/opentelemetry-python/blob/v1.39.1/opentelemetry-api/src/opentelemetry/baggage/__init__.py">SDK 1.39.1의 baggage API</a>를 사용했어요.</p>
-<p>결과는 downstream의 비공개 표식 0건, 원본 콘솔 표식 0건이었어요. 허용한 <code>tier=gold</code>는 세 요청 모두 전달됐고, 요청마다 서버·클라이언트 스팬 세 개도 같은 트레이스에 남았습니다. 모든 baggage를 버리면서 추적 연결까지 끊은 결과가 아닌지 확인한 거예요.</p>
-<p><a href="https://opentelemetry.io/docs/security/handling-sensitive-data/">공식 민감정보 처리 가이드</a>의 수집 최소화 원칙을 이 서비스에 적용한 결과입니다. 중앙 변환만으로 해결되는 범위와 애플리케이션에서 줄여야 하는 범위를 함께 확인할 수 있었어요.</p>
-<h2>6. 모드별 숫자로 다시 판정했어요</h2>
-<p>2026-10-23에 실행한 검증 결과예요. 각 모드에 요청 세 개를 보내 스팬 아홉 개, 예외 이벤트 세 개, 로그 여섯 개를 확인했어요. 아래 숫자는 표식이 포함된 레코드 수이고, baggage 열은 표식을 받은 요청 수예요.</p>
-<table style="width:100%;border-collapse:collapse;font-size:14px;"><thead><tr><th>모드</th><th>스팬 속성</th><th>예외</th><th>상태</th><th>Loki 로그</th><th>baggage</th><th>원본 콘솔</th></tr></thead><tbody>
+<p>HTTP에서는 헤더 이름의 대소문자를 구분하지 않지만 Python 사전에서는 구분해요. 그래서 첫 줄에서 헤더 이름을 소문자로 맞췄어요. <a href="https://github.com/open-telemetry/opentelemetry-python/blob/v1.39.1/opentelemetry-api/src/opentelemetry/baggage/__init__.py">OpenTelemetry Python 1.39.1의 baggage API</a>로 요청의 추적 정보는 두고 baggage만 비운 다음 아까 꺼내 둔 <code>tier</code>를 다시 넣어요. 이렇게 바꾼 정보는 요청을 처리하는 동안만 쓰고 <code>finally</code>에서 원래대로 돌려놔요.</p>
+<p>downstream이 받은 baggage 헤더와 두 앱의 콘솔 로그 어디에도 표식이 남지 않았어요. 그래도 요청이 두 서비스를 거치는 과정은 추적할 수 있었을까요? Tempo에서 요청별로 확인해 보니 서버 스팬 두 개와 클라이언트 스팬 한 개가 여전히 같은 트레이스에 묶여 있었어요.</p>
+<p><a href="https://opentelemetry.io/docs/security/handling-sensitive-data/">OpenTelemetry의 민감정보 처리 가이드</a>에서는 민감한 값을 처음부터 수집하지 않도록 권해요. 이 실습에서도 콘솔에 표식이 찍히지 않게 하려면 앱이 로그를 만들 때부터 빼야 했어요. 다음 서비스까지 전달되지 않게 하려면 요청을 보내기 전에 헤더에 넣을 값도 골라야 했고요.</p>
+<h2>6. 표식은 0건이어도 스팬 아홉 개와 로그 여섯 개는 그대로였어요</h2>
+<p>2026-10-23에 실행한 결과를 모드별로 모았어요. 모드마다 요청 세 건을 보내고 스팬 아홉 개와 예외 이벤트 세 개, 로그 여섯 개가 있는지 먼저 확인했어요. 그중 표식이 들어 있는 기록을 세면 아래와 같아요.</p>
+<p>Collector가 처리한 뒤 파일로 내보낸 스팬을 보면서 속성과 상태 설명에 표식이 남은 스팬이 각각 몇 개인지 셌어요. 예외 이벤트도 표식이 남은 것만 셌고요. Loki에서 조회한 로그는 본문에 표식이 있으면 한 건으로 셌어요. 맨 끝 열에는 두 앱이 콘솔에 출력한 로그 중 표식이 찍힌 개수를 적었어요.</p>
+<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap;"><thead><tr><th>모드</th><th>스팬 속성</th><th>예외 이벤트</th><th>상태 설명</th><th>Loki 로그</th><th>baggage</th><th>앱 콘솔 로그</th></tr></thead><tbody>
 <tr><td>raw</td><td>6</td><td>3</td><td>3</td><td>6</td><td>3</td><td>6</td></tr>
 <tr><td>narrow</td><td>0</td><td>3</td><td>3</td><td>6</td><td>3</td><td>6</td></tr>
 <tr><td>scrubbed</td><td>0</td><td>0</td><td>0</td><td>0</td><td>3</td><td>6</td></tr>
-<tr><td>minimized</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr></tbody></table>
-<p>실행하려면 Docker Desktop과 Python 3.9 이상이 필요해요. 저장소 루트에서 아래 명령을 사용해요. 검증 스크립트는 이 실습의 Compose 프로젝트만 새로 만들고 기존 증거는 out-history에 보관해요.</p>
+<tr><td>minimized</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr></tbody></table></div>
+<p>표의 <code>baggage</code> 열은 downstream이 응답에 담아 보낸 <code style="overflow-wrap:anywhere">received_private_baggage</code> 값이 표식과 일치한 요청 수예요. <code>minimized</code>에서는 downstream도 허용 목록에 있는 키만 남긴 뒤에 이 값을 읽어요. front가 실수로 표식을 보냈더라도 여기서는 0건으로 나올 수 있어요.</p>
+<p>그래서 front가 실제로 무엇을 보냈는지는 <code style="overflow-wrap:anywhere">out/http-responses.json</code>에서 따로 확인했어요. downstream이 받은 헤더 원문인 <code>raw_baggage_header</code>를 보니 <code>minimized</code>에서는 세 건 모두 <code>tier=gold</code>만 들어 있었어요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/bf57b23d0f5b92e2e92020697a362e53625839fc/labs/observability/otel-practice/sensitive-data">실습 코드와 당시 실행 결과</a>를 내려받아 직접 비교하려면 Docker Desktop과 Python 3.9 이상을 준비하고 저장소 최상위 폴더에서 아래 명령을 실행하세요. 스크립트는 이 실습의 Compose 프로젝트만 내렸다가 다시 띄워요. 이전 실행의 <code>out</code> 폴더는 <code>out-history</code> 아래에 보관해요.</p>
 <div class="obsv-code">python3 labs/observability/otel-practice/sensitive-data/run.py
 cat labs/observability/otel-practice/sensitive-data/out/results.txt
 # 실제 Grafana 로그 화면
 open http://localhost:27400/d/privacy-boundaries
 # 실습 종료
 # docker compose -f labs/observability/otel-practice/sensitive-data/compose.yaml down</div>
-<p>서비스와 저장소가 준비될 때까지 확인한 뒤 요청을 보내고, file exporter 결과와 Tempo·Loki API가 기대 레코드 수를 반환할 때까지 조회해요. 각 로그의 trace ID가 요청의 trace 집합에 속하는지, Tempo의 각 트레이스에 스팬이 세 개 있는지도 assert합니다. <code>timeout: Loki raw</code> 같은 오류가 나오면 로그가 기대한 수만큼 조회되지 않았다는 뜻이에요. 성공으로 처리하지 않고 해당 컨테이너 로그와 out 원자료를 확인하면 돼요.</p>
+<p><a href="https://dding-shark.tistory.com/700">1편에서 수신과 저장을 구분했듯이</a> 여기서도 Collector가 받았다는 사실만으로 결과를 판단하지 않아요. 서비스와 저장소가 준비되면 스크립트가 요청을 보내요. 파일에 기록이 다 쌓일 때까지 기다린 뒤 Tempo와 Loki에서도 예상한 개수가 나올 때까지 조회를 반복해요. 그다음엔 <code>out</code> 폴더에서 다음 순서로 결과를 대조할 수 있어요.</p>
+<ol><li><b>Collector가 처리한 뒤</b> 파일로 내보낸 스팬과 로그를 확인해요. <code>scrubbed</code>와 <code>minimized</code>는 같은 파일에 들어가니 <code>lab.mode</code>로 구분하세요. 스크립트는 각 로그의 추적 ID가 같은 모드에서 나온 트레이스 세 개 중 하나의 ID와 일치하는지도 확인해요.</li><li><b>Tempo에서</b> 각 요청의 추적 ID로 검색해 스팬이 세 개씩 나오는지 확인해요. Loki에서는 실행 ID와 모드로 로그 여섯 개를 찾은 뒤 본문에 표식이 남았는지 봐요.</li><li><b>앱에서 실제로 보낸 값</b>은 <code>http-responses.json</code>에서 downstream이 돌려준 원본 헤더를 보면 알 수 있어요. 콘솔에 찍힌 값은 <code>source-console.txt</code>에서 같은 모드끼리 비교하세요.</li></ol>
+<p>예를 들어 <code>timeout: Loki raw</code>가 뜨면 제한 시간 안에 raw 로그 여섯 개를 조회하지 못한 거예요. 이때는 표식이 안 보여도 삭제에 성공했다고 판단할 수 없어요. 해당 컨테이너 로그와 <code>out</code>에 남은 파일을 대조해 보세요.</p>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/d5884f3ba8142a70a9ac08bb4303b8277a7b919a/posts/CS/Observability/otel-practice/images/lab-04/results.png" alt="실제 검증 스크립트 실행 결과. 모드별 속성·예외·상태·로그·baggage·원본 콘솔 표식 수와 모든 assert 통과를 표시해요" style="max-width:100%;"></div>
-<div class="obsv-figcap">그림 4. 처리한 저장 자료와 우회 경로를 함께 세었을 때 차이가 보여요</div>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 주의: 이번 실험에서 증명한 범위</div>정해 둔 가상 문자열과 필드만 검사했어요. resource·scope 속성, span link, 구조화된 로그 본문, URL, DB 문장, 메트릭 레이블과 다른 전송 경로는 별도 검사가 필요해요. 여기의 정규식을 실제 개인정보 탐지기로 사용할 수는 없어요. 성능이나 과거 데이터 삭제도 검증하지 않았습니다.</div>
+<div class="obsv-figcap">그림 4. 모드별로 표식이 남은 기록을 세고 다음 서비스가 받은 요청과 콘솔 로그까지 대조한 결과예요</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이 결과로는 어디까지 알 수 있을까요?</div>
+이번에는 정해 둔 필드에서 가상 문자열 하나를 찾았어요. 이메일 같은 실제 개인정보를 얼마나 잘 찾는지는 시험하지 않았어요. 이 정규식은 실습용 표식에 맞췄으니 개인정보 탐지용으로 쓰면 안 돼요. 서비스나 계측 코드에 붙는 속성(resource·scope), 스팬 사이의 연결 정보(span link), 구조화된 로그 본문, URL, DB 문장, 메트릭 레이블과 다른 전송 경로도 따로 확인해야 해요. 성능과 과거에 저장한 데이터의 삭제 여부는 검사하지 않았어요.</div>
 <div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>
-<b>스팬 속성을 지워도 예외·상태·로그의 같은 값은 남을 수 있어요.</b> 필드별 Collector 변환은 Tempo와 Loki의 신규 관측 데이터를 정리했지만, HTTP baggage와 원본 콘솔에는 표식이 남았어요.<br><br>
-발생 지점에서 기록을 생략하고 전파할 baggage 키를 명시했을 때 두 우회 경로도 달라졌어요. 저장소의 검색 결과와 서비스가 실제로 전달한 값을 함께 확인해야 해요.
+<b>Collector에서 고객 속성을 지워도 같은 요청의 예외 메시지와 상태 설명, 로그에는 표식이 남았어요.</b> 각 위치에 맞춰 따로 지우거나 바꾸니 새로 보낸 트레이스와 로그를 조회했을 때는 표식이 나오지 않았어요.<br><br>
+그래도 다음 서비스가 받은 요청 세 건과 콘솔 로그 여섯 개에는 그대로 남아 있었어요. 두 곳에도 표식을 남기지 않으려면 앱에서 기록할 때 표식을 빼고 다음 서비스에 넘길 키를 골라야 해요. 표식이 0건이라면 먼저 찾던 요청의 기록이 다 있는지 확인하고 실제로 보낸 헤더와 콘솔 출력까지 비교해 보세요.
 </div></div>
