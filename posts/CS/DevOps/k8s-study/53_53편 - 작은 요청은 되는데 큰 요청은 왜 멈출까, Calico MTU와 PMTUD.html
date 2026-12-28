@@ -1,5 +1,5 @@
 <!-- tags: MTU, PMTUD, IPIP, ICMP, TCP MSS -->
-<!-- lead: Calico 파드에서 ping 데이터 1452바이트는 통과하는데 1453바이트는 보내기도 전에 거절됐어요. 작은 요청과 TCP 연결은 되는데 큰 업로드만 멈추는 상황도 따로 만들어서, ICMP 오류 메시지를 막았을 때와 허용했을 때를 비교했어요. -->
+<!-- lead: ping 데이터를 한 바이트 늘렸더니 보내기도 전에 오류가 났어요. 따로 만든 경로에서는 파일을 보내다 4초 뒤에야 시간 초과가 났는데, 두 경우를 어떻게 구분할까요? -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -97,7 +97,7 @@
 @keyframes k8s53c-s3 { 0%, 52% { opacity: .22; } 54%, 96% { opacity: 1; } 100% { opacity: .22; } }
 @keyframes k8s53c-s4 { 0%, 59% { opacity: .22; } 61%, 96% { opacity: 1; } 100% { opacity: .22; } }
 </style>
-<div class="obsv-wrap">
+<div class="obsv-wrap" style="overflow-wrap:anywhere">
 <div class="obsv-series">
   <div class="obsv-st">📚 k8s 스터디 · 53편</div>
   51편. 파드의 eth0 반대편에는 무엇이 있을까, Calico의 netns와 veth 추적<br>
@@ -108,20 +108,21 @@
   56편. 파드 통신 장애는 어디부터 볼까, Calico 장애를 구간별로 좁히기<br>
 </div>
 
-<p>다른 노드에 있는 파드로 ping을 보냈어요. 데이터 크기를 1452바이트로 줬을 때는 두 번 다 응답이 왔는데, 한 바이트만 늘려서 1453바이트로 보내자 <code>message too long, mtu=1480</code>이 나왔어요. 상대 노드가 패킷을 버린 게 아니라 출발지 커널이 아예 보내지 않은 거예요.</p>
-<p>큰 데이터만 실패하는 상황을 하나 더 만들어 봤어요. 작은 ping은 통하고 TCP 연결도 되는데, 64KiB 업로드는 멈춰 있다가 4초 뒤에 시간 초과로 끝났어요. 경로 중간에 MTU(한 번에 내보낼 수 있는 패킷의 최대 크기)가 더 작은 구간을 넣고, 패킷이 너무 크다고 알려 주는 ICMP 오류 메시지까지 막아 뒀거든요. 그 구간은 그대로 두고 이 메시지만 허용했더니 같은 업로드가 완료됐어요. 둘 다 큰 데이터만 실패했지만 <b>앞에서는 패킷이 출발지의 MTU를 넘었고, 뒤에서는 중간 경로의 MTU가 더 작다는 걸 출발지가 몰랐어요</b>.</p>
-<p>실험은 Lima VM 4대에 Kubernetes v1.37.2와 Calico v3.33.0을 올린 클러스터에서 했고, 커널은 Linux 6.8.0-147이에요. Calico는 IPv4 IPIP Always로 설정돼 있어서 다른 노드의 파드로 가는 패킷을 노드 주소가 적힌 IP 헤더로 한 번 더 감싸요(52편). 정상일 때의 한도는 실제 파드에서 쟀고, 장애는 기존 Calico 설정을 그대로 둔 채 따로 만든 네트워크에서 재현했어요.</p>
+<p>쿠버네티스에서 컨테이너를 실행하는 단위를 파드라고 해요. 서로 다른 노드에 파드를 하나씩 띄우고 한쪽에서 <code>ping</code> 명령으로 다른 쪽에 패킷을 보내 응답이 오는지 확인했어요. ping 데이터 크기를 1452바이트로 정했을 때는 두 번 다 답이 왔는데 1453바이트로 늘리자 곧바로 <code style="overflow-wrap:anywhere">message too long, mtu=1480</code>이 떴어요. <b>상대편까지 가기도 전에 출발지에서 걸린 거예요.</b></p>
+<p>출발지에서 패킷을 내보내고도 답을 못 받을 때는 어떨까요? 따로 만든 네트워크에서는 작은 ping에 답이 왔고 파일을 주고받기 위해 서버와 TCP 연결도 맺었어요. TCP는 데이터를 순서대로 전달하고 중간에 빠진 데이터는 다시 보내는 통신 규약이에요. 그런데 64KiB 파일을 올리기 시작하자 전송이 멈췄고 4초 만에 시간 초과로 끝났어요. 어느 구간에서든 한 번에 보낼 수 있는 IP 패킷의 크기에는 한도(MTU)가 있어요. 이번에는 중간 구간의 한도가 더 작았는데, 패킷이 너무 크다고 알리는 오류 메시지(ICMP)를 출발지에서 받지 못했어요.</p>
+<p>큰 패킷이 출발지에서 막혔는지, 중간에서 막혔는지 어떻게 구분할까요? 먼저 파드 사이의 통신을 맡는 Calico에서 패킷을 얼마나 크게 보낼 수 있는지 쟀어요. 당시 Lima 가상 머신(VM) 4대에 Kubernetes v1.37.2와 Calico v3.33.0을 설치했고 커널은 Linux 6.8.0-147이었어요. 업로드가 멈추는 상황은 Calico 설정을 그대로 두고 리눅스에서 별도로 재현했어요.</p>
 
 <p><b>이 글에서 다룰 것</b><br>
-&middot; 노드 NIC는 1500인데 파드 eth0는 왜 1480일까?<br>
+&middot; 노드의 네트워크 인터페이스(NIC)는 MTU가 1500인데 파드의 eth0는 왜 1480일까?<br>
 &middot; ping에 준 1452와 화면에 나오는 1460·1480은 무엇이 다를까?<br>
 &middot; TCP 연결은 됐는데 업로드만 멈출 수도 있을까?<br>
 &middot; ICMP 오류 메시지를 받으면 패킷 크기와 커널이 아는 경로 정보는 어떻게 달라질까?</p>
 
-<h2>1. 파드의 MTU는 노드 NIC의 1500에서 IPIP 헤더 20바이트를 뺀 값이다</h2>
-<p>51·52편에서 따라가 본 장치들을 이번에는 MTU를 놓고 비교해 봤어요. worker1에서 노드 NIC인 eth0의 MTU는 1500이었고, IPIP 터널 장치인 tunl0와 임시로 띄운 파드의 eth0는 둘 다 1480이었어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: MTU</div>인터페이스가 한 번에 내보낼 수 있는 IP 패킷의 최대 크기예요. 이 글에 나오는 Ethernet MTU 1500은 IP 헤더와 그 안의 데이터를 합친 크기이고, Ethernet 헤더는 들어가지 않아요.</div>
-<p>IPIP를 쓰면 원본 IP 패킷 바깥에 IPv4 헤더가 하나 더 붙어요. 옵션이 없으면 이 헤더가 20바이트라서, 안쪽 IP 패킷이 1480이면 바깥 IP 패킷은 1500이 돼요. <a href="https://docs.tigera.io/calico/latest/networking/configuring/mtu">Calico 3.33의 MTU 표</a>에 나온 값과도 맞아요. 같은 문서에 IPv4 VXLAN은 50바이트가 더 붙는다고 나오니까, 캡슐화 방식이 바뀌면 이 계산도 달라져요.</p>
+<h2>1. 노드 MTU 1500에서 IPIP 헤더 20바이트를 빼면 파드에 1480바이트가 남아요</h2>
+<p>51·52편에서 살펴본 파드의 eth0와 노드의 eth0는 이름은 같아도 서로 다른 장치예요. worker1에서 <code>ip -d link show eth0</code>로 확인한 MTU는 1500인데, 파드의 네트워크에서 같은 명령을 실행하니 1480이 나왔어요. 노드에서 터널 장치인 <code>tunl0</code>를 조회해도 1480이었고요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: MTU</div>인터페이스가 한 번에 내보낼 수 있는 IP 패킷의 최대 크기예요. 이 글에 나오는 Ethernet MTU 1500은 IP 헤더와 그 뒤에 오는 데이터를 합친 크기예요. Ethernet 헤더는 빼고 계산해요.</div>
+<p>왜 20바이트가 줄었을까요? 이 클러스터에서는 <a href="https://dding-shark.tistory.com/776">52편에서 패킷을 따라가 본 IPIP 방식</a>을 써요. <code>IPv4 IPIP Always</code>로 설정해 둬서 다른 노드로 보낼 때 원래 패킷 바깥에 노드 주소를 담은 IPv4 헤더를 하나 더 붙여요. 옵션이 없으면 이 헤더가 20바이트라 안쪽 패킷이 1480바이트일 때 바깥 패킷이 딱 1500바이트가 돼요.</p>
+<p><a href="https://docs.tigera.io/calico/latest/networking/configuring/mtu">Calico의 캡슐화 방식별 MTU 표</a>를 보면 같은 IPv4라도 VXLAN 방식으로 감쌀 때는 50바이트가 더 필요해요. 노드의 MTU가 같아도 어떤 방식으로 감싸느냐에 따라 파드에서 보낼 수 있는 크기가 달라져요.</p>
 <div class="obsv-fig"><svg class="fm" viewBox="0 0 700 294" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="ping 데이터 1452에 ICMP 헤더 8을 더하면 1460, 안쪽 IP 헤더 20을 더하면 파드 MTU와 같은 1480, 바깥 IP 헤더 20까지 더하면 노드 NIC의 MTU와 같은 1500바이트가 된다">
 <text x="350" y="34" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="23" fill="#3d3a34">IPIP로 감싼 ping 패킷의 크기 (바이트, IP 옵션 없음)</text>
 <g class="fm-1"><path d="M268 65 C400 62 540 67 668 64 L669 144 C540 147 400 143 269 145 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linejoin="round"/><g font-family="'Nanum Pen Script',cursive" font-size="22" fill="#3d3a34" text-anchor="middle"><text x="468" y="98">ping 데이터</text><text x="468" y="127">1452</text></g></g>
@@ -134,25 +135,30 @@
 <text x="350" y="286" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="18" fill="#8a8272">헤더 칸은 알아보기 쉽게 넓혀 그렸고, Ethernet 헤더는 넣지 않았어요</text>
 </svg></div>
 <p class="obsv-figcap">그림 1. ping에 주는 데이터 크기에 헤더를 더해야 인터페이스의 MTU와 비교할 수 있어요.</p>
-<p>다만 노드 NIC의 MTU가 1500이라고 해서 경로 전체가 1500을 지원한다는 보장은 없어요. 중간 네트워크에 더 작은 구간이 있을 수도 있으니까, 이번 두 파드 사이에서는 안쪽 패킷이 1480바이트인 ping을 실제로 보내서 응답이 돌아오는지까지 확인했어요.</p>
+<p>다만 노드 NIC의 MTU가 1500이라고 해서 경로 전체가 1500을 지원한다는 보장은 없어요. 경로 중간에 MTU가 더 작은 구간이 있을 수도 있어요. 그래서 안쪽 IP 패킷의 크기가 1480바이트가 되도록 한쪽 파드에서 다른 쪽 파드로 ping을 보내 응답이 오는지 확인했어요.</p>
 
-<h2>2. 1453바이트 ping은 출발지에서 거절됐다</h2>
-<p>worker1과 worker2에 임시 pause 파드를 하나씩 띄웠어요. worker1에서 컨테이너의 PID를 찾은 다음, <code>nsenter -t "$PID" -n</code>으로 그 파드의 네트워크 네임스페이스(netns, 51편)에 들어가서 노드에 깔린 iputils ping을 실행했어요. 이렇게 하면 이미지에 ping을 설치하지 않아도 파드와 같은 네트워크에서 잴 수 있어요. 컨테이너가 다시 만들어지면 PID도 다시 찾아야 해요.</p>
+<h2>2. ping 데이터를 1453바이트로 늘리자 출발지에서 막혔어요</h2>
+<p>두 실험에 쓴 자료는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/calico-51-56/53">53편 실습 디렉터리</a>에 모아 뒀어요. 파드 설정 파일인 <code>pods.json</code>과 실행 스크립트, 출력, 패킷 캡처 파일(pcap)이 있어요. 먼저 <code>06-ping-1452.txt</code>와 <code>06-ping-1453.txt</code>에서 응답과 오류를 비교해 보세요.</p>
+<p>다음으로 <code>07-isolated-pmtud.txt</code>에서 ICMP 오류를 막았을 때와 다시 허용했을 때의 업로드 결과를 비교해 보세요. 차단했을 때 같은 데이터를 다시 보냈는지는 <code>blocked-packets.txt</code>에서, 허용한 뒤 패킷 크기를 줄였는지는 <code>allowed-packets.txt</code>에서 확인할 수 있어요.</p>
+<p>실습 스크립트를 그대로 실행하려면 Lima 외에 <code>lab</code>이라는 도구가 필요해요. 이 도구로 호스트에서 <code>kubectl</code>을 실행하고, worker1에는 SSH로 접속해요. SSH는 다른 컴퓨터에 원격으로 접속해 명령을 실행할 때 통신 내용을 암호화해 줘요. 실습 디렉터리에는 이 도구가 없어요. 같은 환경을 갖췄다면 원래 기록을 덮어쓰지 않도록 디렉터리를 복사하고 복사본의 <code>run-experiment.py</code>에서 <code>LAB</code>을 도구 경로로 바꾸세요. 호스트에서 복사한 디렉터리로 이동해 <code style="overflow-wrap:anywhere">python3 run-experiment.py</code>를 실행하면 두 실험이 차례로 끝나고 실습용 파드와 네트워크 네임스페이스도 지워져요. 아래는 스크립트가 실행한 명령 중 일부예요.</p>
+<p>스크립트는 <code>calico-blog-53</code> 네임스페이스에 출발지 파드 <code>source</code>와 목적지 파드 <code>target</code>을 만들어요. 각각 <code>k8s-worker1</code>과 <code>k8s-worker2</code>에 배치하는데, <code>imagePullPolicy</code>가 <code>Never</code>라 두 노드에 <code style="overflow-wrap:anywhere">registry.k8s.io/pause:3.10.2</code> 이미지가 미리 있어야 해요.</p>
+<p>아래는 두 파드가 Ready 상태가 된 뒤 worker1에서 실행한 명령이에요. <code>DEST</code>에는 target의 <code>status.podIP</code>를 넣어요. source의 <code style="overflow-wrap:anywhere">status.containerStatuses[0].containerID</code>에서 앞에 붙은 <code>containerd://</code>를 떼고 나머지 값을 <code>sudo crictl inspect</code>에 넘기세요. 출력의 <code>info.pid</code>에 나오는 프로세스 번호를 <code>PID</code>에 넣으면 돼요. 컨테이너를 다시 만들었다면 이 번호도 다시 조회해야 해요.</p>
+<p><code>nsenter -t "$PID" -n</code>으로 파드의 네트워크 설정을 따로 관리하는 공간(네트워크 네임스페이스, netns)에 들어가요. <a href="https://dding-shark.tistory.com/775">51편</a>에서처럼 네트워크만 옮겨 가면 파드에 ping을 설치하지 않고도 노드의 iputils ping을 쓸 수 있어요.</p>
 <div class="obsv-code"># worker1에서 실행. PID와 DEST는 이번에 만든 파드에서 조회한 값
 sudo nsenter -t "$PID" -n ping -4 -n -c 2 -W 1 -M do -s 1452 "$DEST"
 sudo nsenter -t "$PID" -n ping -4 -n -c 2 -W 1 -M do -s 1453 "$DEST"
 
 # 1452: 2 packets transmitted, 2 received, 0% packet loss
 # 1453: ping: local error: message too long, mtu=1480</div>
-<p>첫 명령으로 보낸 ping은 두 번 다 응답이 왔어요. 두 번째 명령에 나온 <code>local error</code>는 패킷이 너무 커서 출발지 커널이 보내지 않았다는 뜻이에요. 그러니 상대 노드의 정책이나 BGP 상태부터 의심할 일은 아니었어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: DF와 ping -M do</div>DF는 IPv4 패킷을 중간에서 조각내지 말라는 플래그예요. iputils ping에 <code>-M do</code>를 주면 DF를 켜고 커널의 경로 MTU 검사도 받아요. 그래서 커널이 이미 아는 한도를 넘기면 보내기 전에 거절될 수 있어요. 자세한 옵션은 <a href="https://man7.org/linux/man-pages/man8/ping.8.html">ping 매뉴얼</a>에 나와요.</div>
+<p>첫 명령은 두 번 다 응답이 왔어요. 두 번째 결과에서는 패킷 손실률보다 <code>local error</code>를 먼저 봐야 해요. 출발지 커널이 크기를 검사한 뒤 패킷을 아예 보내지 않았어요. 그래서 상대 노드의 정책이나 노드 사이에 경로를 알리는 BGP 상태부터 의심할 일은 아니었어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: DF와 ping -M do</div>DF는 IPv4 패킷을 중간에서 조각내지 말라는 플래그예요. iputils ping에 <code>-M do</code>를 주면 DF를 켜고 커널의 경로 MTU 검사도 받아요. 그래서 커널은 이미 알아낸 경로 MTU보다 큰 패킷의 전송을 거부할 수 있어요. 자세한 옵션은 <a href="https://man7.org/linux/man-pages/man8/ping.8.html">ping 매뉴얼</a>에 나와요.</div>
 <p><code>-s</code>에 주는 값은 ICMP 데이터 크기예요. IPv4 옵션이 없으면 1452 + ICMP 헤더 8 + IPv4 헤더 20 = 1480이 돼요. 응답 줄에 찍힌 <code>1460 bytes</code>는 데이터에 ICMP 헤더까지만 더한 크기고요. 여기서 MTU와 비교할 숫자는 1480이에요. 1460이나 1452를 MTU로 읽으면 계산이 20바이트나 28바이트씩 어긋나요.</p>
 <p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-53/mtu-boundary.png" alt="실제 Calico 파드에서 ping 데이터 1452는 두 번 응답하고 1453은 local message too long mtu 1480으로 실패한 저장 출력" style="max-width:100%"></p>
 <p class="obsv-figcap">실행 기록 1. 저장해 둔 두 명령의 출력을 이미지로 만들었어요. 상대 파드의 IP만 자리표시자로 바꿨어요.</p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 이 결과로 모든 MTU 장애를 설명할 수는 없어요</div>이 클러스터의 tunl0에는 <code>nopmtudisc</code>라는 옵션이 붙어 있었어요(PMTUD는 3절에서 설명할게요). 안쪽 ping에 DF를 켰더라도 터널에서 덧붙인 바깥 IP 헤더에까지 DF가 켜져 있다고 보면 안 돼요. 여기서는 출발지의 한도가 얼마인지, 그 크기로 보낸 ping에 응답이 잘 오는지까지 확인했어요. Calico 터널이 지나가는 노드 쪽 네트워크에 MTU 장애를 일부러 내고 바깥 패킷이 어떻게 조각나는지 보는 실험은 하지 않았어요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이 결과로 모든 MTU 장애를 설명할 수는 없어요</div>이 클러스터의 tunl0에는 터널 경로의 MTU를 알아내는 기능(PMTUD)을 끄는 <a href="https://man7.org/linux/man-pages/man8/ip-tunnel.8.html"><code>nopmtudisc</code> 옵션</a>이 붙어 있었어요. PMTUD가 어떻게 동작하는지는 3절에서 살펴볼게요. 안쪽 ping에 DF를 켰더라도 터널에서 덧붙인 바깥 IP 헤더에까지 DF가 켜져 있다고 보면 안 돼요. 여기서는 출발지의 한도가 얼마인지, 그 크기로 보낸 ping에 응답이 잘 오는지까지 확인했어요. Calico 터널이 지나가는 노드 쪽 네트워크에 MTU 장애를 일부러 내고 바깥 패킷이 어떻게 조각나는지 보는 실험은 하지 않았어요.</div>
 
-<h2>3. 출발지는 1500인데 중간 경로만 1300이면 어떻게 될까</h2>
-<p>패킷이 출발지에서는 잘 나갔는데 가는 길에 막히는 상황을 보려면, 경로 중간에 출발지 인터페이스보다 MTU가 작은 구간이 있어야 해요. 그래서 worker1 안에 <code>cb53-src</code>, <code>cb53-rtr</code>, <code>cb53-dst</code>라는 리눅스 네트워크 네임스페이스를 새로 만들고 가상 네트워크 장치인 veth 두 쌍으로 이었어요. 클러스터 밖으로는 연결되지 않는 실험 전용 경로예요.</p>
+<h2>3. 양 끝의 MTU가 1500이어도 DF를 켠 패킷이 1300바이트보다 크면 라우터에서 막혀요</h2>
+<p>이번에는 출발지 검사를 통과한 패킷이 중간에서 막히도록 경로를 만들었어요. worker1에서 관리자 권한으로 실행한 <code>isolated-pmtud.sh</code>를 보면 출발지(<code>cb53-src</code>), 라우터(<code>cb53-rtr</code>), 목적지(<code>cb53-dst</code>)에 각각 netns를 하나씩 만들어요. 가상 네트워크 장치인 veth 두 쌍으로 세 곳을 잇고 외부로 나가는 경로는 두지 않았어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: PMTUD</div>경로를 지나갈 수 있는 패킷 크기를 알아내는 과정이에요(Path MTU Discovery). IPv4의 전통적인 방식에서는 DF가 켜진 패킷을 넘기지 못한 라우터가 ICMP 오류로 다음 구간의 MTU를 알려 줘요. 보내는 쪽이 이 오류를 받고 패킷 크기를 줄이는 방법은 <a href="https://www.rfc-editor.org/rfc/rfc1191">RFC 1191</a>에 나와요.</div>
 <p>양 끝 인터페이스의 MTU는 1500이고, 라우터에서 목적지 쪽으로 나가는 인터페이스만 1300이에요. 라우터가 패킷을 넘겨주도록 IP forwarding도 켰어요. 이런 설정은 새로 만든 netns 안에서만 바꿨고, 같은 노드에 있는 기존 Calico의 인터페이스와 경로, 정책은 그대로 뒀어요.</p>
 <div class="obsv-fig"><svg class="fm" viewBox="0 0 700 262" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="출발지와 목적지의 MTU는 1500이고 라우터에서 목적지 쪽으로 나가는 인터페이스만 1300인 실험 경로. DF를 켠 1500바이트 패킷은 라우터에서 막히고, 라우터는 ICMP 3/4로 다음 구간의 MTU 1300을 출발지에 알려 준다">
@@ -172,13 +178,15 @@ sudo nsenter -t "$PID" -n ping -4 -n -c 2 -W 1 -M do -s 1453 "$DEST"
 <circle class="fm-mo k8s53b-dot" r="6.5" fill="#b3502f"/>
 <text class="k8s53b-end" x="350" y="247" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="22" fill="#3d3a34">이 ICMP를 막았을 때와 허용했을 때의 업로드를 비교했어요</text>
 </svg></div>
-<p class="obsv-figcap">그림 2. 양 끝의 MTU가 같아도 경로 중간에는 더 작은 구간이 있을 수 있어요.</p>
+<p class="obsv-figcap">그림 2. 양 끝의 MTU가 같아도 중간에 MTU가 더 작은 구간이 있을 수 있어요.</p>
 <p>목적지에는 요청 본문을 다 읽고 나서 몇 바이트를 받았는지 답하는 HTTP 서버를 띄웠어요. 출발지에서는 65,536바이트(64KiB) 파일을 POST로 보냈는데, ICMP를 막았을 때도 허용했을 때도 같은 파일을 썼어요.</p>
 
-<h2>4. ICMP 오류를 막았더니 연결은 되는데 큰 패킷만 재전송됐다</h2>
-<p>먼저 라우터가 내보내는 ICMP Destination Unreachable 가운데 code 4만 막았어요. 패킷이 너무 커서 넘기지 못했다고 알려 주는 메시지인데, type 3에 code 4라서 그림 2와 아래 명령에는 3/4로 적혀 있어요. 다른 ICMP나 TCP는 막지 않았어요. ping을 보내 보니 데이터가 100바이트일 때는 응답이 왔고 1400바이트일 때는 오지 않았어요. TCP도 처음에는 문제가 없었어요. 출발지에서 캡처한 걸 보면 SYN, SYN-ACK, ACK가 다 있었고, 154바이트짜리 짧은 HTTP 요청 헤더를 보냈을 때도 ACK가 돌아왔어요.</p>
-<p>멈춘 건 그 뒤에 길이가 1500인 IP 패킷으로 본문을 보내면서부터예요. 같은 TCP 시퀀스 번호 구간 <code>4286112550:4286113998</code>이 처음 나온 때를 기준으로 약 0.21초, 0.62초, 1.43초, 3.10초 뒤에 다시 나왔고, 결국 curl에 정해 둔 4초 제한에 걸려 끝났어요. 출발지 캡처에는 MTU를 알려 주는 ICMP가 없었어요. 라우터의 DROP 규칙 카운터는 16패킷이었는데, 앞서 보낸 큰 ping도 여기에 포함돼요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: MSS</div>TCP는 데이터를 세그먼트로 나눠 보내요. 이때 세그먼트 하나에 데이터를 얼마까지 담아도 받을 수 있는지 연결을 시작하면서 상대에게 알리는데, 그 값이 MSS예요. 경로 전체에서 가장 작은 MTU까지 미리 확인하고 정한 값은 아니에요. 이번에도 양쪽 SYN의 MSS는 1460이었지만 중간 경로의 MTU는 1300이었어요.</div>
+<h2>4. ICMP 오류를 막으니 TCP 연결을 맺고도 큰 패킷을 거듭 보냈어요</h2>
+<p>DF가 켜진 IPv4 패킷이 다음 구간의 MTU보다 크면 라우터는 패킷을 조각내서 보낼 수 없어요. 이때 라우터가 출발지에 보내는 ICMP 오류는 Destination Unreachable(type 3) 중에서도 code 4예요. 이번에는 이 오류만 골라 막았어요. 그림 2와 아래 명령의 <code>3/4</code>가 이 조합이에요. 다른 ICMP 메시지나 TCP 패킷은 막지 않았어요.</p>
+<p>ping 데이터가 100바이트일 때는 답이 왔지만 1400바이트일 때는 오지 않았어요. 그럼 TCP 연결은 어땠을까요? 출발지에서 캡처한 패킷을 보니 연결을 맺을 때 주고받는 SYN, SYN-ACK, ACK가 차례로 찍혔어요. 154바이트짜리 HTTP 요청 헤더를 보낸 뒤에도 잘 받았다는 응답(ACK)이 왔어요.</p>
+<p>그 뒤 1500바이트짜리 IP 패킷으로 본문을 보내기 시작하자 업로드가 멈췄어요. TCP는 보낼 데이터의 각 바이트에 순서대로 번호를 붙여요. 그래서 캡처에 같은 시퀀스 번호 범위가 다시 찍히면 같은 데이터를 재전송한 걸 알 수 있어요. 시퀀스 번호 범위가 <code>4286112550:4286113998</code>인 패킷이 네 번 더 찍혔어요. 처음 전송한 시점부터 각각 약 0.21초, 0.62초, 1.43초, 3.10초가 지난 뒤였어요. 결국 curl에 설정한 4초가 지나 전송이 끝났어요.</p>
+<p>출발지 캡처에는 MTU를 알려 주는 ICMP가 없었어요. 라우터의 DROP 규칙 카운터는 16패킷이었는데, 앞서 보낸 큰 ping도 여기에 포함돼요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: MSS</div>TCP는 데이터를 세그먼트로 나눠 보내요. 연결을 맺을 때 양쪽은 세그먼트 하나로 각각 몇 바이트까지 받을 수 있는지 서로 알려 줘요. 이때 알리는 데이터의 최대 크기가 MSS예요. 경로 전체에서 가장 작은 MTU까지 미리 확인하고 정한 값은 아니에요. 이번에도 양쪽 SYN의 MSS는 1460이었지만 중간 경로의 MTU는 1300이었어요.</div>
 <div class="obsv-code"># 격리 라우터의 netns 안에서만 실행
 sudo ip netns exec cb53-rtr iptables -A OUTPUT -p icmp --icmp-type 3/4 -j DROP
 
@@ -188,12 +196,12 @@ http=000 uploaded=65536 total=4.002032
 # ICMP 차단 규칙의 실제 카운터: 큰 ping과 TCP 실험을 함께 센 값
 16  9216 DROP  ...  icmptype 3 code 4</div>
 <p>종료 코드 28은 curl의 시간 제한에 걸렸다는 뜻이에요. 4초는 이번 실험에서 지켜보려고 정한 시간이지, TCP가 포기하는 시간은 아니에요. 연결도 되고 작은 패킷도 잘 가는데 그 뒤에 큰 데이터를 보내면 문제가 드러나는 상황은 <a href="https://www.rfc-editor.org/rfc/rfc2923.html">RFC 2923의 PMTUD black hole 설명</a>에도 나와요.</p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ uploaded=65536이 나와도 서버가 다 받은 건 아니에요</div>curl에 찍힌 업로드 수치만 보고 상대 애플리케이션이 본문을 다 받았다고 판단하면 안 돼요. ICMP를 막은 이 실행에서는 65536이 찍혔는데도 HTTP 응답이 오지 않았어요. 서버가 다 받았는지는 본문을 끝까지 읽고 돌려주는 <code>received=65536</code>과 HTTP 200이 나오는지로 따로 판단했어요.</div>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ uploaded=65536이 나와도 서버가 다 받은 건 아니에요</div>curl에 찍힌 업로드 수치만 보고 상대 애플리케이션이 본문을 다 받았다고 판단하면 안 돼요. ICMP 오류를 막고 파일을 올려 봤을 때는 65536이 찍혔는데도 HTTP 응답이 오지 않았어요. 서버가 본문을 끝까지 읽었는지 확인하려고 응답 본문에 <code>received=65536</code>이 찍히고 HTTP 상태 코드도 200인지 봤어요.</div>
 
-<h2>5. ICMP만 허용하자 경로 MTU 1300을 알아내고 업로드가 완료됐다</h2>
-<p>인터페이스 MTU와 경로는 그대로 두고 방금 넣은 DROP 규칙만 지웠어요. 새로 맺은 연결에서도 SYN에 적힌 MSS는 여전히 1460이었어요. 그런데 이번에는 큰 패킷을 보내자 출발지 캡처에 <code>need to frag (mtu 1300)</code>이 나타났고, 이어서 IP 길이가 1300인 TCP 패킷이 나갔어요.</p>
-<p>이 패킷에 담긴 TCP 데이터는 1248바이트였어요. 이번 연결은 TCP timestamp 옵션을 써서 IPv4 헤더 20 + TCP 헤더와 옵션 32 + 데이터 1248 = 1300이 됐어요. SYN에 적힌 MSS가 1460이라서 안 맞아 보이지만, MSS는 연결을 시작할 때 알린 값이고 실제 데이터는 그 뒤에 ICMP 오류를 받고 1248바이트로 줄인 거예요.</p>
-<div class="obsv-fig"><svg class="fm fm-long" viewBox="0 0 700 350" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="ICMP를 막으면 같은 1500바이트 패킷을 0.21초, 0.62초, 1.43초, 3.10초 뒤에 재전송하다가 4초 제한에 걸려 끝나고, 허용하면 MTU 1300을 알려 주는 ICMP 오류를 받아 패킷을 1300바이트로 줄이고 업로드가 완료된다">
+<h2>5. ICMP 오류를 받자 패킷을 1300바이트로 줄여 업로드를 마쳤어요</h2>
+<p>인터페이스 MTU와 경로는 그대로 두고 방금 넣은 DROP 규칙만 지웠어요. 새로 맺은 연결에서도 SYN에 적힌 MSS는 여전히 1460이었어요. 그런데 이번에는 큰 패킷을 보내자 출발지 캡처에 <code style="overflow-wrap:anywhere">need to frag (mtu 1300)</code>이 나타났고, 이어서 IP 길이가 1300인 TCP 패킷이 나갔어요.</p>
+<p>처음에 MSS를 1460으로 알렸는데 왜 이번 패킷에는 TCP 데이터가 1248바이트만 들었을까요? 보내는 쪽에서 새로 알아낸 1300바이트 안에 헤더까지 담아야 하거든요. 이번 연결에서는 TCP에 timestamp 옵션을 썼어요. IPv4 헤더 20바이트와 옵션을 포함한 TCP 헤더 32바이트를 빼면 데이터가 들어갈 자리는 1248바이트예요.</p>
+<div class="obsv-fig"><svg class="fm fm-long" viewBox="0 0 700 350" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="ICMP를 막으면 같은 데이터를 1500바이트 패킷에 담아 0.21초, 0.62초, 1.43초, 3.10초 뒤에 재전송하다가 4초 제한에 걸려 끝나고, 허용하면 MTU 1300을 알려 주는 ICMP 오류를 받아 패킷을 1300바이트로 줄이고 업로드가 완료된다">
 <defs><marker id="k53-step-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1.5 Q5 3 8.5 5 Q5 7 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.5"/></marker></defs>
 <path d="M29 15 C190 12 499 18 670 14 L670 163 C500 166 188 161 30 165 Z" fill="#fbeee7" stroke="#b3502f" stroke-width="2.2"/>
 <g font-family="'Nanum Pen Script',cursive" font-size="23"><text x="51" y="45" fill="#b3502f">ICMP 차단</text><text x="143" y="45" font-size="21" fill="#3d3a34">TCP 연결은 됐는데 1500바이트 패킷에는 응답이 없었어요</text></g>
@@ -204,7 +212,7 @@ http=000 uploaded=65536 total=4.002032
 <g class="k8s53c-r3"><path d="M260.2 101 C267.2 100 274.2 102 280.2 101 L280.2 116 C274.2 117 267.2 115 260.2 116 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2" stroke-linejoin="round"/><path d="M270.2 122 L270.2 130" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round"/><text x="270.2" y="147" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">1.43</text></g>
 <g class="k8s53c-r4"><path d="M494 101 C501 100 508 102 514 101 L514 116 C508 117 501 115 494 116 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2" stroke-linejoin="round"/><path d="M504 122 L504 130" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round"/><text x="504" y="147" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">3.10</text></g>
 <text class="k8s53c-r0" x="70" y="92" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="18" fill="#3d6591">처음</text>
-<g class="k8s53c-r4"><path d="M99.4 93 L99.4 86 C230 84 370 88 504 86 L504 93" fill="none" stroke="#e5a33c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><text x="301" y="79" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="20" fill="#a86b12">같은 패킷을 네 번 재전송</text></g>
+<g class="k8s53c-r4"><path d="M99.4 93 L99.4 86 C230 84 370 88 504 86 L504 93" fill="none" stroke="#e5a33c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><text x="301" y="79" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="20" fill="#a86b12">같은 데이터를 네 번 재전송</text></g>
 <g class="k8s53c-to"><path d="M630 98 C631 108 629 120 630 131" fill="none" stroke="#b3502f" stroke-width="3" stroke-linecap="round"/><text x="630" y="147" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#b3502f">4초</text><text x="655" y="88" text-anchor="end" font-family="'Nanum Pen Script',cursive" font-size="20" fill="#b3502f">curl 시간 초과</text></g>
 <path class="fm-mo k8s53c-now" d="M70 96 C71 106 69 120 70 132" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
 <g class="k8s53c-s0"><path d="M29 186 C190 184 502 189 670 185 L669 311 C501 314 189 309 30 312 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.2"/><g font-family="'Nanum Pen Script',cursive" font-size="23"><text x="51" y="216" fill="#2e6b41">ICMP 허용</text><text x="143" y="216" font-size="21" fill="#3d3a34">경로 MTU를 알아내고 패킷 크기를 줄였어요</text></g></g>
@@ -215,20 +223,23 @@ http=000 uploaded=65536 total=4.002032
 <text x="350" y="339" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="20" fill="#8a8272">중간 구간의 MTU는 두 번 다 1300이고, ICMP 오류 메시지만 막거나 허용했어요</text>
 </svg></div>
 <p class="obsv-figcap">그림 3. 똑같이 MTU가 1300인 구간을 지나는데, ICMP 오류 메시지를 받는지에 따라 결과가 달랐어요.</p>
-<p>서버는 <code>received=65536</code>을 돌려줬고, curl은 HTTP 200을 받고 종료 코드 0으로 끝났어요. 출발지에서 <code>ip route get 198.51.100.2</code>를 실행해 보니 <code>cache expires 599sec mtu 1300</code>이 나왔어요. 그 뒤에 보낸 ping은 데이터 1272바이트일 때 성공했고, 1273바이트일 때는 로컬 MTU 1300 검사에 걸려 거절됐어요. 이제는 출발지 커널도 이 경로의 한도가 더 작다는 걸 알고 있었어요.</p>
+<p>서버는 <code>received=65536</code>을 돌려줬고, curl은 HTTP 200을 받고 종료 코드 0으로 끝났어요. 출발지에서 <code style="overflow-wrap:anywhere">ip route get 198.51.100.2</code>를 실행해 보니 <code style="overflow-wrap:anywhere">cache expires 599sec mtu 1300</code>이 나왔어요. 출발지 커널이 이 경로의 MTU를 1300바이트로 기억하고 있는 거예요.</p>
+<p>그 뒤에 ping 데이터를 1272바이트로 설정했을 때는 답이 왔지만 1273바이트로 늘리자 출발지 커널이 전송을 거절했어요. 헤더까지 더하면 패킷 크기가 경로 MTU를 넘거든요.</p>
 <p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-53/pmtud-feedback.png" alt="격리 경로에서 ICMP3/4 차단 시 curl4초timeout, 규칙삭제 후 received65536 HTTP200으로 성공한 저장 출력" style="max-width:100%"></p>
 <p class="obsv-figcap">실행 기록 2. 저장해 둔 출력에서 ICMP를 막았을 때와 허용했을 때의 결과를 뽑았어요. 카운터 줄은 공백만 정리했어요.</p>
 
-<h2>6. 큰 요청만 멈출 때는 로컬 오류와 라우터의 ICMP, 재전송을 나눠서 본다</h2>
-<p>먼저 파드와 노드의 MTU를 나란히 확인하고, 목적지와 방향, 데이터 크기를 고정해요. 그다음에 출발지에서 <code>message too long</code>이 나왔는지, 중간 라우터의 ICMP가 돌아왔는지, 응답 없이 같은 시퀀스 번호가 재전송되는지를 나눠서 봐요. curl이 멈췄다는 것만으로 MTU가 원인이라고 확정할 수는 없어요.</p>
-<p>반대로 큰 HTTP 응답이 한 번 잘 왔더라도, IP 패킷이 그 크기 그대로 한 번에 전달됐다고 볼 수는 없어요. 애플리케이션이 보낸 본문은 여러 TCP 세그먼트로 나뉘고, 어느 지점에서 캡처하느냐에 따라 세그먼트 여러 개가 하나로 합쳐져 보일 수도 있어요. 그래서 이번 업로드 실험에서는 캡처를 읽기 쉽게 양 끝과 라우터의 veth에서 offload 기능인 TSO·GSO·GRO를 껐어요.</p>
+<h2>6. 출발지에서 바로 거절됐는지, 보낸 뒤에 같은 데이터를 재전송했는지 확인해요</h2>
+<p>curl이 시간 초과로 끝났다는 사실만으로는 MTU 문제인지 알 수 없어요. 먼저 노드와 파드에서 각각 MTU를 확인해요. 목적지와 전송 방향을 정하고 같은 크기의 데이터를 보냈을 때 <code style="overflow-wrap:anywhere">local error: message too long</code>이 뜨면 출발지 커널이 아는 한도와 패킷 크기를 비교해 보세요.</p>
+<p>이미 패킷이 나갔다면 출발지에서 캡처한 기록을 봐요. 라우터에서 MTU를 알리는 ICMP가 돌아왔나요? 오류를 받았다면 그 뒤에 패킷 크기를 줄여 보냈는지 확인해요. ICMP가 보이지 않고 같은 데이터를 계속 재전송하더라도 일반적인 패킷 손실과 구분하기는 어려워요. 같은 경로에서 패킷 크기를 바꿔 가며 특정 크기를 넘을 때마다 실패하는지 살펴보세요. 그 크기를 라우터가 패킷을 내보내는 인터페이스의 MTU와 비교하고, ICMP 차단 규칙의 카운터도 늘어나는지 확인하면 원인을 좁힐 수 있어요.</p>
+<p>반대로 큰 HTTP 응답이 한 번 잘 왔더라도, IP 패킷이 그 크기 그대로 한 번에 전달됐다고 볼 수는 없어요. 애플리케이션이 보낸 본문은 여러 TCP 세그먼트로 나뉘고, 어느 지점에서 캡처하느냐에 따라 세그먼트 여러 개가 하나로 합쳐져 보일 수도 있어요.</p>
+<p>보낼 때 TCP 데이터를 여러 세그먼트로 나누는 일을 네트워크 장치에 맡기는 기능이 TSO예요. 커널이 소프트웨어로 나누는 기능은 GSO이고, 받을 때 여러 패킷을 모아 한꺼번에 처리하는 기능은 GRO예요. 이번 업로드 실험에서는 캡처에서 패킷 크기를 읽기 쉽도록 양 끝과 라우터의 veth에서 <a href="https://docs.kernel.org/6.8/networking/segmentation-offloads.html">이 세 가지 오프로드 기능</a>을 껐어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: offload</div>패킷을 나누거나 합치는 등의 처리를 커널의 다른 단계나 장치에 넘기는 기능이에요. 그래서 실제로 네트워크에 나가는 패킷의 크기와 호스트에서 tcpdump로 본 크기가 다를 수 있어요. 캡처에 큰 패킷이 하나 보인다고 해서 그것만으로 MTU를 넘겼다고 판단하면 안 돼요.</div>
-<p>일부러 고정해 둔 설정이 하나 더 있어요. 출발지 netns의 <code>net.ipv4.tcp_mtu_probing</code>을 0으로 뒀는데, <a href="https://docs.kernel.org/6.8/networking/ip-sysctl.html#tcp-variables">Linux 6.8 문서</a>를 보면 TCP의 Packetization-Layer PMTU 탐색을 끄는 값이에요. 설정이나 구현이 다르면 ICMP를 받지 못해도 이런 탐색으로 맞는 크기를 찾아서 전송을 이어 갈 수 있어요. 그러니 모든 TCP 연결이 이번처럼 실패한다고 볼 수는 없어요.</p>
-<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는 커널이 이미 알아낸 경로 MTU(PMTU)도 확인해요</div>같은 목적지로 반복해서 보내면 커널이 앞서 알아낸 값을 다시 쓸 수 있어요. 정책을 바꾸기 전후를 비교할 때는 새 연결인지, 경로에 <code>mtu</code>가 캐시돼 있는지도 함께 적어 둬요. 이번에는 새로 만든 netns에서 ICMP를 막은 상태부터 재고, 그다음에 같은 경로에서 ICMP만 허용했어요.</div>
-<p>실행 출력과 pcap, 파드 매니페스트, 재현 스크립트는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/calico-51-56/53">53편 실습 디렉터리</a>에 있어요. 실험에 쓴 쿠버네티스 네임스페이스와 netns 세 개는 끝난 뒤에 지웠고, 남아 있지 않은 것까지 확인했어요. 실제 Calico에서 잰 정상 한도와 따로 만든 리눅스 경로에서 재현한 장애는 구분해서 봐 주세요.</p>
+<p>일부러 고정해 둔 설정이 하나 더 있어요. 출발지 netns의 <code style="overflow-wrap:anywhere">net.ipv4.tcp_mtu_probing</code>을 0으로 뒀는데, <a href="https://docs.kernel.org/6.8/networking/ip-sysctl.html#tcp-variables">Linux 6.8 문서</a>를 보면 TCP의 Packetization-Layer PMTU 탐색을 끄는 값이에요. 설정이나 구현이 다르면 ICMP를 받지 못해도 이런 탐색으로 맞는 크기를 찾아서 전송을 이어 갈 수 있어요. 그러니 모든 TCP 연결이 이번처럼 실패한다고 볼 수는 없어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는 커널이 이미 알아낸 경로 MTU(PMTU)도 확인해요</div>같은 목적지로 반복해서 보내면 커널이 앞서 알아낸 값을 다시 쓸 수 있어요. 정책을 바꾸기 전후를 비교할 때는 새 연결인지, 경로에 <code>mtu</code>가 캐시돼 있는지도 함께 적어 둬요. 이번에는 새로 만든 netns에서 ICMP 오류를 막고 먼저 파일을 올려 봤어요. 그다음에는 같은 경로에서 ICMP 오류 차단만 풀고 같은 파일을 다시 올렸어요.</div>
+<p>실험을 마치고 쿠버네티스 네임스페이스와 리눅스 netns 세 개를 지운 뒤 남아 있지 않은 것까지 확인했어요. <a href="https://dding-shark.tistory.com/778">54편에서는 네트워크 정책(NetworkPolicy)을 적용해도 어떤 연결은 왜 계속되는지</a> 살펴볼게요.</p>
 <div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>
-<b>실제 Calico 파드의 한도는 1480바이트였어요. ping 데이터 1452바이트에 ICMP 헤더와 IPv4 헤더를 더하면 이 값이 나와요.</b><br><br>
-따로 만든 경로에서 ICMP 오류 메시지를 막았을 때는 TCP 연결은 됐는데 큰 데이터를 보내다가 멈췄어요. 이 메시지를 허용하자 출발지가 경로 MTU를 알아내서 업로드가 완료됐어요. 출발지에서 거절됐는지 경로 중간에서 실패했는지 구분하려면 패킷 크기와 오류가 난 위치를 보고, ICMP가 돌아왔는지, 재전송이 있었는지도 함께 확인해야 해요.
+<b>실제 Calico 파드에서는 ping 데이터 1452바이트에 ICMP와 IPv4 헤더를 더하니 MTU 1480에 딱 맞았어요. 한 바이트를 더 넣자 출발지 커널이 전송을 거절했어요.</b><br><br>
+따로 만든 경로에서는 TCP 연결을 맺고도 1500바이트짜리 패킷을 거듭 보내다 시간 초과로 끝났어요. 라우터가 보내는 ICMP 오류를 허용하자 출발지에서 패킷을 1300바이트로 줄였고, 이번에는 서버가 본문을 다 읽은 뒤 <code>received=65536</code>과 HTTP 200을 돌려줬어요.
 </div>
 
 </div>
