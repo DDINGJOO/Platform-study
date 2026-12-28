@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
   스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
 ============================================================ -->
-<!-- lead: CPU 3개를 요청한 파드가 Pending에 멈추고 이벤트에 "0/4 nodes are available"이 찍혔어요. 스케줄러가 필터와 스코어로 노드를 고르는 과정을 따라가면서 FailedScheduling 메시지를 읽는 법과 점수가 매겨지는 방식을 정리했어요. -->
+<!-- lead: 파드가 Pending일 때 어느 노드에도 배정되지 않았다면 이벤트에서 FailedScheduling을 찾아보세요. CPU를 3개 요청한 파드와 노드 라벨을 지정한 파드가 왜 같은 상태로 기다렸는지, 후보가 여러 대일 때는 스케줄러가 어떻게 한 대를 골랐는지 살펴봐요. -->
 <!-- tags: kube-scheduler, FailedScheduling, 스케줄러 필터 스코어, nodeAffinity, LeastAllocated, Pending 파드 -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -102,7 +102,7 @@
 @keyframes k8s23c-h6 { 0%, 42% { opacity: 0; } 43%, 48.5% { opacity: 1; } 50%, 100% { opacity: 0; } }
 </style>
 
-<div class="obsv-wrap">
+<div class="obsv-wrap" style="overflow-wrap:anywhere">
 
 <div class="obsv-series">
   <div class="obsv-st">📚 k8s 스터디 · 23편</div>
@@ -113,20 +113,21 @@
   25편. 노드가 죽으면 쿠버네티스는 몇 초 만에 알아채고 파드를 옮길까
 </div>
 
-<p>파드 두 개를 만들고 12초를 기다렸는데 둘 다 Pending이었고 NODE 칸도 &lt;none&gt;이었어요. 하나는 CPU를 3개 요청한 파드였고, 다른 하나는 nodeSelector로 <code style="font-family:Menlo,monospace;font-size:14px;">disktype=ssd</code> 라벨이 붙은 노드에만 가겠다고 적은 파드였어요. CPU 3개짜리 파드의 이벤트에는 이런 줄이 남아 있었어요.</p>
+<p>파드 두 개를 만들고 12초 뒤에 <code style="overflow-wrap:anywhere">kubectl get pods -o wide</code>로 확인해 보니 둘 다 Pending이었어요. <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-phase">Pending은 파드가 만들어졌지만 컨테이너를 아직 다 준비하지 못한 단계</a>예요. 어디서 막혔는지 알아보려면 NODE 칸도 같이 보세요. 이번에는 둘 다 <code>&lt;none&gt;</code>이었어요. 파드를 어느 노드에서 실행할지 정하는 스케줄러가 아직 노드를 고르지 못한 거예요.</p>
+<p>한 파드는 CPU를 3개 요청했어요. 다른 파드에는 <code>nodeSelector</code>로 <code>disktype=ssd</code> 라벨이 붙은 노드에서만 실행하도록 조건을 걸었어요. 쿠버네티스가 파드를 배치하지 못한 이유는 이벤트에 <code>FailedScheduling</code>으로 남아요. CPU를 3개 요청한 파드부터 볼게요.</p>
 <div class="obsv-code">FailedScheduling   0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 Insufficient cpu.
                    preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling.</div>
-<p>&rarr; 노드 네 대를 다 봤는데 이 파드를 놓을 수 있는 노드가 한 대도 없었다고 나와요. 뒤에 이어지는 이유까지 읽을 줄 알면 파드의 요청을 고쳐야 할지 노드의 조건을 고쳐야 할지 가려낼 수 있어요.</p>
-<p>그 무렵 제 메모에는 "스케줄러는 필터, 스코어라는 기술도 있대"라고 적혀 있었어요. 2편에서는 스케줄러가 파드를 돌릴 수 있는 노드만 남기고(필터) 남은 노드에 점수를 매긴다(스코어)는 데까지 보고 넘어갔는데, 이 메시지를 보고 나니 두 단계가 실제로 어떤 순서로 돌고 단계마다 무엇을 보는지 궁금해졌어요. 그래서 스케줄러가 파드 하나를 처리하는 순서를 처음부터 끝까지 따라가 봤어요.</p>
-<p>먼저 위 메시지를 하나하나 끊어 읽고, 그다음에 필터를 통과한 노드가 여럿일 때는 어떤 점수로 하나를 고르는지 실험으로 확인할게요. 클러스터는 지금까지 써 온 실습 환경(Lima VM 4대, kubeadm v1.37.2)이에요. 마스터가 한 대, 워커가 세 대이고 파드에 나눠 줄 수 있는 CPU는 노드마다 2개예요. 실험 스크립트와 출력은 이 시리즈 저장소의 labs/devops/k8s-study/out/에 있고 파일 이름이 23으로 시작해요.</p>
+<p><code>0/4</code>를 보면 노드 네 대 가운데 이 파드를 받을 수 있는 곳이 한 군데도 없어요. 그런데 CPU가 부족하다고 나온 건 세 대예요. 나머지 한 대는 CPU가 충분했을까요?</p>
+<p>그 무렵 제 메모에는 "스케줄러는 필터, 스코어라는 기술도 있대"라고 적혀 있었어요. <a href="https://dding-shark.tistory.com/708">2편</a>에서 본 스케줄러는 먼저 파드를 실행할 수 있는 노드를 추려요(필터). 후보가 여럿이면 그때 점수를 매겨요(스코어). 그런데 앞의 이벤트를 보고 나니 스케줄러가 어떤 순서로 무슨 조건을 검사하는지 궁금해졌어요. 그래서 파드 하나를 배치하는 과정을 처음부터 따라가 봤어요.</p>
+<p>Mac에서 Lima로 리눅스 가상 머신(VM) 4대를 띄웠어요. 쿠버네티스 클러스터를 만들고 노드를 추가할 때 쓰는 도구가 kubeadm인데, 저는 kubeadm v1.37.2로 네 대를 묶어 클러스터를 구성했어요. 한 대는 스케줄러와 API 서버를 띄워 클러스터를 관리하는 마스터로, 나머지 세 대는 실습 파드를 실행할 워커로 썼어요. 노드마다 파드에 나눠 줄 수 있는 CPU는 2개씩이었어요. <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/out">실습 스크립트와 실행 기록</a>은 파일 이름이 23으로 시작해요.</p>
 <p><b>이 글에서 다룰 것</b><br>
-&middot; 스케줄러는 어떤 파드를 맡고 고른 결과는 어디에 남길까?<br>
+&middot; 스케줄러는 어떤 파드를 맡을까? 그 파드를 실행할 노드를 고르면 어디에 기록할까?<br>
 &middot; FailedScheduling 한 줄은 어떻게 끊어 읽을까?<br>
-&middot; 갈 곳이 없던 파드를 스케줄러는 언제 다시 시도할까?<br>
+&middot; 노드를 고르지 못하면 스케줄러는 언제 다시 배치를 시도할까?<br>
 &middot; 필터를 통과한 노드가 여럿이면 점수는 어떻게 매길까?<br>
 &middot; 스케줄러가 보는 CPU와 메모리는 실제 사용량일까?</p>
 
-<h2>1. 스케줄러는 노드를 골라 그 이름을 파드에 적는 일까지만 한다</h2>
+<h2>1. 스케줄러가 노드를 고르면 kubelet이 컨테이너를 띄워요</h2>
 
 <p>노드가 아직 정해지지 않은 파드가 새로 생기면 스케줄러가 맡아서 어느 노드에서 돌릴지 골라요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/">kube-scheduler 문서</a>, "A scheduler watches for newly created Pods that have no Node assigned."). 고른 결과를 API 서버에 알리는 과정은 바인딩(binding)이라고 불러요. 2편에서 봤듯이 바인딩이 끝나면 파드의 <code style="font-family:Menlo,monospace;font-size:14px;">spec.nodeName</code>에 노드 이름이 들어가요.</p>
 <p>스케줄러가 할 일은 여기서 끝나요. 컨테이너를 띄우는 건 그 노드의 kubelet인데, kubelet도 API 서버를 지켜보고 있다가 자기 노드 이름이 적힌 파드가 보이면 일을 시작해요. 둘이 직접 통신하지는 않고 19편에서 본 대로 API 서버만 거쳐요.</p>
@@ -134,12 +135,12 @@
 <div class="obsv-code">kube-scheduler selects a node for the pod in a 2-step operation:
 1. Filtering
 2. Scoring</div>
-<p>&rarr; 필터링에서는 이 파드를 놓을 수 있는(feasible) 노드만 추려 내고, 스코어링에서는 남은 노드에 순위를 매겨서 가장 알맞은 곳을 골라요. 문서에는 점수가 같은 노드가 여럿이면 그중 하나를 무작위로 고른다고 나와 있어요. 놓을 수 있는 노드가 하나도 없으면 파드는 스케줄되지 않은 채(unscheduled) 남는데, 앞에서 본 Pending이 바로 이 상태예요.</p>
+<p>필터링(Filtering)을 거치고 나면 파드를 실행할 수 있는 노드만 남아요. 후보가 여럿이면 스코어링(Scoring) 단계에서 점수를 매겨 최고점을 받은 노드를 골라요. 문서에 따르면 최고점이 같을 때는 그중 하나를 무작위로 골라요. 반대로 후보가 없으면 앞의 두 파드처럼 노드를 배정받지 못한 채 기다려요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 스케줄링 프레임워크와 플러그인</div>
-  스케줄러가 파드 하나를 처리하는 과정은 여러 단계로 나뉘고, 단계마다 코드를 끼워 넣을 수 있는 자리(확장 지점, extension point)가 있어요. 이 구조를 스케줄링 프레임워크라고 하고, 그 자리에 끼우는 코드를 플러그인이라고 해요. 필터 규칙도 점수 규칙도 모두 플러그인으로 되어 있어요. <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/">Scheduling Framework 문서</a>를 보면 이 프레임워크는 v1.19부터 stable이고, 플러그인은 스케줄러 안에 함께 컴파일돼 있어요.
+  CPU가 충분한지 검사하는 코드와 노드에 점수를 매기는 코드는 스케줄러 안에서 서로 다른 시점에 실행돼요. 이렇게 단계마다 필요한 코드를 끼워 넣을 수 있게 만든 구조가 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/">스케줄링 프레임워크</a>예요. 코드를 끼워 넣는 자리를 확장 지점(extension point), 거기서 실행할 코드를 플러그인이라고 불러요. 프레임워크는 v1.19부터 정식 기능(stable)이고 플러그인은 스케줄러와 함께 컴파일돼요.
 </div>
-<p>두 단계라고 했지만 실제로는 그 앞뒤로 단계가 더 있어요. Scheduling Framework 문서에 나온 순서를 그림으로 옮겨 봤어요.</p>
+<p>노드를 고르는 두 단계 앞뒤로는 파드가 차례를 기다리고 배정 결과를 기록하는 과정이 있어요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 460" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="파드는 큐에서 하나씩 나와 스케줄링 사이클에서 노드가 정해지고, 바인딩 사이클에서 그 노드 이름이 API 서버에 기록돼요. 필터를 통과한 노드가 없으면 PostFilter를 거쳐 큐로 돌아가요.">
@@ -238,9 +239,9 @@
 </div>
 <div class="obsv-figcap">그림 1. 필터와 스코어는 스케줄링 사이클 안에 있고 바인딩은 다른 사이클에서 따로 돌아요.</div>
 
-<p>이름이 많아 보이지만 바인딩 사이클로 넘어가기 전까지는 하는 일에 따라 이렇게 묶을 수 있어요.<br>
+<p>파드가 차례를 기다릴 때부터 노드가 정해질 때까지 어떤 플러그인이 언제 실행되는지 볼게요.<br>
 &middot; <b>큐</b>: 파드를 큐에 넣기 전에 PreEnqueue에서 검사하고, 큐에 든 파드의 순서는 QueueSort에서 정해요.<br>
-&middot; <b>필터</b>: PreFilter와 Filter에서 노드를 걸러 내요. Filter에서는 노드마다 필터 플러그인을 정해진 순서로 부르는데, 하나라도 "안 된다"고 하면 그 노드에는 나머지 플러그인을 부르지 않아요.<br>
+&middot; <b>필터</b>: PreFilter와 Filter에서 노드를 걸러 내요. Filter에서는 노드마다 필터 플러그인을 정해진 순서로 실행해요. 노드가 필터 하나라도 통과하지 못하면 스케줄러는 그 노드를 더 검사하지 않아요.<br>
 &middot; <b>통과한 노드가 없을 때</b>: 이때만 PostFilter를 불러요. 문서에 나온 대표적인 예가 선점(preemption)인데, 우선순위가 더 낮은 파드를 내보내서 자리를 만드는 거예요.<br>
 &middot; <b>스코어</b>: PreScore, Score, NormalizeScore를 거치면서 점수를 매겨요.<br>
 &middot; <b>노드를 고른 뒤</b>: 바인딩이 끝나기 전에 Reserve에서 그 노드의 자원을 이 파드 몫으로 잡아 둬요. Permit에서는 바인딩을 허락하거나 미루거나 거절할 수 있어요.</p>
@@ -248,9 +249,10 @@
 <p>그래서 앞 파드의 바인딩이 아직 안 끝났는데 다음 파드의 노드를 고르게 될 수도 있어요. 이때 다음 파드가 같은 자원을 또 차지하지 않도록 미리 잡아 두는 단계가 Reserve예요("It exists to prevent race conditions while the scheduler waits for the bind to succeed.").</p>
 <p><span class="obsv-mark">필터에서는 "이 파드가 갈 수 있는 노드인가"만 보고, 스코어에서는 "갈 수 있는 노드 가운데 어디가 나은가"를 정해요.</span> 맨 앞에서 본 FailedScheduling은 필터에서 노드가 모두 빠지면서 남은 메시지라 점수 이야기는 없어요. 필터 결과가 먼저 나오고 그 뒤에 PostFilter 결과가 이어져요.</p>
 
-<h2>2. FailedScheduling 한 줄은 콜론과 쉼표에서 끊어 읽는다</h2>
+<h2>2. 마스터는 CPU를 검사하기 전에 taint에 걸렸어요</h2>
 
-<p>맨 앞에서 만든 두 파드의 상태와 이벤트예요. 아래쪽에는 worker2에 라벨을 붙인 뒤의 결과도 나오는데 이건 3절에서 볼게요.</p>
+<p>먼저 Mac에서 <a href="https://github.com/DDINGJOO/k8s-playground">k8s-playground</a> 저장소 루트로 이동하세요. 스크립트에서 쓰는 <code>./lab kubectl</code>로 확인할게요. <code style="overflow-wrap:anywhere">./lab kubectl config current-context</code>를 실행해 접속 대상이 실습 클러스터인지 확인하세요. 그런 다음 <code style="overflow-wrap:anywhere">./lab kubectl get nodes -L disktype</code>을 실행해 <code>disktype=ssd</code>인 노드가 없는지 보세요. k8s-worker2에는 disktype 라벨 자체가 없어야 해요. 클러스터 안에서 파드 같은 자원을 구분해 관리하는 공간을 네임스페이스라고 해요. <code style="overflow-wrap:anywhere">./lab kubectl get pods</code>로 지금 쓸 네임스페이스에 filter-cpu3와 filter-nodeselector라는 파드가 없는지도 확인하세요. 스크립트가 끝날 때 파드 두 개와 라벨을 지우거든요.</p>
+<p>저장소 루트에서 두 단계 아래 폴더에 <code style="overflow-wrap:anywhere">23-scheduler-filter.sh</code>를 복사하세요. 예를 들어 루트 아래에 <code>study/out</code>을 만들었다면 그 폴더에서 <code style="overflow-wrap:anywhere">bash 23-scheduler-filter.sh</code>를 실행하면 스크립트가 루트로 돌아가 두 파드를 만들어요. 출력에서 NODE가 <code>&lt;none&gt;</code>인지 확인하고 각 파드의 FailedScheduling을 비교해 보세요. 이어서 worker2에 라벨을 붙인 결과는 3절에서 볼게요.</p>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/23/01-failedscheduling.png" alt="kubectl get pods로 filter-cpu3와 filter-nodeselector가 12초째 Pending이고 NODE가 none인 화면. filter-cpu3 이벤트는 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 Insufficient cpu. preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling. filter-nodeselector 이벤트는 3 node(s) didn't match Pod's node affinity/selector이고 15:05:46에 k8s-worker2에 disktype=ssd 라벨을 붙인 뒤 15:05:56에는 filter-nodeselector가 k8s-worker2에서 Running이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
@@ -267,16 +269,16 @@ preemption: 0/4 nodes are available:           PostFilter(선점)가 다시 따�
 <h3>1 node(s) had untolerated taint(s): 마스터는 taint에서 걸렸다</h3>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: taint와 toleration</div>
-  노드가 파드를 가려 받게 하려면 노드에 taint를 붙이고, 그 노드에도 들어가야 하는 파드에는 그 taint를 허용한다는 toleration을 적어요. effect가 NoSchedule인 taint가 붙은 노드에는 그 taint를 허용하지 않는 파드가 새로 들어갈 수 없어요. kubeadm은 마스터에 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/control-plane:NoSchedule</code>을 붙여요(5편).
+  노드가 파드를 가려 받게 하려면 노드에 taint를 붙이고, 그 노드에도 들어가야 하는 파드에는 그 taint를 허용한다는 toleration을 적어요. effect가 NoSchedule인 taint가 붙은 노드에는 그 taint를 허용하지 않는 파드가 새로 들어갈 수 없어요. kubeadm은 마스터에 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">node-role.kubernetes.io/control-plane:NoSchedule</code>을 붙여요(5편).
 </div>
-<p>24편 실험에서 노드 목록을 taint와 함께 찍어 봤는데, taint가 있는 노드는 k8s-master 하나였어요. 이 파드에는 그 taint를 허용하는 toleration이 없어서 마스터가 TaintToleration 플러그인에서 빠졌어요(플러그인 이름은 <a href="https://kubernetes.io/docs/reference/scheduling/config/#scheduling-plugins">Scheduler Configuration 문서</a>의 기본 플러그인 목록에 나와요). 한 노드에서 플러그인 하나가 "안 된다"고 하면 거기서 멈추니까 CPU는 따져 보지도 않고 빠진 거예요. 그래서 마스터에 이 파드를 받을 만큼 CPU가 있는지는 이 메시지만 봐서는 알 수 없어요.</p>
+<p><a href="https://dding-shark.tistory.com/748">24편 실습</a>에서 노드별로 taint를 확인했을 때는 k8s-master에만 있었어요. 이 파드에는 마스터의 taint를 허용하는 toleration이 없어서 <a href="https://kubernetes.io/docs/reference/scheduling/config/#scheduling-plugins">TaintToleration 플러그인</a>에서 걸렸어요. 마스터는 여기서 검사가 끝나니 CPU가 부족해도 이벤트에 그 이유가 나오지 않아요. 실제로 마스터도 파드에 줄 수 있는 CPU가 2개뿐이었어요.</p>
 
 <h3>3 Insufficient cpu: requests 합이 allocatable을 넘는다</h3>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: requests와 allocatable</div>
   컨테이너마다 "이만큼은 보장해 달라"고 적는 CPU·메모리 양이 requests예요. allocatable은 노드 전체 용량(capacity)에서 시스템 몫을 떼고 파드에 나눠 줄 수 있는 양이에요. 우리 워커의 allocatable은 CPU 2, 메모리 3896020Ki(약 3.7GiB, worker3만 3896016Ki)예요.
 </div>
-<p>워커 세 대는 NodeResourcesFit 플러그인에서 빠졌어요. 노드에 이미 배정된 파드의 requests 합에 새 파드의 requests를 더해서 allocatable을 넘는지 보는 필터예요. 노드마다 allocatable CPU가 2라서 3을 요청한 파드는 빈 노드에도 들어갈 수 없어요.</p>
+<p>워커 세 대에서는 NodeResourcesFit이 기존 파드와 새 파드의 requests를 더해 allocatable과 비교해요. 워커 한 대가 줄 수 있는 CPU는 2개인데 새 파드 하나가 3개를 요청했어요. 워커를 비워도 이 파드는 들어갈 수 없어요.</p>
 
 <h3>preemption: 4 Preemption is not helpful: 다른 파드를 내보내도 자리가 안 생긴다</h3>
 <div class="obsv-term">
@@ -284,42 +286,45 @@ preemption: 0/4 nodes are available:           PostFilter(선점)가 다시 따�
   파드에는 우선순위(priority)가 있는데, 놓을 노드를 찾지 못한 파드가 있으면 스케줄러는 그보다 우선순위가 낮은 파드를 내보내서(evict) 자리를 만들려고 해요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/">Pod Priority and Preemption 문서</a>). 기본 스케줄러에서는 DefaultPreemption 플러그인이 PostFilter 자리에서 이 일을 해요.
 </div>
 <p>필터에서 노드가 모두 빠졌으니 다음은 PostFilter 차례예요. 다른 파드를 내보내면 들어갈 노드가 생기는지 선점 플러그인이 다시 따져 봤는데, 네 노드 모두 소용없다고 나왔어요.</p>
-<p>왜 그런지는 v1.37.2 소스에서 확인했어요. 필터 플러그인이 "안 된다"고 할 때 돌려주는 값은 두 가지예요. 다른 파드가 빠졌을 때 풀릴 수도 있으면 <code style="font-family:Menlo,monospace;font-size:14px;">Unschedulable</code>, 무엇을 내보내도 풀리지 않으면 <code style="font-family:Menlo,monospace;font-size:14px;">UnschedulableAndUnresolvable</code>이에요. 뒤쪽 값이 나온 노드는 선점할 때 건너뛰고 "Preemption is not helpful for scheduling"으로 표시해요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/preemption/preemption.go">preemption.go</a>).</p>
-<p>이번에는 네 노드가 모두 뒤쪽이었어요. 마스터에는 허용하지 않은 taint가 있어서 TaintToleration이 이 값을 돌려줬어요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go">taint_toleration.go</a>). 워커에서는 요청한 CPU 3이 노드의 allocatable 자체보다 커서 NodeResourcesFit이 같은 값을 돌려줬고요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/fit.go">fit.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;">Unresolvable: podRequest.MilliCPU &gt; nodeInfo.GetAllocatable().GetMilliCPU()</code>).</p>
+<p>왜 그런지는 v1.37.2 소스에서 확인했어요. 필터 플러그인이 "안 된다"고 할 때 돌려주는 값은 두 가지예요. 다른 파드를 내보내서 새 파드가 들어갈 자리를 만들 수 있어 보이면 <code style="font-family:Menlo,monospace;font-size:14px;">Unschedulable</code>을 돌려줘요. 어떤 파드를 내보내도 배치할 수 없을 때는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">UnschedulableAndUnresolvable</code>을 돌려줘요. 필터가 이 값을 돌려주면 스케줄러는 그 노드를 선점 후보에서 빼요. 이벤트에는 "Preemption is not helpful for scheduling"이라고 나와요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/preemption/preemption.go">preemption.go</a>).</p>
+<p>이번에는 네 노드 모두에서 필터 플러그인이 <code style="overflow-wrap:anywhere">UnschedulableAndUnresolvable</code>을 돌려줬어요. 마스터에는 허용하지 않은 taint가 있어서 TaintToleration이 이 값을 돌려줬어요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go">taint_toleration.go</a>). 워커에서는 요청한 CPU 3이 노드의 allocatable 자체보다 커서 NodeResourcesFit이 같은 값을 돌려줬고요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/fit.go">fit.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">Unresolvable: podRequest.MilliCPU &gt; nodeInfo.GetAllocatable().GetMilliCPU()</code>).</p>
 <p>nodeSelector 파드(filter-nodeselector)의 메시지는 두 번째 이유만 달라서 "3 node(s) didn't match Pod's node affinity/selector"라고 나와요. nodeSelector를 썼는데 node affinity까지 같이 나오는 건 NodeAffinity 플러그인 하나가 둘을 함께 맡고 있어서예요. node affinity도 노드 라벨로 조건을 적는 방법인데 4절에서 써 볼게요. 이 파드에서도 선점은 소용없다고 나왔어요. 다른 파드를 내보낸다고 노드에 없던 라벨이 생기지는 않으니까요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/nodeaffinity/node_affinity.go">node_affinity.go</a>에서도 UnschedulableAndUnresolvable을 돌려줘요).</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 한 노드에는 처음 걸린 필터의 이유만 적혀요</div>
-  &bull; 노드마다 가장 먼저 걸린 필터 플러그인의 이유만 숫자에 들어가요. 다만 NodeResourcesFit은 CPU와 메모리가 함께 모자라면 두 이유를 모두 적어서(fit.go), 그때는 숫자를 더한 값이 노드 수보다 커져요<br>
+  <div class="obsv-ct">⚠️ 주의: 이벤트에는 노드마다 처음 통과하지 못한 필터가 알려 준 사유만 남아요</div>
+  &bull; 필터 하나에서 사유가 여러 개 나올 수도 있어요. CPU와 메모리가 함께 모자라면 NodeResourcesFit은 두 가지를 다 알려 줘요(fit.go). 이때는 사유별로 노드 수를 더하면 전체 노드 수보다 커져요<br>
   &bull; 그래서 메시지에 나온 문제를 해결해도 그 노드가 다음 필터에서 또 걸릴 수 있어요. 이 파드에 마스터의 taint를 허용하는 toleration을 넣어도 CPU를 3개 요청하는 한 마스터에는 여전히 들어가지 못해요<br>
   &bull; "preemption:" 뒤가 전부 not helpful이면 파드의 우선순위를 높여도 소용없어요. 요청이나 노드 조건부터 고쳐야 해요
 </div>
 
-<h2>3. 조건을 맞춰 주면 스케줄러가 Pending 파드를 다시 시도한다</h2>
+<h2>3. worker2에 라벨을 붙이자 기다리던 파드가 배정됐어요</h2>
 
-<p>이번에는 nodeSelector 파드의 조건을 맞춰 줬어요. 15:05:46에 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl label node k8s-worker2 disktype=ssd</code>로 worker2에 라벨을 붙이고 10초 뒤인 15:05:56에 다시 보니 filter-nodeselector가 이미 worker2에서 Running이었어요(그림 2의 마지막 줄). 이벤트에도 Created와 Started가 이어서 찍혔어요. <span class="obsv-mark">파드를 다시 만들지도 않았고 스케줄러에 따로 시킨 것도 없는데 스케줄러가 스스로 다시 시도한 거예요.</span> 이 라벨은 실험이 끝난 뒤에 지웠어요.</p>
+<p>15:05:46에 <code style="overflow-wrap:anywhere">kubectl label node k8s-worker2 disktype=ssd</code>로 라벨을 붙였어요. 10초 뒤인 15:05:56에 다시 조회했을 때는 그림 2의 마지막 줄처럼 filter-nodeselector가 이미 worker2에서 Running이었어요. 이벤트에도 Created와 Started가 차례로 남았고요. <span class="obsv-mark">파드를 다시 만들지 않아도 스케줄러가 배치를 다시 시도했어요.</span> 실험을 마치고 라벨은 지웠어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 스케줄링 큐</div>
-  아직 노드를 받지 못한 파드는 스케줄러 안의 큐에서 기다려요. 바로 시도할 파드면 active queue에, 실패해서 잠시 기다려야 하면 backoff queue에 들어가요. 조건이 바뀌지 않으면 다시 시도해 봐야 소용없는 파드는 unschedulable Pods 목록에 따로 모아 둬요. 모두 Scheduling Framework 문서의 PreEnqueue·QueueingHint 설명에 나오는 이름이에요.
+  아직 노드를 받지 못한 파드는 스케줄러 안의 큐에서 기다려요. 바로 시도할 파드면 active queue에, 실패해서 잠시 기다려야 하면 backoff queue에 들어가요. 조건이 바뀌어야 배치할 수 있는 파드는 unschedulable Pods 목록에서 따로 기다려요. 모두 Scheduling Framework 문서의 PreEnqueue·QueueingHint 설명에 나오는 이름이에요.
 </div>
-<p>클러스터에 어떤 변화가 생겼을 때 다시 시도해 볼지는 플러그인이 미리 등록해 둬요. 그런 변화가 생길 때마다 QueueingHint라는 콜백이 불리는데, 여기서 이번 변화로 파드를 놓을 노드가 생겼을 수도 있다고 판단하면 그 파드를 active queue나 backoff queue로 다시 올려요(Scheduling Framework 문서, "When the QueueingHint finds that the event might make the Pod schedulable, the Pod is put into the active queue or the backoff queue"). v1.37.2 소스를 보면 NodeAffinity 플러그인은 노드 추가(Add)와 노드 라벨 변경(UpdateNodeLabel)을 등록해 뒀어요(node_affinity.go의 <code style="font-family:Menlo,monospace;font-size:14px;">EventsToRegister</code>). worker2에 라벨을 붙인 게 바로 이 변화였어요.</p>
-<p>실패한 파드를 얼마나 기다렸다가 다시 시도할지는 스케줄러 설정에 있어요. 지금 돌고 있는 스케줄러의 설정을 <code style="font-family:Menlo,monospace;font-size:14px;">/configz</code>에서 읽어 보니(읽는 방법은 4절에 있어요) <code style="font-family:Menlo,monospace;font-size:14px;">podInitialBackoffSeconds: 1</code>, <code style="font-family:Menlo,monospace;font-size:14px;">podMaxBackoffSeconds: 10</code>이었어요. 처음에는 1초를 기다리고, 실패할 때마다 기다리는 시간이 최대 10초까지 늘어나요.</p>
+<p>그럼 스케줄러는 언제 배치를 다시 시도할까요? 플러그인마다 어떤 변화를 지켜볼지 미리 등록해 둬요. v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/nodeaffinity/node_affinity.go">NodeAffinity 코드</a>를 보면 <code>EventsToRegister</code>에 노드 추가(Add)와 라벨 변경(UpdateNodeLabel)이 있어요. worker2에 라벨을 붙이면 두 번째 조건에 해당해요.</p>
+<p>이런 변화가 생기면 스케줄러는 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/#queueinghint">QueueingHint</a>라는 함수를 호출해요. 이제 파드를 배치할 수 있을지 판단해서 가능성이 있으면 바로 시도할 큐나 잠시 기다릴 큐에 파드를 다시 넣어요("When the QueueingHint finds that the event might make the Pod schedulable, the Pod is put into the active queue or the backoff queue").</p>
+<p>파드 배치에 실패하면 곧바로 다시 시도하지 않도록 잠시 기다려요. 이 대기 시간(백오프)은 스케줄러 설정에서 확인할 수 있어요. 당시 스케줄러의 설정을 <code style="font-family:Menlo,monospace;font-size:14px;">/configz</code>에서 읽어 보니(읽는 방법은 4절에 있어요) <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">podInitialBackoffSeconds: 1</code>, <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">podMaxBackoffSeconds: 10</code>이었어요. 백오프는 1초부터 시작해서 배치에 실패할 때마다 최대 10초까지 늘어나요. 배치할 수 없는 파드 목록에서 라벨 변경 같은 계기를 기다리는 시간은 더 길어질 수 있어요. 앞에서 본 10초는 스크립트가 다시 조회하기까지 기다린 시간이라서 실제로 배정까지 몇 초가 걸렸는지는 알 수 없어요.</p>
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는: Pending 파드를 만나면</div>
-  &bull; <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe pod &lt;파드&gt;</code>의 Events나 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get events --field-selector involvedObject.name=&lt;파드&gt;</code>에서 FailedScheduling 메시지를 먼저 봐요<br>
+  &bull; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl describe pod &lt;파드&gt;</code>의 Events나 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get events --field-selector involvedObject.name=&lt;파드&gt;</code>에서 FailedScheduling 메시지를 먼저 봐요<br>
   &bull; 이유 앞의 숫자로 몇 대가 어떤 필터에서 빠졌는지 세고, "preemption:" 뒤가 전부 not helpful인지 확인해요<br>
   &bull; 원인을 고친 뒤에 파드를 지우고 다시 만들 필요는 없어요. 노드 라벨이나 다른 파드처럼 플러그인이 지켜보는 대상이 바뀌면 스케줄러가 다시 시도해요
 </div>
 
-<h2>4. 통과한 노드가 여럿이면 플러그인 점수에 가중치를 곱해 더한다</h2>
+<h2>4. 후보가 여럿이면 플러그인별 점수에 가중치를 곱해 더해요</h2>
 
-<p>앞의 두 파드에서는 점수를 비교할 일이 없었어요. 필터를 통과한 노드가 한 대도 없었고, 라벨을 붙인 뒤에도 worker2 한 대뿐이었거든요. 통과한 노드가 하나면 스케줄러는 점수를 매기지 않고 그 노드를 바로 써요(v1.37.2 schedule_one.go). 그래서 실험 전용 네임스페이스에 파드를 더 띄워서 점수가 실제로 어떻게 매겨지는지 봤어요. 노드 라벨은 새로 붙이지 않고 모든 노드에 원래 있는 <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes.io/hostname</code> 라벨만 썼어요.</p>
-<p>먼저 지금 돌고 있는 스케줄러가 어떤 점수 플러그인에 가중치를 얼마나 주는지 봤어요. 마스터에서 관리자 인증서로 스케줄러의 <code style="font-family:Menlo,monospace;font-size:14px;">https://127.0.0.1:10259/configz</code>를 읽으면 나와요.</p>
+<p>라벨을 붙이자 worker2 한 대만 필터를 통과했어요. <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/schedule_one.go">v1.37.2의 schedule_one.go</a>를 보면 후보가 한 대일 때는 점수를 매기지 않고 바로 골라요. 그래서 이번에는 워커 세 대를 비교할 수 있도록 기존 <code style="overflow-wrap:anywhere">kubernetes.io/hostname</code> 라벨로 선호하는 노드를 지정했어요.</p>
+<p>Mac에서 k8s-playground 저장소 루트로 이동해 <code style="overflow-wrap:anywhere">./lab kubectl get nodes -L kubernetes.io/hostname</code>을 실행하세요. <code>k8s-worker3</code> 행에서 hostname 라벨 값이 노드 이름과 같은지 확인하세요. 스크립트가 배치를 예측할 때는 노드 이름을 비교하지만 실제 파드에는 라벨로 조건을 걸거든요.</p>
+<p>이번에는 CPU를 500m(0.5코어)씩 요청하는 파드 네 개를 만들 거예요. worker3에 CPU가 1500m 이상 2000m 미만 남아 있으면 파드 세 개까지는 들어가지만 네 번째 파드까지 받기에는 CPU가 모자라요. <code style="overflow-wrap:anywhere">./lab kubectl describe nodes</code>를 실행하세요. 노드별로 <code>Allocatable</code>에 나온 CPU 용량에서 <code>Allocated resources</code>에 나온 CPU Requests 값을 빼 보세요. 네 번째 파드를 받을 다른 워커에도 CPU가 500m 이상 남아 있는지 확인하세요.</p>
+<p>이 스크립트는 실습용 네임스페이스 w23을 만들고 마지막에 통째로 지우니 기존에 w23이 없는 실습 클러스터에서 쓰세요. 점수는 Mac에서 Python 3으로 계산해요. 또 <code>./lab ssh master</code>로 마스터에 접속해 sudo를 쓸 수 있어야 해요. 마스터에서 관리자 인증서로 <code>https://127.0.0.1:10259/<wbr>configz</code>를 읽어 스케줄러 설정부터 출력하거든요. 준비가 끝나면 앞의 스크립트와 같은 폴더에 <code>23-scheduler-score.sh</code>를 두고 그 폴더에서 <code style="overflow-wrap:anywhere">bash 23-scheduler-score.sh</code>를 실행하세요.</p>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/23/02-scheduler-profile.png" alt="kube-scheduler의 /configz에서 꺼낸 프로필. default-scheduler, podInitialBackoffSeconds 1, podMaxBackoffSeconds 10. multiPoint 플러그인 가중치는 TaintToleration 3, NodeAffinity 2, NodeResourcesFit 1, PodTopologySpread 2, InterPodAffinity 2, DynamicResources 2, NodeResourcesBalancedAllocation 1, ImageLocality 1이고 NodeResourcesFit의 scoringStrategy는 LeastAllocated(cpu 1, memory 1)이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
 <div class="obsv-figcap">그림 3. 우리 스케줄러가 점수 플러그인마다 주는 가중치예요. NodeResourcesFit은 LeastAllocated 전략을 쓰고 있어요.</div>
 
-<p>가중치는 TaintToleration이 3으로 가장 크고, NodeAffinity·PodTopologySpread·InterPodAffinity·DynamicResources가 2, NodeResourcesFit·NodeResourcesBalancedAllocation·ImageLocality가 1이었어요. v1.37.2 소스의 기본값(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/apis/config/v1/default_plugins.go">default_plugins.go</a>)과 똑같으니, kubeadm이 띄운 스케줄러는 점수 설정을 기본값 그대로 쓰고 있었던 거예요. 플러그인마다 어떤 노드에 점수를 더 주는지는 Scheduler Configuration 문서와 v1.37.2 소스를 보고 아래에 간추렸어요.</p>
+<p>제가 실습할 때 <code>/configz</code>에서 확인한 가중치는 TaintToleration이 3으로 가장 크고, NodeAffinity·PodTopologySpread·InterPodAffinity·DynamicResources가 2, NodeResourcesFit·NodeResourcesBalancedAllocation·ImageLocality가 1이었어요. v1.37.2 소스의 기본값(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/apis/config/v1/default_plugins.go">default_plugins.go</a>)과 똑같으니, kubeadm이 띄운 스케줄러는 점수 설정을 기본값 그대로 쓰고 있었던 거예요. 아래 표에서 TaintToleration은 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">PreferNoSchedule taint</a> 가운데 이 파드가 허용하지 않은 것만 세요. NoSchedule과 달리 이 조건에 걸려도 후보에 남을 수 있어요.</p>
 <div class="obsv-code">플러그인                          가중치  점수를 주는 기준
 TaintToleration                     3     PreferNoSchedule taint를 덜 가진 노드
 NodeAffinity                        2     preferred 규칙의 weight 합이 큰 노드
@@ -328,33 +333,41 @@ InterPodAffinity                    2     파드 간 affinity·anti-affinity 선
 NodeResourcesFit                    1     LeastAllocated: requests가 덜 찬 노드
 NodeResourcesBalancedAllocation     1     CPU와 메모리 requests 비율이 고르게 되는 노드
 ImageLocality                       1     컨테이너 이미지를 이미 가진 노드</div>
+<p>표에서 NodeResourcesBalancedAllocation은 새 파드를 배치하기 전과 후를 비교해요. 노드에서 파드에 나눠 줄 수 있는 CPU와 메모리를 각각 몇 퍼센트씩 요청했는지 보고, 두 비율의 차이가 전보다 더 많이 줄어드는 노드에 높은 점수를 줘요.</p>
 <p>&rarr; 플러그인이 노드마다 점수를 내면 거기에 가중치를 곱해서 모두 더해요. 이렇게 더한 값이 가장 큰 노드가 뽑혀요("The scheduler will then select the node with the highest weighted scores sum."). 가중치를 곱하기 전의 점수는 0~100 안에 들어야 해서, NodeAffinity처럼 처음 낸 점수가 100을 넘을 수 있는 플러그인은 NormalizeScore에서 먼저 범위를 맞춰요. NodeResourcesFit과 NodeResourcesBalancedAllocation은 처음부터 0~100으로 점수를 내니까 이 단계를 건너뛰어요(v1.37.2 framework.go).</p>
-<p>표에 없는 점수 플러그인도 둘 있는데, 이번 실험 파드에서는 노드마다 점수 차이가 나지 않아요. DynamicResources는 ResourceClaim을 쓰는 파드에만 점수를 매기고 claim이 없으면 0을 돌려줘요(v1.37.2 dynamicresources.go). VolumeBinding은 configz에 가중치가 0으로 찍혔지만 실제로는 1이에요. 점수 단계가 있는 플러그인인데 가중치가 비어 있으면(0이면) 스케줄러가 1로 치거든요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/runtime/framework.go">framework.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;">getValidScoreWeights</code>). 이 점수는 v1.37에서 기본으로 켜진 StorageCapacityScoring 기능에서 나오는데, PVC를 쓰는 파드일 때만 노드마다 달라질 수 있고 PVC가 없는 파드라면 모든 노드가 0이에요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/volumebinding/volume_binding.go">volume_binding.go</a>).</p>
+<p>이번 파드는 별도 장치나 저장 공간을 요청하지 않아서 표에서 DynamicResources와 VolumeBinding은 뺐어요.</p>
+<div class="obsv-callout">
+<div class="obsv-ct">장치나 저장 공간을 요청할 때 보는 점수</div>
+<p>GPU 같은 장치를 요청할 때 쓰는 객체가 ResourceClaim이에요. v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go">DynamicResources 코드</a>를 보면 이번처럼 ResourceClaim이 없을 때 점수는 0이에요. 파드에서 쓸 저장 공간을 요청할 때는 PVC(PersistentVolumeClaim)를 써요. 이번 파드는 PVC도 없어서 VolumeBinding 점수 역시 0이에요.</p>
+<p>그런데 VolumeBinding의 가중치는 configz에 0으로 찍혀도 실제 계산에선 1이에요. 점수 단계가 있는 플러그인인데 가중치가 비어 있으면(0이면) 스케줄러가 1로 치거든요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/runtime/framework.go">framework.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;">getValidScoreWeights</code>). 저장 공간에 따라 점수를 매기는 StorageCapacityScoring은 v1.37에서 기본으로 켜져 있어요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/volumebinding/volume_binding.go">volume_binding.go</a>).</p>
+</div>
 
-<h3>선호(preferred): 점수 200을 더 받아도 필터는 못 넘는다</h3>
+<h3>worker3을 선호해도 CPU가 모자라면 다른 노드로 가요</h3>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: node affinity의 required와 preferred</div>
-  node affinity로 조건을 적을 때는 꼭 지켜야 하는 조건인지, 되도록 맞추면 되는 조건인지에 따라 적는 칸이 달라요. <code style="font-family:Menlo,monospace;font-size:14px;">requiredDuringSchedulingIgnoredDuringExecution</code>에 적으면 규칙에 맞는 노드가 없을 때 스케줄하지 않아요(nodeSelector와 같은 역할). <code style="font-family:Menlo,monospace;font-size:14px;">preferredDuringSchedulingIgnoredDuringExecution</code>에 적으면 맞는 노드를 찾아보고 없어도 스케줄해요. preferred 규칙에는 1~100의 weight를 적는데, 노드가 규칙을 만족하면 그 weight가 노드 점수에 더해져요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-affinity">Assigning Pods to Nodes 문서</a>).
+  node affinity로 조건을 적을 때는 꼭 지켜야 하는 조건인지, 되도록 맞추면 되는 조건인지에 따라 적는 칸이 달라요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">requiredDuringSchedulingIgnoredDuringExecution</code>에 적으면 규칙에 맞는 노드가 없을 때 스케줄하지 않아요(nodeSelector와 같은 역할). <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">preferredDuringSchedulingIgnoredDuringExecution</code>에 적으면 맞는 노드를 찾아보고 없어도 스케줄해요. preferred 규칙에는 1~100의 weight를 적는데, 노드가 규칙을 만족하면 그 weight가 노드 점수에 더해져요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-affinity">Assigning Pods to Nodes 문서</a>).
 </div>
-<p>첫 실험에서는 preferred 규칙에 worker3을 weight 100으로 적은 파드 네 개를 하나씩 차례로 만들었어요. CPU 500m(0.5코어)과 메모리 32Mi를 요청하는 pause 컨테이너 파드예요. 매번 파드를 만들기 직전에 노드별 점수를 계산해 두고, 파드가 실제로 간 노드와 나란히 출력했어요. worker3은 원래 CPU requests 합이 350m이라 500m짜리가 세 개까지(350 + 1500 = 1850m) 들어가고, 네 번째부터는 2350m이 돼서 2000m을 넘어요.</p>
+<p>첫 실험에서는 preferred 규칙에 worker3을 weight 100으로 적은 파드 네 개를 하나씩 차례로 만들었어요. CPU 500m(0.5코어)과 메모리 32Mi를 요청하는 pause 컨테이너 파드예요. 표의 점수는 제가 파드를 만들기 직전에 계산한 값이에요. 스크립트에서 각 파드의 <code>spec.nodeName</code>을 조회해 실제로 배정된 노드와 비교했어요. worker3은 원래 CPU requests 합이 350m이라 500m짜리가 세 개까지(350 + 1500 = 1850m) 들어가고, 네 번째부터는 2350m이 돼서 2000m을 넘어요.</p>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/23/03-preferred.png" alt="pref-3과 pref-4를 만들기 직전의 점수 계산표와 결과. pref-3 직전 worker3은 requests 1350m, 점수용 1950m, Fit 29, Balanced 68, NodeAffinity×2 200, 합 297로 최고점이고 pref-3은 k8s-worker3으로 갔다. pref-4 직전 worker3은 requests 1850m이라 필터 탈락(Fit 28)이고 worker2가 112점, worker1이 111점이라 pref-4는 k8s-worker2로 갔다. pref-1과 pref-2는 k8s-worker3에서 Running이고 pref-3은 k8s-worker3에서, pref-4는 k8s-worker2에서 ContainerCreating이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
 <div class="obsv-figcap">그림 4. 선호 점수 200을 받던 worker3도 CPU가 차자 필터에서 빠졌고, 네 번째 파드는 worker2로 갔어요.</div>
 
-<p>표의 열부터 읽을게요.<br>
+<p>스크립트는 필터에서 탈락한 노드도 비교할 수 있게 항목별 점수를 계산해요. 그래서 pref-4의 worker3 행에도 선호 점수 200이 보이지만 합계는 <code>-</code>로 표시했어요. 실제 스케줄러는 필터에서 빠진 노드에 점수를 매기지 않아요.</p>
+<p>각 열은 이렇게 읽으면 돼요.<br>
 &middot; <b>requests</b>: 노드에 이미 있는 파드의 requests 합이에요. 필터와 Balanced 점수는 이 값을 그대로 써요.<br>
 &middot; <b>점수용</b>: NodeResourcesFit이 점수를 매길 때 쓰는 값이에요. requests와 왜 다른지는 6절에서 볼게요.<br>
 &middot; <b>Fit, Balanced</b>: NodeResourcesFit과 NodeResourcesBalancedAllocation의 점수이고 둘 다 가중치가 1이에요.<br>
 &middot; <b>NodeAffinity×2</b>: worker3만 weight 100을 받아요. NormalizeScore에서 가장 큰 값을 100으로 맞추고 가중치 2를 곱하니까 200이 돼요.</p>
-<p>TaintToleration·PodTopologySpread·InterPodAffinity·ImageLocality·DynamicResources는 이 실험에서 세 워커가 모두 같은 값을 받아서 순위에 영향이 없으니 계산에서 뺐어요. 워커에는 PreferNoSchedule taint가 없고 pause 이미지는 세 대에 다 있어요. 실험 파드는 Service나 ReplicaSet에 속하지 않는 데다 ResourceClaim도 쓰지 않아요.</p>
-<p>그런데 이 점수는 스케줄러가 찍은 게 아니라 제가 v1.37.2 소스의 공식(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/least_allocated.go">least_allocated.go</a>, <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/balanced_allocation.go">balanced_allocation.go</a>)대로 계산한 값이에요. 스케줄러는 플러그인별 점수를 로그 레벨 10에서만 남기는데(resource_allocation.go의 <code style="font-family:Menlo,monospace;font-size:14px;">logger.V(10)</code>), 다른 실험에도 같이 쓰는 클러스터라 스케줄러 플래그는 건드리지 않았어요. 대신 계산 결과를 실제 배치와 맞춰 봤는데, 이 절의 네 번과 5절의 여섯 번을 합해 열 번 모두 파드가 계산에서 최고점이 나온 노드(동점이면 그중 하나)로 갔어요. 앞 파드가 노드를 배정받은 걸 확인한 뒤에 다음 파드를 만들었으니 앞 파드의 requests도 매번 계산에 들어가 있어요.</p>
+<p>TaintToleration·PodTopologySpread·InterPodAffinity·ImageLocality·DynamicResources는 이번 조건에서 세 워커의 점수 차이가 없을 것으로 보고 계산에서 뺐어요. 이 항목들의 실제 점수는 따로 확인하지 않았어요. 워커에는 PreferNoSchedule taint가 없고 pause 이미지는 세 대에 다 있어요. 실험 파드로 요청을 보내는 Service도, 파드 수를 일정하게 유지하는 ReplicaSet도 없었어요. ResourceClaim도 쓰지 않았고요.</p>
+<p><a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/least_allocated.go">Fit</a>과 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/balanced_allocation.go">Balanced</a>는 v1.37.2 소스에 나온 식으로 계산했어요. v1.37.2에서 자원 점수를 로그로 보려면 <code style="overflow-wrap:anywhere">resource_allocation.go</code>의 <code>logger.V(10)</code>에 맞춰 로그 레벨을 10으로 올려야 해요. 다른 실험에도 쓰는 클러스터라 설정은 그대로 뒀어요.</p>
+<p>앞 파드에 노드가 배정된 뒤에 다음 파드를 만들었으니 계산할 때마다 앞 파드의 requests도 들어가요. 이 절의 네 번과 5절의 여섯 번을 합해 열 번 모두 계산상 최고점을 받은 노드에 파드가 배정됐어요. 최고점이 같을 때는 그중 한 대로 갔고요.</p>
 <p>pref-1부터 pref-3까지는 worker3이 계속 최고점이었어요. 파드가 하나씩 들어갈 때마다 worker3의 Fit은 43, 30, 29로 떨어졌지만 NodeAffinity 200점이 있어서 다른 노드가 따라잡지 못했어요.</p>
-<p>pref-3 직전에는 Fit이 30에서 29로 1점만 내려갔어요. 점수용 CPU 1950m에 500m을 더하면 2450m이라 allocatable 2000m을 넘는데, least_allocated.go에서는 이렇게 넘친 자원을 0점으로 쳐요. CPU 점수가 이미 2점까지 떨어져 있었으니 0점이 돼도 차이가 작았던 거예요. 그래서 Fit은 (CPU 0 + 메모리 58) / 2 = 29, 합은 297이 됐어요. 이때도 worker3은 필터를 통과했어요. 필터는 점수용 값이 아니라 requests(1350m + 500m = 1850m)로 판단하거든요.</p>
-<p>pref-4 직전에는 worker3의 requests가 1850m까지 차서 500m을 더하면 2000m을 넘어 필터에서 탈락했어요. 필터에서 빠지면 선호 점수가 200이어도 후보가 되지 못해요. 네 번째 파드는 남은 worker1(111점)과 worker2(112점) 가운데 1점 높은 worker2로 갔어요.</p>
+<p>pref-3 직전에는 Fit이 30에서 29로 1점만 내려갔어요. 점수용 CPU 1950m에 500m을 더하면 2450m이라 allocatable 2000m을 넘는데, least_allocated.go에서는 이렇게 넘친 자원을 0점으로 쳐요. CPU 점수가 이미 2점까지 떨어져 있었으니 0점이 돼도 차이가 작았던 거예요. 그래서 Fit은 (CPU 0 + 메모리 58) / 2 = 29점이에요. 여기에 Balanced 68점과 선호 점수 200점을 더하면 297점이 돼요. 그런데도 worker3은 필터를 통과했어요. 필터는 점수용 값이 아니라 requests(1350m + 500m = 1850m)로 판단하거든요.</p>
+<p>pref-4 직전에는 worker3의 requests가 1850m까지 차서 500m을 더하면 2000m을 넘어 필터에서 탈락했어요. 네 번째 파드는 남은 worker1(111점)과 worker2(112점) 가운데 1점 높은 worker2로 갔어요.</p>
 
-<h3>필수(required): 같은 조건을 필터로 바꾸면 갈 곳이 없을 때 Pending으로 남는다</h3>
-<p>이번에는 worker3이라는 조건은 그대로 두고 required로 바꿔서 파드를 네 개 만들었어요.</p>
+<h3>worker3을 필수로 지정하니 네 번째 파드는 Pending에 머물렀어요</h3>
+<p>앞에서 만든 파드 네 개를 지운 뒤 CPU와 메모리 요청량은 그대로 두고 worker3을 선호하던 규칙을 필수(required)로 바꿨어요. 이번에도 파드를 네 개 만들었어요.</p>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/23/04-required.png" alt="requiredDuringSchedulingIgnoredDuringExecution으로 worker3만 허용한 req-1부터 req-4. req-1, req-2, req-3은 k8s-worker3에서 Running이고 req-4는 Pending이다. req-4 이벤트는 0/4 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s), 2 node(s) didn't match Pod's node affinity/selector. preemption: 0/4 nodes are available: 1 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
@@ -362,7 +375,7 @@ ImageLocality                       1     컨테이너 이미지를 이미 가�
 
 <p>세 개는 worker3으로 갔고 네 번째인 req-4가 Pending으로 남았어요. 메시지를 2절에서처럼 끊어 보면 1(worker3, CPU 부족) + 1(마스터, taint) + 2(worker1·2, affinity 불일치) = 4예요.</p>
 <p>"preemption:" 뒤는 2절과 달랐어요. worker3에 CPU가 모자라긴 해도 요청한 500m이 노드 전체(2000m)보다는 작으니, 다른 파드가 빠지면 풀릴 수 있어요. 그래서 선점 플러그인이 worker3을 실제로 따져 봤지만 내보낼 파드를 찾지 못했어요("No preemption victims found for incoming pod").</p>
-<p>선점으로 파드를 내보내려면 그 파드의 우선순위가 새로 들어올 파드보다 낮아야 해요. 우선순위는 PriorityClass라는 객체에 적어 두고 파드의 priorityClassName으로 고르는데, globalDefault인 PriorityClass가 없으면 priorityClassName을 적지 않은 파드의 우선순위는 0이에요(Pod Priority and Preemption 문서). 19편에서 어드미션 플러그인이 파드에 붙이던 <code style="font-family:Menlo,monospace;font-size:14px;">priority = 0</code>이 이 값이에요. 우리 클러스터에도 그런 PriorityClass가 없고 req-4에는 priorityClassName을 적지 않았으니 우선순위가 0이에요.</p>
+<p>선점으로 내보낼 수 있는 건 새로 들어올 파드보다 우선순위가 낮은 파드뿐이에요. 우선순위는 PriorityClass라는 객체에 적어 두고 파드의 priorityClassName으로 고르는데, globalDefault인 PriorityClass가 없으면 priorityClassName을 적지 않은 파드의 우선순위는 0이에요(Pod Priority and Preemption 문서). 19편에서 어드미션 플러그인이 파드에 붙이던 <code style="font-family:Menlo,monospace;font-size:14px;">priority = 0</code>이 이 값이에요. 우리 클러스터에도 그런 PriorityClass가 없고 req-4에는 priorityClassName을 적지 않았으니 우선순위가 0이에요.</p>
 <p>실험 몇 분 전에 worker3의 파드를 조회해 보니 우선순위가 0보다 낮은 파드는 없었어요. myweb 같은 파드는 0이었고, calico-node·kube-proxy·CoreDNS 같은 시스템 파드는 PriorityClass가 system-node-critical이나 system-cluster-critical이라 더 높았어요. 먼저 들어간 req-1~3도 req-4와 똑같이 0이니까 내보낼 대상이 없었던 거예요.</p>
 
 <div class="obsv-fig">
@@ -392,7 +405,7 @@ ImageLocality                       1     컨테이너 이미지를 이미 가�
 <text x="406" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">통과</text>
 <path d="M530 74 C 570 72, 610 75, 680 73 C 682 92, 679 112, 681 132 C 610 134, 570 131, 529 133 C 528 112, 531 92, 530 74 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="605" y="97" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">worker3 1850/2000m</text>
-<text x="605" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">+200점이어도 필터 탈락</text>
+<text x="605" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">CPU 부족으로 채점 제외</text>
 <path d="M220 237 C 260 235, 300 238, 340 236 C 342 255, 339 275, 341 295 C 300 297, 260 294, 219 296 C 218 275, 221 255, 220 237 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="280" y="262" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">worker1</text>
 <text x="280" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">affinity 불일치</text>
@@ -415,7 +428,7 @@ ImageLocality                       1     컨테이너 이미지를 이미 가�
 <g class="fm-6">
 <path d="M375 74 C 415 72, 455 75, 495 73 C 497 92, 494 112, 496 132 C 455 134, 415 131, 374 133 C 373 112, 376 92, 375 74 Z" fill="none" stroke="#5a9e6f" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="474" y="121" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#2e6b41" text-anchor="middle">✅</text>
-<text x="290" y="183" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="middle">남은 둘 중 1점 높은 쪽</text>
+<text x="290" y="183" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="middle">계산상 worker2가 1점 높아요</text>
 <text x="310" y="340" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">갈 곳 없음 ⏳ Pending</text>
 </g>
 <g class="fm-7">
@@ -428,22 +441,22 @@ ImageLocality                       1     컨테이너 이미지를 이미 가�
 </div>
 <div class="obsv-figcap">그림 6. 똑같이 "worker3으로"라고 적어도 preferred는 Score에, required는 Filter에 들어가요.</div>
 
-<p><span class="obsv-mark">preferred는 점수라서 갈 수 있는 노드 안에서 순위만 바꾸고, required와 nodeSelector는 필터라서 갈 수 있는 노드 자체를 줄여요.</span> 그러니 조건을 적기 전에 파드를 꼭 그 노드에 둬야 하는지, 되도록 그 노드에 두면 되는 정도인지부터 정해야 해요. required로 적으면 그 노드가 찼을 때 새 파드가 Pending으로 남고, preferred로 적으면 자리가 있는 다른 노드로 가요.</p>
+<p><span class="obsv-mark">worker3이 꽉 찼을 때 다른 노드에서 실행해도 괜찮다면 preferred로 선호도를 정해요. 꼭 worker3이어야 한다면 required나 nodeSelector로 후보를 제한해요.</span> 앞에서 네 번째 파드가 worker2로 갈 수 있었던 건 preferred를 썼을 때뿐이에요.</p>
 
-<h2>5. 아무 조건이 없으면 requests가 덜 찬 노드로 하나씩 퍼진다</h2>
+<h2>5. 노드를 지정하지 않은 파드 여섯 개는 세 워커에 고르게 퍼졌어요</h2>
 
-<p>마지막으로 아무 조건 없이 CPU 300m·메모리 64Mi를 요청하는 파드 여섯 개를 하나씩 만들었어요. 이번에는 NodeAffinity 점수가 없으니 Fit과 Balanced를 더한 값만으로 순위가 정해져요.</p>
+<p>required로 만든 파드를 지우고 이번에는 노드 조건을 빼 봤어요. CPU 300m과 메모리 64Mi를 요청하는 파드 여섯 개를 하나씩 만들었어요. 이제 스크립트에서는 Fit과 Balanced만 더해서 세 워커의 점수를 비교해요.</p>
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/23/05-spread.png" alt="조건 없는 spread-1부터 spread-3까지의 점수 계산표. spread-1 직전 worker2와 worker3이 119점으로 동점이고 worker1은 118점이며 spread-1은 k8s-worker2로 갔다. spread-2 직전 worker3이 119점으로 최고라 k8s-worker3으로, spread-3 직전 worker1이 118점으로 최고라 k8s-worker1로 갔다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
 <div class="obsv-figcap">그림 7. 파드가 들어간 노드는 점수가 내려가고 다음 파드는 다른 노드로 갔어요.</div>
 
 <p>파드 여섯 개는 worker2, worker3, worker1, worker2, worker3, worker1 순서로 들어갔어요. 매번 계산에서 최고점이 나온 노드로 간 거예요. spread-1(119점)과 spread-4(110점) 때는 worker2와 worker3이 동점이었는데 스케줄러는 두 번 다 worker2를 골랐어요. 동점이면 무작위로 고른다는 문서의 설명과 어긋나지는 않지만, 두 번만 봐서는 정말 무작위인지 알 수 없어요. 여기서는 "동점 노드 중 하나를 골랐다"까지만 말할게요.</p>
-<p>파드가 들어간 노드의 점수가 왜 내려가는지는 LeastAllocated 공식을 보면 알 수 있어요. least_allocated.go를 보면 자원마다 (allocatable &minus; 요청 합) &times; 100 &divide; allocatable을 구한 다음, CPU와 메모리에 가중치를 1씩 주고 평균을 내요. 요청 합에는 새로 들어올 파드 몫도 더하고 이 합이 allocatable보다 크면 그 자원은 0점이에요. spread-2 직전의 worker3에 넣어 보면 이래요.</p>
+<p>파드가 들어간 노드의 점수가 왜 내려가는지는 LeastAllocated 공식을 보면 알 수 있어요. least_allocated.go를 보면 자원마다 (allocatable &minus; 요청 합) &times; 100 &divide; allocatable을 구한 다음, CPU와 메모리에 가중치를 1씩 주고 평균을 내요. 요청 합에는 새로 들어올 파드 몫도 더하고 이 합이 allocatable보다 크면 그 자원은 0점이에요. spread-2를 배치하기 직전의 worker3 값을 이 식에 넣어 볼게요.</p>
 <div class="obsv-code">CPU:    (2000m - (950m + 300m)) × 100 / 2000m           = 37
 메모리:  (3896016Ki - (1470Mi + 64Mi)) × 100 / 3896016Ki  = 59   (정수 나눗셈)
 Fit:    (37 + 59) / 2                                    = 48</div>
-<p>&rarr; 덜 찬 노드일수록 점수가 높아요. <span class="obsv-mark">이번 실험에서는 파드 하나가 들어가면 그 노드의 Fit이 8~9점씩 내려가서 다음 파드는 다른 노드로 갔어요.</span> BalancedAllocation은 CPU 비율과 메모리 비율이 얼마나 비슷해지는지 보는 점수인데, 이번에는 노드끼리 차이가 1점 안팎으로 작았어요.</p>
+<p><span class="obsv-mark">이번 실험에서 파드를 하나 받은 노드는 다음 계산 때 Fit이 8~9점씩 내려갔어요.</span> 반면 Balanced 점수는 워커 간 차이가 1점 정도였어요. 이 점수는 파드를 배치한 뒤 CPU와 메모리의 요청 비율 차이가 얼마나 줄었는지에 따라 달라져요. 그래서 Fit이 내려간 노드 대신 다른 워커가 다음 파드를 받았어요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 436" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="조건 없는 파드 여섯 개가 그때그때 점수가 가장 높은 노드로 들어가서 worker1, worker2, worker3에 두 개씩 놓였어요. 파드가 들어간 노드는 점수가 내려가요.">
@@ -507,10 +520,10 @@ Fit:    (37 + 59) / 2                                    = 48</div>
 <text x="130" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1600Mi</text>
 <text x="350" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1470Mi</text>
 <text x="570" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1470Mi</text>
-<text x="350" y="338" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">점수는 파드를 놓기 직전마다 계산했고 ⑥을 놓은 뒤에는 계산하지 않았어요</text>
+<text x="350" y="338" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">각 파드를 배치하기 직전에 스크립트로 점수를 계산했어요</text>
 <text x="350" y="362" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">requests는 worker1이 가장 적은데 첫 점수는 오히려 1점 낮았어요</text>
 <g class="k8s23c-p4">
-<text x="350" y="386" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">①과 ④를 놓을 때 worker2와 worker3이 동점이었고 둘 다 worker2로 갔어요</text>
+<text x="350" y="386" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">worker2와 worker3이 동점일 때 ①과 ④는 모두 worker2로 갔어요</text>
 </g>
 <g class="k8s23c-p7">
 <text x="350" y="422" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">파드가 들어간 노드는 점수가 내려가서 다음 파드는 다른 노드로 갔어요</text>
@@ -519,32 +532,33 @@ Fit:    (37 + 59) / 2                                    = 48</div>
 </div>
 <div class="obsv-figcap">그림 8. 매번 점수가 가장 높은 노드로 들어가다 보니 세 노드에 고르게 퍼졌어요.</div>
 
-<p>이번 실험에서는 일부러 Deployment나 Service 없이 파드만 따로 만들었어요. Service·ReplicaSet·StatefulSet·ReplicationController에 속한 파드에는 스케줄러가 기본 분산 규칙을 자동으로 걸거든요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/#cluster-level-default-constraints">Pod Topology Spread Constraints 문서</a>). 예를 들어 노드(hostname) 단위로는 maxSkew 3을 쓰는데, maxSkew는 파드가 얼마나 치우쳐 놓여도 되는지 정하는 값이에요. Deployment로 파드를 만들었다면 PodTopologySpread 점수도 섞여서 LeastAllocated만의 효과를 보기 어려웠을 거예요. 실제 서비스 파드는 대개 Deployment로 띄우니 두 점수가 함께 반영된다고 보면 돼요.</p>
+<p>이번 실험에서는 일부러 Deployment나 Service 없이 파드만 따로 만들었어요. Service·ReplicaSet·StatefulSet·ReplicationController에 속한 파드에 따로 분산 규칙(<code style="overflow-wrap:anywhere">topologySpreadConstraints</code>)을 적지 않으면 스케줄러가 클러스터의 기본 분산 규칙을 적용하거든요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/#cluster-level-default-constraints">Pod Topology Spread Constraints 문서</a>). 쿠버네티스에 내장된 노드별 분산 규칙은 <code>maxSkew: 3</code>과 <code>ScheduleAnyway</code>를 함께 써요. 노드별 파드 수가 3개 넘게 차이 나도 배치할 수 있고, 파드가 더 고르게 퍼지는 쪽에 점수를 더 줘요. Deployment로 파드를 만들었다면 PodTopologySpread 점수도 섞여서 LeastAllocated만의 효과를 보기 어려웠을 거예요. Deployment로 만든 파드가 어디로 갔는지 따질 때는 어떤 분산 규칙을 쓰는지도 같이 살펴보세요.</p>
 
-<h2>6. 스케줄러는 실제 사용량이 아니라 requests를 본다</h2>
+<h2>6. 생략한 요청량을 보정하니 worker1의 첫 점수가 다른 워커보다 1점 낮았어요</h2>
 
 <p>지금까지 본 필터와 점수 계산에는 노드가 실제로 쓰고 있는 CPU와 메모리가 한 번도 나오지 않았어요. 스케줄러가 보는 건 requests예요. <span class="obsv-mark">노드의 실제 사용량이 아무리 낮아도 새 파드 몫까지 더한 requests 합이 allocatable을 넘으면 그 노드에는 파드를 놓지 않아요.</span> <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#how-pods-with-resource-requests-are-scheduled">Resource Management 문서</a>에도 그렇게 나와 있어요("although actual memory or CPU resource usage on nodes is very low, the scheduler still refuses to place a Pod on a node if the capacity check fails."). 2절의 CPU 3개짜리 파드가 바로 이 경우라서, 워커가 실제로 CPU를 얼마나 쓰고 있었는지는 판단에 들어가지 않았어요.</p>
 <p>다만 점수를 매길 때는 requests를 그대로 쓰지 않는 곳이 있어요. 이번 실험에서 가장 뜻밖이었던 부분이에요. 그림 8에서 노드마다 적어 둔 requests를 보면 worker1이 CPU 250m·메모리 0Mi로 세 워커 가운데 가장 적어요. 그런데 첫 파드를 놓을 때 worker1은 118점이고 나머지 둘은 119점이었어요. worker1의 점수용 값이 950m·1600Mi였기 때문이에요.</p>
-<p>이유는 v1.37.2 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/util/pod_resources.go">pkg/scheduler/util/pod_resources.go</a>)에 적혀 있어요. requests를 적지 않은 컨테이너는 점수를 계산할 때만("for the purpose of computing priority only") CPU 100m·메모리 200Mi를 요청한 것으로 쳐요. 주석을 보면 requests가 0인 파드가 요청 합이 가장 적은 노드 한 곳에 몰리지 않게 하려고 넣은 값이에요. worker1에는 메모리 requests를 적은 컨테이너가 하나도 없어서 컨테이너마다 200Mi씩 쌓였고, 점수용 메모리가 1600Mi가 되면서 다른 두 워커(1470Mi)보다 많아졌어요.</p>
-<p>NodeResourcesFit도 필터에서는 이런 보정 없이 requests를 그대로 봐요(fit.go의 <code style="font-family:Menlo,monospace;font-size:14px;">GetRequested()</code>). 100m·200Mi로 쳐 주는 건 이 플러그인이 점수를 계산할 때뿐이에요(resource_allocation.go에서 <code style="font-family:Menlo,monospace;font-size:14px;">useRequested</code>가 false일 때 쓰는 <code style="font-family:Menlo,monospace;font-size:14px;">GetNonZeroRequested()</code>). 그래서 requests를 적지 않은 파드는 이 필터의 CPU·메모리 검사를 늘 통과해요. 걸릴 만한 건 노드당 파드 수 한도(우리 노드는 110)뿐이에요. 21편에서 봤듯이 우리 클러스터에는 requests를 적지 않은 파드가 많아요. 이런 파드는 실제로 메모리를 많이 써도 필터에서는 자원을 하나도 차지하지 않는 것으로 계산돼요.</p>
+<p>이유는 v1.37.2 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/util/pod_resources.go">pkg/scheduler/util/pod_resources.go</a>)에 적혀 있어요. requests를 적지 않은 컨테이너는 점수를 계산할 때만("for the purpose of computing priority only") CPU 100m·메모리 200Mi를 요청한 것으로 쳐요. 주석을 보면 requests가 0인 파드가 요청 합이 가장 적은 노드 한 곳에 몰리지 않게 하려고 넣은 값이에요. worker1에서는 어느 컨테이너에도 메모리 요청량을 적지 않았어요. 점수를 매길 때 컨테이너마다 200Mi씩 요청한 것으로 계산하니 합계가 1600Mi로 다른 두 워커의 1470Mi보다 컸어요.</p>
+<p>반면 NodeResourcesFit이 필터로 동작할 때는 <code>GetRequested()</code>로 실제 요청량을 읽어요. 점수를 매길 때 <code style="overflow-wrap:anywhere">resource_allocation.go</code>에서 <code>useRequested</code>가 false이면 <code>GetNonZeroRequested()</code>로 읽는 것과 달라요. 21편에서 봤듯이 실습 클러스터에는 requests를 적지 않은 파드가 많았어요. 이 파드들의 CPU·메모리 요청량이 0이면 실제로 메모리를 많이 써도 필터에서 더할 몫은 0이에요. 다만 노드당 파드 수 한도는 따로 검사해요. 실습 노드에서는 110개였어요.</p>
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는: requests를 적어야 스케줄러가 제대로 골라요</div>
   &bull; 컨테이너마다 평소 사용량에 맞춰 CPU·메모리 requests를 적어요. 그래야 스케줄러가 실제 부하에 가까운 값으로 노드를 거르고 점수를 매겨요<br>
   &bull; 노드에 얼마나 배정됐는지는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe node</code>의 Allocated resources(requests 합)에서 봐요. <code style="font-family:Menlo,monospace;font-size:14px;">kubectl top</code>(metrics-server 필요)에 나오는 건 실제 사용량이라 requests 합과는 다른 숫자예요<br>
-  &bull; 파드를 특정 노드로 몰고 싶을 때는 required보다 preferred를 먼저 검토해요. 그 노드가 차도 다른 노드에 자리가 있으면 Pending으로 남지 않아요
+  &bull; 파드를 특정 노드로 몰고 싶을 때는 required보다 preferred를 먼저 검토해요. 그 노드가 차도 다른 노드가 나머지 필터를 통과하면 그쪽에 배정될 수 있어요
 </div>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: requests가 없는 파드는 한 노드에 몰려도 필터가 막지 않아요</div>
-  &bull; NodeResourcesFit 필터에서는 노드당 파드 수 한도에만 걸려요. 점수를 계산할 때 CPU 100m·메모리 200Mi로 쳐 주니 몰리는 게 조금 줄어들 뿐이에요<br>
+  <div class="obsv-ct">⚠️ CPU와 메모리 요청량이 0이면 실제 부하가 필터에 드러나지 않아요</div>
+  &bull; CPU·메모리 요청량이 0이어도 노드당 파드 수 한도는 그대로 적용돼요. 점수 계산에 쓰는 CPU 100m·메모리 200Mi는 해당 컨테이너에 미리 확보해 둔 자원이 아니에요<br>
   &bull; 몰려서 생기는 문제는 노드의 메모리가 실제로 모자라서 kubelet이 파드를 내보낼 때 드러나요
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>kube-scheduler는 필터에서 파드를 놓을 수 있는 노드를 추리고, 스코어에서 점수를 매겨 그중 하나를 골라요. 이 결과를 API 서버에 알리면 파드의 spec.nodeName에 노드 이름이 들어가요.</b><br><br>
-  FailedScheduling 메시지를 콜론과 쉼표에서 끊으면 "필터를 통과한 노드 수 / 전체", 노드별 탈락 이유, 선점이 도움이 되는지가 차례로 보여요. CPU 3개를 요청한 파드는 요청량이 워커의 allocatable 2보다 커서 선점으로도 자리를 만들 수 없었어요. nodeSelector 파드는 노드에 라벨을 붙이자 스케줄러가 스스로 다시 시도해서 worker2로 갔고요.<br><br>
-  통과한 노드가 여럿이면 플러그인 점수에 가중치(TaintToleration 3, NodeAffinity 2, NodeResourcesFit 1 등)를 곱해서 더해요. worker3은 preferred로 200점을 더 받았지만 CPU가 차자 필터를 넘지 못했고, 같은 조건을 required로 바꾸자 네 번째 파드가 Pending으로 남았어요. 조건이 없을 때는 LeastAllocated 점수에 따라 덜 찬 노드로 하나씩 퍼졌어요.<br><br>
-  필터도 점수도 실제 사용량이 아니라 requests로 계산해요. 그래서 컨테이너마다 평소 사용량에 맞춰 requests를 적어 둬야 스케줄러가 노드를 제대로 고를 수 있어요.
+  <b>파드가 Pending이면 NODE 칸부터 보세요. 노드가 정해지지 않았다면 이벤트에서 FailedScheduling을 찾아 어느 조건에 걸렸는지 확인해요.</b><br><br>
+  이번에 CPU 3개를 요청한 파드는 워커 한 대가 줄 수 있는 CPU가 2개라 다른 파드를 내보내도 들어갈 수 없었어요. 반면 nodeSelector를 지정한 파드는 worker2에 라벨을 붙이자 스케줄러가 다시 시도해서 그곳에 배정됐어요.<br><br>
+  필터를 통과한 노드가 여럿이면 플러그인마다 점수에 가중치를 곱해 더해요. 실습 당시 가중치는 TaintToleration이 3, NodeAffinity가 2, NodeResourcesFit이 1이었어요. worker3을 선호하도록 설정하면 worker3이 200점을 더 받을 수 있어요. 그런데 네 번째 파드를 배치할 때는 worker3에 CPU가 모자라서 파드가 worker2로 갔어요. worker3을 필수로 지정하니 네 번째 파드는 Pending으로 남았고요.<br><br>
+  노드 조건을 빼자 여섯 파드가 세 워커에 고르게 퍼졌어요. 이때 점수 차이를 이해하려면 실제 사용량보다 requests를 먼저 봐야 해요. Fit 점수를 매길 때는 컨테이너에 CPU 요청량을 적지 않았으면 100m을, 메모리 요청량을 적지 않았으면 200Mi를 요청한 것으로 봐요. 그래서 점수를 매길 때 쓰는 요청량은 필터에서 확인한 요청량과 다를 수 있어요.
 </div>
+<p><a href="https://dding-shark.tistory.com/746">22편에서는 etcd에 저장된 쿠버네티스 객체</a>를 살펴봤어요. 다음 <a href="https://dding-shark.tistory.com/748">24편에서는 온프레미스 클러스터의 LoadBalancer 서비스가 pending에 머무는 이유</a>를 알아봐요.</p>
 
 </div>
