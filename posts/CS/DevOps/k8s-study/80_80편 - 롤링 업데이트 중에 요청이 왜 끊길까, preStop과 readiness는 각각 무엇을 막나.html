@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
   스타일 블록은 템플릿에서 수정 없이 그대로 복사했다.
 ============================================================ -->
-<!-- lead: 부하를 건 채 rollout restart를 했더니 요청 13만 건 중 64건이 연결 거부·리셋·타임아웃으로 끊겼어요. preStop과 readinessProbe가 각각 무엇을 막는지 나눠 재고, 롤아웃 뒤 타임아웃은 따로 추적해 conntrack에서 원인을 찾았어요. -->
+<!-- lead: 파드를 차례로 교체하며 보낸 요청 13만 건 중 64건이 실패했어요. 옛 파드의 종료를 늦추고 새 파드가 응답할 때까지 기다리면 무엇이 달라지는지, 교체가 끝난 뒤에도 왜 타임아웃이 났는지 살펴봤어요. -->
 <!-- tags: 롤링 업데이트 무중단, preStop, readinessProbe, EndpointSlice, conntrack, connection reset -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -167,7 +167,9 @@
   81편. CrashLoopBackOff는 파드를 다시 만드는 걸까, 재시작 백오프와 status의 주인
 </div>
 
-<p>배포할 때만 502나 connection reset이 몇 건씩 튀다가 몇 초 지나면 조용해지는 서비스가 있어요. 나중에 들여다보면 앱 로그도 멀쩡하고 파드도 모두 Running이에요. 이런 상황을 실습 클러스터에서 만들어 봤어요. nginx 파드 3개 앞에 Service를 두고 초당 3,700건 남짓 요청을 보내면서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl rollout restart</code>를 한 번 했더니, 롤아웃은 2초 만에 끝났는데 요청 13만 1,037건 가운데 64건이 실패했어요.</p>
+<p>nginx 파드 3개를 차례로 교체해 봤어요. 배포가 끝났다는 메시지는 2초 만에 떴는데 수십 초가 지나서도 타임아웃이 찍혔어요. 파드가 노드에 배치돼 컨테이너가 하나라도 실행 중이거나 시작·재시작 중이면 파드 상태는 Running이에요. 배포할 때 잠깐 502가 나거나 연결이 끊겼는데 파드가 모두 Running이라면 어디부터 봐야 할까요?</p>
+<p>실습 클러스터에서 파드 앞에 요청을 나눠 보낼 Service를 두고 초당 3,700건 남짓 요청을 보냈어요. 그러다 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl rollout restart</code>로 파드를 한 번 교체했어요. 이렇게 파드를 차례로 바꾸는 배포 방식을 롤링 업데이트라고 해요. 교체 전후까지 합쳐서 요청 13만 1,037건 가운데 64건이 실패했어요.</p>
+<p>옛 파드를 조금 더 오래 살려 두고 새 파드가 준비될 때까지 요청을 보내지 않으면 실패가 줄어들까요? 컨테이너에 정지 신호를 보내기 전에 실행하는 <b>preStop</b>으로 종료를 늦추고, 앱이 요청을 받을 수 있는지 검사하는 <b>readinessProbe</b>로 새 파드가 준비됐는지 확인할 수 있어요. 아래는 두 설정을 다 빼고 정지 신호가 오면 바로 끝나게 만든 앱(fast-exit)으로 돌린 결과예요.</p>
 
 <div class="obsv-code">## (a) fast-exit, preStop 없음, readiness 없음
   18:58:15 rollout restart
@@ -178,19 +180,19 @@
     09:58:31(e28)×1 09:58:38(e28)×1 09:58:42(e28)×2 09:58:44(e28)×2 09:58:45(e28)×3 09:58:46(e28)×1
     09:58:47(e28)×1 09:58:51(e28)×3 09:59:04(e28)×10 09:59:05(e28)×10</div>
 
-<p>&rarr; 첫 줄의 fast-exit는 정지 신호를 받자마자 바로 끝나게 만든 앱이고, preStop과 readiness는 이 글에서 하나씩 넣어 볼 설정이에요. 괄호 안의 e7·e56·e28은 요청이 왜 실패했는지 알려 주는 curl 종료 코드예요. 롤아웃 시각은 한국 시간인데 실패 시각은 요청을 보낸 client 파드의 UTC로 찍혔어요. UTC로 맞추면 롤아웃은 09:58:15~17이에요.</p>
+<p>&rarr; 배포(롤아웃) 시작과 완료 시각은 한국 시간이고, 요청을 보낸 파드(client)에서 남긴 실패 기록은 UTC예요. UTC로 맞춰 보면 롤아웃은 09:58:15~17인데 첫 실패는 벌써 09:58:11에 찍혔어요. 괄호 안의 e7·e56·e28은 요청을 보낸 curl이 남긴 종료 코드예요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: curl 종료 코드 7·56·28</div>
-연결을 아예 맺지 못했으면 7, 데이터를 받다가 연결이 끊겼으면(connection reset) 56, 정해 둔 시간(여기서는 2초) 안에 끝나지 않아 curl이 포기했으면 28이에요. 패킷까지 잡아 본 실험(5절)에서 난 7은 대부분 상대가 RST를 보내서 거절한 경우였는데, RST는 연결을 거절하거나 끊을 때 보내는 TCP 패킷이에요. 셋 다 HTTP 응답을 받지 못했으니 HTTP 코드는 000으로 찍혀요. 아래에서는 e7, e56, e28로 적을게요.</div>
+연결을 아예 맺지 못했으면 7, 연결이 끊기는 등 데이터를 받는 데 실패했으면 56, 정해 둔 시간(여기서는 2초) 안에 끝나지 않아 curl이 포기했으면 28이에요. 연결을 거절하거나 끊을 때 보내는 TCP 패킷을 RST라고 해요. 5절에서 패킷을 잡아 보니 종료 코드 7이 찍힌 경우는 대부분 상대가 RST를 보내 연결을 거절했을 때였어요. 이번에는 셋 다 HTTP 응답을 받지 못해서 HTTP 코드는 000으로 찍혀요. 아래에서는 e7, e56, e28로 적을게요.</div>
 
-<p>언제 실패했는지도 종류마다 달랐어요. 연결 거부와 리셋은 파드가 뜨고 지는 순간에 몰렸는데, 타임아웃은 롤아웃이 끝나고 수십 초가 지날 때까지 띄엄띄엄 났어요. 앞단에 프록시나 로드밸런서가 있으면 클라이언트는 이런 실패를 5xx 응답으로 받을 수도 있어요(6절).</p>
+<p>연결 거부와 리셋은 새 파드가 뜨거나 옛 파드가 종료되기 시작할 때 몰렸어요. 타임아웃은 롤아웃이 끝난 뒤에도 수십 초 동안 띄엄띄엄 났어요. 앞단에 프록시나 로드밸런서가 있으면 클라이언트는 이런 실패를 5xx 응답으로 받을 수도 있어요(6절).</p>
 
-<p>배포 중에 끊긴 요청은 옛 파드가 사라진 걸 누가 늦게 아는지, 새 파드로는 언제부터 요청이 가는지 두 갈래로 나눠서 볼게요. 어디서 끊길 수 있는지 하나씩 적어 보면 이래요.</p>
-<p>&bull; 지우는 쪽: 지우는 중인 파드가 엔드포인트 목록(Service가 요청을 보낼 파드 주소 목록)에서 빠지기도 전에 프로세스가 먼저 사라져요<br>
-&bull; 뜨는 쪽: 새 파드가 포트를 열기도 전에 목록에 먼저 들어가요<br>
-&bull; 이미 맺은 연결: keep-alive 연결은 목록이 바뀌어도 옛 파드에 그대로 묶여 있어요<br>
-&bull; DNS 캐시: headless Service에서는 DNS가 파드 IP를 바로 알려 주기 때문에, 클라이언트가 옛 파드 IP를 계속 기억하고 있을 수 있어요</p>
-<p>실험은 Lima VM 4대(마스터 1, 워커 3)에 올린 kubeadm v1.37.2 클러스터에서 했어요. kube-proxy는 iptables 모드이고 CNI는 Calico예요.</p>
+<p>같은 연결 오류라도 어느 파드로 요청을 보냈느냐에 따라 살펴볼 곳이 달라요.</p>
+<p>&bull; 옛 파드로 새 연결이 갔다면 노드가 요청을 보낼 주소 목록을 고치기 전에 앱이 먼저 끝났을 수 있어요<br>
+&bull; 새 파드로 갔다면 앱이 포트를 열기도 전에 노드가 그 주소로 요청을 보내기 시작했을 수 있어요<br>
+&bull; 한 번 맺은 연결을 다시 쓰는 keep-alive 방식이라면 목록이 바뀌어도 그 연결의 상대는 여전히 옛 파드예요<br>
+&bull; 서비스 이름을 조회하면 파드 IP를 바로 알려 주는 headless Service라면 클라이언트가 이전 조회 결과를 저장해 뒀을 수도 있어요</p>
+<p><a href="https://dding-shark.tistory.com/807">79편에서는 파드 사이에 패킷이 오가는 경로</a>를 살펴봤어요. 이번에도 클러스터 설치 도구인 kubeadm v1.37.2로 Lima 가상 머신 4대(마스터 1대, 워커 3대)에 클러스터를 만들었어요. 파드 네트워크는 Calico로 구성했어요. 각 노드에서 Service의 전달 규칙을 관리하는 kube-proxy는 iptables 모드로 돌렸어요. 이 모드에서는 리눅스의 패킷 처리 규칙을 설정하는 도구인 iptables로 새 연결을 어느 파드에 보낼지 정해요.</p>
 
 <p><b>이 글에서 다룰 것</b><br>
 &middot; 파드를 지우면 왜 요청이 끊길 수 있을까?<br>
@@ -201,15 +203,16 @@
 
 <h2>1. 파드 하나만 지웠을 때는 한 건도 실패하지 않았다</h2>
 
-<h3>파드를 지우면 왜 요청이 끊길 수 있을까?</h3>
-<p>컨테이너를 멈추는 일과 엔드포인트 목록에서 빼는 일이 서로를 기다려 주지 않아서 그래요. 쿠버네티스 문서의 파드 종료 흐름을 보면 두 일은 동시에 시작되지만 따로 진행돼요. 삭제 요청이 오면 kubelet은 컨테이너를 종료하기 시작하고, 컨트롤 플레인은 이 파드를 엔드포인트 목록(EndpointSlice)에서 뺄지 판단해요("At the same time as the kubelet is starting graceful shutdown of the Pod, the control plane evaluates whether to remove that shutting-down Pod from EndpointSlice objects").</p>
+<h3>컨테이너를 멈추는 동안 노드에는 옛 파드로 가는 규칙이 남을 수 있어요</h3>
+<p><a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/">쿠버네티스의 파드 종료 절차</a>를 보면 삭제 요청을 받은 뒤 두 가지 일이 동시에 시작돼요. 노드에서 컨테이너를 관리하는 kubelet은 종료 절차를 밟아요. 그동안 클러스터를 관리하는 컨트롤 플레인에서는 Service가 요청을 보낼 주소 목록(EndpointSlice)에서 이 파드를 뺄지 판단해요("At the same time as the kubelet is starting graceful shutdown of the Pod, the control plane evaluates whether to remove that shutting-down Pod from EndpointSlice objects").</p>
 
 <p>목록이 바뀌었다고 바로 끝나는 것도 아니에요. 노드마다 도는 kube-proxy가 바뀐 목록을 받아서 iptables 규칙까지 고쳐야 요청이 다른 파드로 가요(28편). 그 전에 컨테이너가 멈춰 버리면 그사이에 들어온 요청은 이미 사라진 프로세스로 가게 돼요.</p>
 
-<p>정말 이렇게 실패하는 요청이 있는지 가장 단순한 조건에서 먼저 봤어요. replicas가 2인 nginx Deployment 앞에 Service를 두고, 마스터 노드에서 50ms씩 쉬어 가며 curl로 요청을 보냈어요. 연결은 매번 새로 맺었어요. 그러다 파드 하나를 지우고 EndpointSlice가 어떻게 바뀌는지 0.3초 안팎 간격으로 읽었어요. 같은 실험을 preStop 없이 한 번, preStop sleep 5를 넣고 한 번 했어요. preStop은 kubelet이 컨테이너에 정지 신호를 보내기 전에 먼저 실행하는 작업인데(67편), 여기서는 5초를 기다리게 했어요.</p>
+<p>먼저 nginx 파드 2개를 관리하는 Deployment와 Service를 만들었어요. 마스터 노드에서 Service의 클러스터 내부 주소(ClusterIP)로 curl 요청을 보낼 때마다 연결을 새로 맺고, 요청 사이에는 50ms씩 쉬었어요. 그동안 파드 하나를 지우고 0.3초 안팎의 간격으로 EndpointSlice를 읽어 보니 삭제 직후에도 주소가 남아 있었어요.</p>
+<p>주소가 남아 있는 동안에도 새 연결을 받을 수 있었을까요? preStop 없이 한 번, preStop sleep 5를 넣고 한 번 실험해서 주소 옆에 붙은 조건까지 비교했어요. 두 번째 실험에서는 kubelet이 컨테이너에 정지 신호를 보내기 전에 5초를 기다려요(67편).</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: EndpointSlice의 ready·serving·terminating</div>
-앞에서 말한 엔드포인트 목록이 담긴 오브젝트가 EndpointSlice예요(57편). 주소마다 조건이 세 개 붙는데, serving은 파드의 Ready를 그대로 옮긴 값이고 terminating은 파드에 삭제 표시가 붙었는지를 나타내요. ready는 "serving이면서 terminating이 아님"을 한 단어로 줄인 값이라, 지우는 중인 파드는 늘 ready=false예요. 문서에 따르면 kube-proxy 같은 Service 프록시는 terminating인 주소를 보통 건너뛰지만, 모든 주소가 terminating이면 그중 serving인 주소로 보낼 수도 있어요.</div>
+<a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions">EndpointSlice의 조건</a>을 보면 주소가 남아 있어도 새 요청을 보낼 대상인지 구분할 수 있어요(57편). 파드의 Ready 값은 serving에 나타나고, 삭제 표시가 붙으면 terminating이 true로 바뀌어요. 이번 Service에서 ready는 serving이 true이고 terminating이 false일 때만 true예요. 그래서 지우는 중에는 앱이 응답할 수 있어도 ready는 false예요. kube-proxy는 보통 이런 주소를 건너뛰지만, 남은 주소가 모두 종료 중이면 그중 serving이 true인 곳으로 보낼 수도 있어요.</div>
 
 <div class="obsv-code">## no-prestop: 대상 race-no-prestop-66b558dbbf-hdw5k
   12:18:15.802 kubectl delete pod race-no-prestop-66b558dbbf-hdw5k
@@ -227,12 +230,12 @@
     12:18:32.145 9q4wl:r=true,s=true,t=false 84p2j:r=false,s=true,t=true m8jgv:r=true,s=true,t=false
     12:18:36.711 9q4wl:r=true,s=true,t=false m8jgv:r=true,s=true,t=false</div>
 
-<p>&rarr; 두 번 다 요청은 한 건도 실패하지 않았어요. 달라진 건 지운 파드가 목록에 남아 있던 시간이었어요. preStop이 없을 때는 75ms 안에 ready=false, serving=true, terminating=true로 바뀌었고 0.35초 안에 목록에서 사라졌어요. 0.3초 안팎 간격으로 읽은 값이라 실제로는 두 변화 모두 이보다 조금 먼저 일어났을 수 있어요. preStop sleep 5를 넣었을 때는 같은 상태로 5.1초쯤 남아 있다가 사라졌어요.</p>
+<p>&rarr; 두 번 다 실패는 없었지만 지운 파드의 주소가 사라진 시점은 달랐어요. preStop이 없을 때는 삭제 명령을 내리고 75ms 뒤에 이미 ready=false, serving=true, terminating=true였고 약 0.35초 뒤에는 주소도 사라졌어요. 0.3초 안팎 간격으로 읽었으니 실제로 바뀐 때는 조금 더 이를 수 있어요. preStop sleep 5를 넣었더니 ready=false가 처음 찍히고 5.1초쯤 뒤에 주소가 사라진 걸 확인했어요.</p>
 
 <div class="obsv-fig">
-<svg class="fm fm-long" viewBox="0 0 700 372" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="파드를 지우면 kubelet이 컨테이너를 멈추는 일과 목록·규칙에서 빼는 일이 동시에 시작되고, 컨테이너가 먼저 끝나면 그사이에 온 요청은 사라진 프로세스로 간다">
+<svg class="fm fm-long" viewBox="0 0 700 372" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="파드 삭제 시 컨테이너 종료와 라우팅 규칙 갱신은 서로 기다리지 않아요. 컨테이너가 먼저 끝나면 갱신 전까지 옛 파드로 요청이 갈 수 있어요">
 <defs><marker id="k80-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">파드를 지우면 두 가지 일이 동시에 시작돼요</text>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">파드를 지우면 두 절차가 서로 기다리지 않고 진행돼요</text>
 <path d="M158 170 C 172 140, 184 116, 196 104" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr1)"/>
 <path d="M158 210 C 172 232, 184 244, 196 248" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr1)"/>
 <path class="k8s80a-sig" d="M322 102 C 334 101, 345 103, 356 102" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr1)"/>
@@ -243,27 +246,27 @@
 <path d="M24 158 C 70 155, 120 159, 156 157 C 158 180, 157 200, 156 222 C 110 225, 70 221, 25 223 C 22 200, 23 180, 24 158 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linejoin="round"/>
 <text x="90" y="185" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">API 서버</text>
 <text x="90" y="208" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">삭제 표시를 남김</text>
-<g class="fm-mo k8s80a-one" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle"><text x="84" y="116">preStop이 없는</text><text x="84" y="138">빠른 종료 앱</text></g>
+<g class="fm-mo k8s80a-one" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle"><text x="84" y="116">preStop이 없는</text><text x="84" y="138">nginx 기본 종료</text></g>
 <g class="fm-mo k8s80a-two" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d6591" text-anchor="middle"><text x="84" y="116">같은 앱에</text><text x="84" y="138">preStop sleep 5</text></g>
-<text class="fm-mo k8s80a-note" x="90" y="246" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">점의 빠르기는</text>
-<text class="fm-mo k8s80a-note" x="90" y="266" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">실제 시간과 달라요</text>
+<text class="fm-mo k8s80a-note" x="90" y="246" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">점이 움직이는 시간은</text>
+<text class="fm-mo k8s80a-note" x="90" y="266" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">실제 소요 시간과 달라요</text>
 <text x="200" y="66" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d6591">A. 컨테이너 멈추기: kubelet</text>
 <g class="k8s80a-pre">
 <path d="M200 78 C 240 76, 285 79, 320 77 C 322 94, 321 110, 320 126 C 285 128, 240 125, 201 127 C 198 110, 199 94, 200 78 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2" stroke-linejoin="round"/>
 <text x="260" y="100" font-family="Menlo, monospace" font-size="13" text-anchor="middle" fill="#3d3a34">preStop</text>
 <text x="260" y="119" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">있으면 먼저</text>
-<text x="270" y="150" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">sleep 5면 SIGTERM이 5초 뒤</text>
+<text x="270" y="150" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">sleep 5로 정지 신호를 5초 늦춤</text>
 </g>
 <path class="fm-mo k8s80a-wait" d="M203 133 C 240 132, 285 134, 318 133" fill="none" stroke="#4a7fb5" stroke-width="4" stroke-linecap="round"/>
 <g class="k8s80a-sig">
 <path d="M360 78 C 400 76, 445 79, 480 77 C 482 94, 481 110, 480 126 C 445 128, 400 125, 361 127 C 358 110, 359 94, 360 78 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2" stroke-linejoin="round"/>
-<text x="420" y="100" font-family="Menlo, monospace" font-size="13" text-anchor="middle" fill="#3d3a34">SIGTERM</text>
-<text x="420" y="119" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">정지 신호</text>
+<text x="420" y="100" font-family="Menlo, monospace" font-size="13" text-anchor="middle" fill="#3d3a34">SIGQUIT</text>
+<text x="420" y="119" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">nginx 정지 신호</text>
 </g>
 <g class="k8s80a-end">
 <path d="M520 78 C 570 76, 630 79, 676 77 C 678 94, 677 110, 676 126 C 630 128, 570 125, 521 127 C 518 110, 519 94, 520 78 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.2" stroke-linejoin="round"/>
 <text x="598" y="109" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">프로세스 끝</text>
-<text x="598" y="150" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">빠른 종료 앱은 곧바로</text>
+<text x="598" y="150" font-family="'Nanum Pen Script', cursive" font-size="17" text-anchor="middle" fill="#8a8272">처리 중인 요청을 마친 뒤</text>
 </g>
 <text x="200" y="212" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">B. 목록·규칙에서 빼기: EndpointSlice, 그다음 노드마다 kube-proxy</text>
 <g class="k8s80a-eps">
@@ -281,16 +284,16 @@
 <text x="558" y="266" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">노드마다 따로</text>
 <text x="558" y="291" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">목록이 바뀐 뒤에 고침(28편)</text>
 </g>
-<text class="k8s80a-gap" x="350" y="338" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">A가 B보다 먼저 끝나면 그사이에 온 요청은 사라진 프로세스로 가요</text>
-<text class="k8s80a-fix" x="350" y="363" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">preStop은 A가 끝나는 때를, readinessProbe는 새 파드가 ready=true로 바뀌는 때를 늦춰요</text>
+<text class="k8s80a-gap" x="350" y="338" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">A가 B보다 먼저 끝나면 노드가 이미 종료된 파드로 새 연결을 보낼 수 있어요</text>
+<text class="k8s80a-fix" x="350" y="363" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">preStop은 정지 신호를 늦추고, readinessProbe는 새 파드가 요청을 받을 준비가 됐는지 확인해요</text>
 </svg>
 </div>
 <p class="obsv-figcap">그림 1. 파드를 지우면 컨테이너를 멈추는 일(A)과 목록·규칙에서 빼는 일(B)이 동시에 시작되고, 서로를 기다리지 않아요. B에 적힌 시간은 preStop 없이 지웠을 때 잰 값이에요.</p>
 
-<h3>그런데 왜 한 건도 실패하지 않았을까?</h3>
+<h3>요청을 드문드문 보내면 연결이 끊길 순간을 놓치기 쉬워요</h3>
 <p>실패가 드러나기 어려운 조건이 세 가지나 겹쳐 있었어요.</p>
-<p>&bull; 요청이 드물었어요. 새 연결만 초당 16건 남짓(14초에 224번) 보냈으니, 요청이 끊길 수 있는 시간이 짧으면 그 안에 걸리는 요청도 몇 건 안 돼요<br>
-&bull; nginx가 하던 요청을 마치고 끝났어요. nginx 이미지의 정지 신호는 SIGQUIT인데(65편), nginx 문서를 보면 QUIT은 graceful shutdown, 즉 하던 요청을 마치고 끝내는 신호예요. 그래서 열린 연결을 갑자기 끊지 않아요<br>
+<p>&bull; 요청이 드물었어요. 14초 동안 224번, 초당 16번꼴로 요청을 보냈어요. 요청할 때마다 새로 연결했는데, 연결이 끊길 수 있는 시간이 짧으면 그사이에 들어오는 요청도 몇 건 안 돼요<br>
+&bull; 이 실험에서 쓴 nginx 이미지의 정지 신호는 SIGQUIT이에요(65편). <a href="https://nginx.org/en/docs/control.html">nginx 신호 설명</a>을 보면 QUIT은 graceful shutdown, 즉 처리 중인 요청을 마치고 종료하라는 신호예요<br>
 &bull; 앞에 로드밸런서가 없었어요. 요청을 보낸 마스터 노드에서는 그 노드의 kube-proxy가 고친 규칙이 바로 적용됐고, 중간에 엔드포인트 목록을 따로 들고 있는 곳도 없었어요</p>
 
 <div class="obsv-callout"><div class="obsv-ct">⚠️ 실패 0건은 이 조건에서 못 봤다는 얘기예요</div>
@@ -299,20 +302,21 @@
 
 <h2>2. 부하를 걸고 롤아웃했더니 연결 거부·리셋·타임아웃이 섞여 나왔다</h2>
 
-<p>이번에는 조건을 실제 배포에 가깝게 바꿨어요. client 파드(curlimages/curl:8.11.1)가 35초(처음 실험만 40초) 동안 Service로 요청을 보내는데, 시작하고 4초 뒤에 replicas가 3인 Deployment를 <code style="font-family:Menlo,monospace;font-size:14px;">rollout restart</code>했어요. 롤링 업데이트 설정은 기본값(maxSurge·maxUnavailable 25%) 그대로예요. client 파드 안에서는 클라이언트 5개를 동시에 돌렸어요. 4개는 keep-alive 연결을 쓰고 나머지 1개는 매번 연결을 새로 맺어요. keep-alive 쪽은 curl 한 번에 URL을 10개씩 줘서 같은 연결로 10건을 보내게 했어요.</p>
+<p>이번에는 Deployment가 관리하는 nginx 파드를 3개로 늘리고 client 파드(curlimages/curl:8.11.1)에서 클라이언트 5개를 동시에 돌렸어요. 4개는 curl 한 번에 URL을 10개씩 넘겨서 연결을 재사용하게 하고, 나머지 1개는 요청마다 새로 연결했어요.</p>
+<p>부하를 주기 시작하고 4초 뒤에 <code style="font-family:Menlo,monospace;font-size:14px;">rollout restart</code>로 파드를 교체했어요. 교체 중에 파드를 얼마나 더 띄워도 되는지(maxSurge), 몇 개까지 준비되지 않아도 되는지(maxUnavailable)는 둘 다 기본값인 25%로 뒀어요. 부하를 주는 시간은 처음 실험만 40초로 잡고 이후에는 35초로 맞췄어요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: keep-alive 연결</div>
 HTTP/1.1에서 요청 하나가 끝나도 TCP 연결을 닫지 않고 다음 요청에 다시 쓰는 방식이에요. 연결을 새로 맺는 비용은 줄지만, 그 연결은 처음 붙은 파드에 계속 묶여 있어요. 그래서 Service 규칙이 바뀌어도 이미 맺은 연결은 옛 파드로 가요.</div>
 
-<p>앱은 세 가지로 바꿔 가며 돌렸어요. 하던 요청을 마무리하고 끝나는 nginx 기본 종료(SIGQUIT), 신호를 받자마자 끝나는 빠른 종료, 그리고 빠른 종료에 preStop sleep 5를 더한 경우예요. 빠른 종료는 SIGTERM을 받으면 열린 연결을 정리하지 않고 바로 끝나 버리는 앱을 흉내 낸 거예요. 셸이 PID 1로 남아 있다가 SIGTERM이나 SIGQUIT을 받으면 <code style="font-family:Menlo,monospace;font-size:14px;">nginx -s stop</code>을 부르게 만들었어요.</p>
+<p>처음 실험에서는 nginx의 종료 방식과 preStop 설정을 바꿔 가며 세 가지 조건을 비교했어요. 처리 중인 요청을 마치고 끝나는 nginx 기본 종료(SIGQUIT), 신호를 받자마자 끝나는 빠른 종료, 그리고 빠른 종료에 preStop sleep 5를 더한 경우예요. 빠른 종료는 SIGTERM을 받으면 열린 연결을 정리하지 않고 바로 끝나 버리는 앱을 흉내 낸 거예요. 컨테이너에서 정지 신호를 받는 첫 프로세스(PID 1)로 셸을 띄웠어요. 이 셸이 SIGTERM이나 SIGQUIT을 받으면 <code style="font-family:Menlo,monospace;font-size:14px;">nginx -s stop</code>을 부르게 만들었어요.</p>
 
 <p>롤아웃 실험은 조건과 기록 방식을 바꿔 가며 여러 번 했어요. 아래에서 섞이지 않게 이름을 붙여 둘게요.</p>
 <p>&bull; 처음 실험: Service의 DNS 이름으로 보내고 실패한 건수만 셌어요<br>
-&bull; 종류 실험: DNS 조회를 빼려고 ClusterIP로 바로 보내면서 실패한 시각과 curl 종료 코드를 남겼어요. 글 첫머리의 64건이 여기서 나온 결과예요<br>
-&bull; 반복 실험: 종류 실험을 조건마다 3번씩 다시 돌렸어요<br>
+&bull; 실패 유형별 실험: DNS 조회를 건너뛰고 ClusterIP로 바로 요청을 보냈어요. 요청이 실패한 시각과 curl 종료 코드를 기록했어요. 글 첫머리의 64건도 이때 나왔어요<br>
+&bull; 반복 실험: 실패 유형별 실험을 조건마다 3번씩 다시 돌렸어요<br>
 &bull; 추적 실험: 같은 부하를 걸면서, client 파드가 있는 노드에서 tcpdump로 패킷을 잡고 커널의 연결 기록인 conntrack도 읽었어요(5절)</p>
 
-<p>처음 실험의 결과부터 볼게요. 출력에서 ka000은 keep-alive 클라이언트 4개가, new000은 매번 새로 연결하는 클라이언트 1개가 HTTP 응답을 받지 못한 요청이고, 바로 앞의 숫자가 그 건수예요.</p>
+<p>처음 실험의 결과부터 볼게요. HTTP 응답을 받지 못한 요청은 두 가지로 나눠서 집계했어요. keep-alive 클라이언트 4개에서 실패한 요청은 ka000으로 표시했어요. 매번 새로 연결한 클라이언트 1개에서 실패한 요청은 new000으로 표시했고요. 각 표시 앞의 숫자가 실패한 요청 수예요.</p>
 
 <div class="obsv-code">## (1) graceful: nginx 기본 종료, preStop 없음
   keep-alive(4개) 요청 101630, 실패 26   26 ka000
@@ -326,80 +330,83 @@ HTTP/1.1에서 요청 하나가 끝나도 TCP 연결을 닫지 않고 다음 요
 
 <p>&rarr; nginx 기본 종료에서도 29건이 실패했어요. 빠른 종료에서는 124건이었고, 여기에 preStop 5초를 더하니 14건이었어요. 하던 요청을 마무리하는 앱이라고 실패가 0이 되지는 않았고, preStop만 넣었을 때도 마찬가지였어요.</p>
 
-<p>남은 실패가 어디서 나는지 보려고 종류 실험에서는 빠른 종료 앱에 preStop sleep 5와 readinessProbe(httpGet /, 1초마다)를 넣었다 뺐다 하며 네 가지 조건을 만들었어요. readinessProbe는 컨테이너가 요청을 받을 준비가 됐는지 검사하는 설정이에요(57편).</p>
+<p>남은 실패가 어디서 나는지 보려고 실패 유형별 실험에서는 빠른 종료 앱에 preStop sleep 5와 readinessProbe(1초마다 80번 포트의 / 경로에 HTTP GET 요청)를 넣었다 뺐다 하며 네 가지 조건을 만들었어요. 검사에 성공해야 새 파드로 요청이 가요(57편).</p>
 
 <div style="overflow-x:auto;margin:20px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
 <thead><tr style="background:#f1eadc;"><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">조건(빠른 종료 앱)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">요청(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">실패 종류 e7 / e56 / e28(건)</th></tr></thead>
 <tbody><tr><td style="padding:9px;border:1px solid #d8cfba;">(a) preStop 없음, readiness 없음</td><td style="padding:9px;border:1px solid #d8cfba;">131,037</td><td style="padding:9px;border:1px solid #d8cfba;">64</td><td style="padding:9px;border:1px solid #d8cfba;">24 / 1 / 39</td></tr>
-<tr><td style="padding:9px;border:1px solid #d8cfba;">(b) preStop 5만</td><td style="padding:9px;border:1px solid #d8cfba;">97,594</td><td style="padding:9px;border:1px solid #d8cfba;">62</td><td style="padding:9px;border:1px solid #d8cfba;">33 / 0 / 29</td></tr>
-<tr><td style="padding:9px;border:1px solid #d8cfba;">(c) preStop 5 + readinessProbe</td><td style="padding:9px;border:1px solid #d8cfba;">145,715</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0 / 0 / 0</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">(b) preStop 5초만</td><td style="padding:9px;border:1px solid #d8cfba;">97,594</td><td style="padding:9px;border:1px solid #d8cfba;">62</td><td style="padding:9px;border:1px solid #d8cfba;">33 / 0 / 29</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">(c) preStop 5초 + readinessProbe</td><td style="padding:9px;border:1px solid #d8cfba;">145,715</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0 / 0 / 0</td></tr>
 <tr><td style="padding:9px;border:1px solid #d8cfba;">(d) readinessProbe만</td><td style="padding:9px;border:1px solid #d8cfba;">130,101</td><td style="padding:9px;border:1px solid #d8cfba;">38</td><td style="padding:9px;border:1px solid #d8cfba;">22 / 2 / 14</td></tr></tbody></table></div>
 
 <p>실패가 없었던 건 둘 다 넣은 (c)뿐이었어요. 나머지 조건은 실패한 시각을 파드 이벤트(Started·Killing)와 나란히 놓아 봤는데, 종류마다 실패한 순간이 달랐어요.</p>
-<p>&bull; e7은 두 순간에 몰렸어요. 처음 배포한 파드가 막 뜬 상태에서 부하를 시작했을 때((a) 6건, (b) 33건)와 옛 파드가 Killing된 순간((a) 18건, (d) 22건)이에요<br>
+<p>&bull; e7은 두 순간에 몰렸어요. 처음 배포한 파드가 뜨자마자 부하를 걸었을 때는 (a)에서 6건, (b)에서 33건이 났어요. 옛 파드에 Killing 이벤트가 찍혔을 때는 (a)에서 18건, (d)에서 22건이 났어요<br>
 &bull; e56은 Killing 순간에만 1~2건 났어요<br>
 &bull; e28은 (a)(b)(d)에서 롤아웃 시각과 맞지 않게 흩어져 있었고, (c)에서는 없었어요</p>
-<p>여기 찍힌 시각은 curl 호출이 끝난 때라서 실제로는 그보다 먼저 실패했을 수 있어요. 호출 한 번에 10건을 보내고 2초 타임아웃은 전송마다 따로 걸리니까, "e28×10"이 찍힌 호출이라면 첫 실패는 찍힌 시각보다 20초 가까이 앞서요.</p>
+<p>여기 찍힌 시각은 curl 호출이 끝난 때라서 실제로는 그보다 먼저 실패했을 수 있어요. keep-alive 쪽은 한 번에 10건씩 보내고 전송마다 2초씩 기다려요. "e28×10"은 같은 초에 타임아웃 10건을 기록했다는 뜻이에요. 이게 모두 한 번의 호출에서 나왔다면 첫 요청은 기록 시각보다 20초쯤 앞서 시작했을 거예요.</p>
 
-<h3>(c)에서 실패가 없었던 건 우연이었을까?</h3>
-<p>한 번 돌린 결과로는 알 수 없어서 반복 실험을 했어요. 네임스페이스와 이름만 바꾸고 조건마다 3번씩, 회차마다 (a)(b)(c)(d) 순서로 돌렸어요. 이름은 회차마다 다르게 지어서 앞서 돌린 회차의 이벤트와 섞이지 않게 했어요. 표에는 종류 실험에서 나온 값도 나란히 적었어요.</p>
+<h3>세 번 더 돌려 봐도 두 설정을 함께 쓴 (c)에서만 매번 성공했어요</h3>
+<p>앞선 실험과 이벤트가 섞이지 않게 네임스페이스를 바꾸고 회차마다 이름도 다르게 붙였어요. 그 밖의 조건은 그대로 두고 (a)부터 (d)까지 순서대로 3번 반복했어요. 표 오른쪽에는 앞서 실패 종류를 나눠 본 실험 결과도 붙였어요.</p>
+<p>같은 조건으로 비교하려면 Mac에서 <a href="https://github.com/DDINGJOO/k8s-playground">k8s-playground</a>의 실습 클러스터를 띄운 뒤 그 저장소 루트에서 <code>./lab kubectl get nodes</code>로 노드 4대가 Ready인지 확인해요. 아래 명령에서 <code>/path/to/Platform-study</code>는 이 글의 실습 자료를 내려받은 경로로 바꿔 주세요. 스크립트가 blog-80 네임스페이스에 client 파드와 nginx:1.27-alpine 기반 Deployment, Service를 만들었다가 지우니 같은 이름의 리소스가 없는 실습 환경에서 돌려요.</p>
+<p><code>LAB="$PWD" bash /path/to/Platform-study/<wbr>labs/devops/<wbr>k8s-study/out/<wbr>80-rollout-drop-repeat.sh</code></p>
+<p>끝에 나오는 ‘회차별 실패’에서 각 조건에 요청 수가 찍혔는지 먼저 봐요. 그다음 실패한 건수와 e7·e56·e28을 비교하고, 실패한 시각을 같은 회차의 파드 시작(Started)·종료 시작(Killing) 이벤트와 맞춰 보세요. 배포 완료 메시지가 떠도 모든 요청에 HTTP 200 응답이 왔는지는 따로 확인해야 해요.</p>
 
 <div style="overflow-x:auto;margin:20px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
-<thead><tr style="background:#f1eadc;"><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">조건</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 1회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 2회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 3회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">종류 실험 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">네 번의 범위</th></tr></thead>
+<thead><tr style="background:#f1eadc;"><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">조건</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 1회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 2회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">반복 3회 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">실패 유형별 실험 실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">네 번의 범위</th></tr></thead>
 <tbody><tr><td style="padding:9px;border:1px solid #d8cfba;">(a) 둘 다 없음</td><td style="padding:9px;border:1px solid #d8cfba;">30</td><td style="padding:9px;border:1px solid #d8cfba;">45</td><td style="padding:9px;border:1px solid #d8cfba;">36</td><td style="padding:9px;border:1px solid #d8cfba;">64</td><td style="padding:9px;border:1px solid #d8cfba;">30~64건</td></tr>
-<tr><td style="padding:9px;border:1px solid #d8cfba;">(b) preStop 5만</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">11</td><td style="padding:9px;border:1px solid #d8cfba;">62</td><td style="padding:9px;border:1px solid #d8cfba;">0~62건</td></tr>
-<tr><td style="padding:9px;border:1px solid #d8cfba;">(c) preStop 5 + readinessProbe</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0건 (요청 565,297)</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">(b) preStop 5초만</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">11</td><td style="padding:9px;border:1px solid #d8cfba;">62</td><td style="padding:9px;border:1px solid #d8cfba;">0~62건</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">(c) preStop 5초 + readinessProbe</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0건 (요청 565,297)</td></tr>
 <tr><td style="padding:9px;border:1px solid #d8cfba;">(d) readinessProbe만</td><td style="padding:9px;border:1px solid #d8cfba;">38</td><td style="padding:9px;border:1px solid #d8cfba;">32</td><td style="padding:9px;border:1px solid #d8cfba;">38</td><td style="padding:9px;border:1px solid #d8cfba;">38</td><td style="padding:9px;border:1px solid #d8cfba;">32~38건</td></tr></tbody></table></div>
 
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/80/01-rollout-drop-repeat.png" alt="반복 실험을 조건마다 3번 돌린 결과 표: (a) 30·45·36건, (b) 0·0·11건, (c) 0·0·0건(요청 419,582), (d) 38·32·38건 실패" style="max-width:100%;height:auto;border-radius:10px;" loading="lazy"></div>
 <p class="obsv-figcap">그림 2. 반복 실험의 회차별 요청 건수와 실패 종류예요. (c)만 세 번 모두 실패가 없었어요.</p>
 
-<p>&rarr; (c)는 종류 실험까지 합쳐도 ClusterIP로 보낸 네 번, 요청 56만 5,297건에서 실패가 하나도 없었어요. (a)는 30~64건, (d)는 32~38건으로 돌릴 때마다 실패가 났어요. (b)는 0, 0, 11, 62건으로 회차마다 차이가 컸어요. (b)의 3회째에 난 11건은 모두 e28이었는데, 그중 5건은 아직 재시작하기 전, 부하를 시작한 직후에 났어요.</p>
+<p>&rarr; (c)에서는 실패 유형별 실험을 포함해 네 차례에 걸쳐 ClusterIP로 요청을 56만 5,297건 보냈는데 한 건도 실패하지 않았어요. (a)는 30~64건, (d)는 32~38건으로 돌릴 때마다 실패가 났어요. (b)는 0, 0, 11, 62건으로 회차마다 차이가 컸어요. (b)의 3회째에 난 11건은 모두 e28이었는데, 그중 5건은 아직 재시작하기 전, 부하를 시작한 직후에 났어요.</p>
 
-<p>사실 (c)에서도 실패를 본 적이 한 번 있어요. 종류 실험보다 먼저, DNS 이름으로 보내면서 실패 시각만 남긴 실행이 있었는데 그때 (c)에서 호출 하나에 든 요청 6건이 실패했어요. 부하를 시작한 직후, 재시작하기 3초 전에 끝난 호출이라 롤아웃 중에 난 실패는 아니에요. 실패 종류를 남겨 두지 않아서 원인은 몰라요.</p>
+<p>실패 유형별 실험에 앞서 DNS 이름으로 요청을 보내고 실패 시각만 기록한 적이 있어요. 그때는 (c)에서도 curl을 한 번 호출해 보낸 요청 중 6건이 실패했어요. 부하를 시작한 직후, 재시작하기 3초 전에 끝난 호출이라 롤아웃 중에 난 실패는 아니에요. 실패 종류를 남겨 두지 않아서 원인은 몰라요.</p>
 
-<h2>3. 지우는 쪽: 엔드포인트 목록에서 빠지기 전에 프로세스가 사라진다</h2>
+<h2>3. 노드가 옛 파드로 새 연결을 보내는 동안 앱이 먼저 끝나면 요청이 끊긴다</h2>
 
-<h3>preStop은 무엇을 막을까?</h3>
-<p>노드의 규칙이 바뀌기도 전에 옛 파드가 먼저 끝나 버리는 걸 막아 줘요. preStop이 없는 (a)와 (d)에서는 돌릴 때마다 옛 파드가 Killing되는 순간에 e7이 몰렸어요. 반복 실험에서 Killing 이벤트와 같은 초에 찍힌 e7을 세어 보면 (a)가 9·20·11건, (d)가 25·17·14건이었어요.</p>
+<h3>preStop으로 종료를 늦췄더니 옛 파드를 지울 때 연결 거부가 사라졌어요</h3>
+<p>preStop이 없는 (a)와 (d)에서는 돌릴 때마다 옛 파드에 Killing 이벤트가 찍힌 순간에 e7이 몰렸어요. 반복 실험에서 Killing 이벤트와 같은 초에 찍힌 e7을 세어 보면 (a)가 9·20·11건, (d)가 25·17·14건이었어요.</p>
 
-<p>추적 실험에서는 이 순간을 더 자세히 보려고 client 노드(client 파드가 있는 노드)에서 tcpdump로 SYN(TCP 연결을 시작하는 패킷)과 RST를 잡았어요. 잡힌 RST는 모두 Killing된 옛 파드에서 왔어요. 추적 실험은 네 번 돌렸는데, 그중 두 번째인 추적 2(d)에서 옛 파드 m2kxb로 간 새 연결은 이렇게 바뀌었어요. 시각은 재시작한 때부터 쟀어요.</p>
+<p>추적 실험에서는 이 순간을 더 자세히 보려고 client 노드(client 파드가 있는 노드)에서 tcpdump로 SYN(TCP 연결을 시작하는 패킷)과 RST를 잡았어요. 잡힌 RST는 모두 종료 중인 옛 파드에서 왔어요. 연결을 받아들일 때 보내는 SYN-ACK는 수집하지 않아서 SYN 재전송도 RST도 없으면 응답한 것으로 봤어요. 추적 실험은 네 번 돌렸는데, 그중 두 번째인 추적 2(d)에서 옛 파드 m2kxb로 간 새 연결은 이렇게 바뀌었어요. 시각은 재시작한 때부터 쟀어요.</p>
 <p>&bull; 0.87초까지: SYN을 다시 보내거나 RST를 받는 일 없이 이어졌어요<br>
 &bull; 0.88~0.98초: RST를 받았어요<br>
 &bull; 0.99초부터: RST도 오지 않고 SYN이 그냥 사라졌어요</p>
 
-<p>빠른 종료 앱은 정지 신호를 받자마자 끝나요. 프로세스는 끝났는데 파드 네트워크가 아직 남아 있으면 커널이 RST로 거절하고(e7), 파드 네트워크까지 정리된 뒤에는 SYN이 그냥 버려지는 것으로 보여요(e28). 그때까지도 client 노드의 kube-proxy 규칙은 이 파드로 새 연결을 보내고 있었어요. 프로세스가 먼저 끝나고 규칙은 나중에 바뀐 거예요. 추적 2(d)에서 난 e56 4건도 바로 그 순간에 막 맺은 연결이 응답을 받기 전에 끊기면서 났어요.</p>
+<p>빠른 종료 앱은 정지 신호를 받자마자 끝나요. 프로세스는 끝났는데 파드 네트워크가 아직 남아 있으면 커널이 RST로 거절하고(e7), 파드 네트워크까지 정리된 뒤에는 SYN이 그냥 버려지는 것으로 보여요(e28). 그때까지도 client 노드의 kube-proxy 규칙은 이 파드로 새 연결을 보내고 있었어요. 프로세스가 먼저 끝나고 규칙은 나중에 바뀐 거예요. 추적 2(d)에서도 그 순간에 e56이 4건 났어요. 네 건 모두 클라이언트가 응답을 받기 전에 막 맺은 연결이 끊겼어요.</p>
 
-<p>옛 파드마다 이 순서가 똑같이 나타나지는 않았어요. preStop 없이 추적한 세 회차의 옛 파드 9개 가운데 RST를 받다가 SYN이 사라지는 순서가 다 보인 건 m2kxb와 kgdm8 둘이었고, gmcl5와 bztcp는 RST 없이 바로 SYN이 사라졌어요. RST 때문이 아닌 e7도 있었어요. 추적 3(a)에서 난 e7 14건 가운데 8건은 client 파드가 보낸 SYN이 노드의 어느 인터페이스로도 나가지 못한 채 곧바로 실패했어요. tcpdump 필터에 ICMP를 넣지 않아서 무엇이 거절했는지는 보지 못했어요.</p>
+<p>옛 파드마다 이 순서가 똑같이 나타나지는 않았어요. preStop 없이 추적한 세 회차의 옛 파드 9개 가운데 RST를 받다가 SYN이 사라지는 순서가 다 보인 건 m2kxb와 kgdm8 둘이었고, gmcl5와 bztcp는 RST 없이 바로 SYN이 사라졌어요. RST 때문이 아닌 e7도 있었어요. 추적 3(a)에서 e7이 난 14건 가운데 8건은 연결을 시도하자마자 실패했어요. 이때 client 파드가 보낸 SYN은 노드의 어느 인터페이스로도 나가지 못했어요. tcpdump 필터에 ICMP를 넣지 않아서 무엇이 거절했는지는 보지 못했어요.</p>
 
-<p>preStop sleep 5를 넣은 (b)에서는 Killing 순간의 실패가 없어졌어요. 반복 실험 3회에서도 종류 실험에서도 그 순간에 난 e7과 e56은 0건이었어요. 추적 4(b)를 보면 재시작하고 길게는 2.8초 뒤까지도 옛 파드로 새 연결이 갔는데 모두 응답을 받았어요. 규칙이 바뀌는 동안 파드가 살아 있었으니까요. kubelet은 preStop을 먼저 실행하고 그게 끝난 뒤에 SIGTERM을 보내요(67편). 그래서 preStop sleep을 넣으면 앱을 고치지 않고도 파드가 끝나는 때를 늦출 수 있어요.</p>
+<p>preStop sleep 5를 넣은 (b)에서는 Killing 순간의 실패가 없어졌어요. 실험을 3번 반복하는 동안 매번 그 순간에 e7과 e56은 각각 0건이었어요. 실패 유형별 실험에서도 마찬가지였어요. 추적 4(b)를 보면 재시작하고 길게는 2.8초 뒤까지도 옛 파드로 새 연결이 갔는데 SYN 재전송도 RST도 없었어요. kubelet이 preStop을 마친 뒤에야 컨테이너에 정지 신호를 보내니까(67편) 앱을 고치지 않고도 새 연결을 받을 시간을 벌 수 있었어요.</p>
 
-<h3>앱이 하던 요청을 마무리하면 되지 않을까?</h3>
-<p>2절의 nginx 기본 종료가 바로 그런 경우였는데 29건이 실패했어요. 하던 요청을 마무리하고 끝나는 graceful 종료는 이미 맺은 연결과 처리 중인 요청을 지켜 줘요. 하지만 규칙이 바뀌기 전에 새로 들어오는 연결까지 받아 주지는 않아요. 다만 이 실행에서는 실패 종류를 나눠 두지 않아서 29건이 모두 그런 새 연결이었는지는 몰라요.</p>
+<h3>처리 중인 요청을 마쳐도 뒤늦게 도착한 새 연결은 끊길 수 있어요</h3>
+<p>2절의 처음 실험에서는 nginx가 기본 설정대로 종료했을 때도 29건이 실패했어요. 이때는 건수만 세서 어떤 연결에서 왜 실패했는지는 몰라요.</p>
 
-<p>그래서 preStop과 graceful 종료는 막아 주는 실패가 서로 달라요. preStop은 노드의 규칙이 아직 옛 파드를 가리키는 동안 파드를 살려 두고, graceful 종료는 열린 연결을 정리해요. 하나만 넣으면 다른 쪽 실패가 남아요.</p>
+<p>한 가지 가능성은 nginx가 새 연결을 받지 않게 된 뒤에도 노드가 옛 파드로 연결을 보냈다는 거예요. nginx는 SIGQUIT을 받으면 새 연결은 그만 받고 처리 중인 요청에 응답한 뒤 종료해요(graceful 종료). 이때는 새 연결이 뒤늦게 도착해도 받을 수 없어요. 그래서 노드가 전달 규칙을 바꿀 동안은 preStop으로 정지 신호를 늦추고, 신호를 받은 뒤에는 앱이 처리 중인 요청을 마치도록 해요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">💡 preStop sleep은 얼마나 줄까</div>
-&bull; 모든 노드의 kube-proxy와 앞단 로드밸런서(LB)가 이 파드를 목록에서 빼는 데 걸리는 시간을 기준으로 잡아요. 1절에서 EndpointSlice는 0.35초 안에 바뀌었지만 노드의 규칙은 그 뒤에 고쳐져요(28편). 다른 실험인 추적 4(b)에서는 옛 파드 ljth2의 Killing 이벤트(초 단위로 찍힘)가 난 뒤로도 최대 1.4초, 재시작부터 세면 2.8초까지 client 노드가 그 파드로 새 연결을 보냈어요<br>
+&bull; 모든 노드의 kube-proxy와 앞단 로드밸런서(LB)가 이 파드를 목록에서 빼는 데 걸리는 시간을 기준으로 잡아요. 1절에서 삭제 명령을 내리고 약 0.35초 뒤에 EndpointSlice에서 주소가 사라졌지만 그 시각만으로는 노드가 언제 규칙을 고쳤는지 알 수 없어요(28편). 다른 실험인 추적 4(b)에서는 옛 파드 ljth2의 Killing 이벤트(초 단위로 찍힘)가 난 뒤로도 최대 1.4초, 재시작부터 세면 2.8초까지 client 노드가 그 파드로 새 연결을 보냈어요<br>
 &bull; 5초면 충분했다는 건 이 4노드 클러스터에서 나온 결과예요. Service가 많을수록 iptables 규칙을 다시 쓰는 데 오래 걸리고(47편), 앞단에 LB가 있으면 그 LB가 대상을 빼는 시간까지 더해야 해요(6절)<br>
-&bull; preStop에 쓰는 시간도 유예 시간(terminationGracePeriodSeconds)에 들어가요. 그래서 유예 시간은 preStop과 앱 정리 시간을 합친 것보다 크게 잡아요. preStop이 유예 시간을 다 쓰면 SIGTERM 뒤에 2초만 남아요(67편)<br>
+&bull; preStop에 쓰는 시간도 유예 시간(terminationGracePeriodSeconds)에 들어가요. 그래서 유예 시간은 preStop과 앱 정리 시간을 합친 것보다 크게 잡아요. 67편에서 preStop이 유예 시간을 다 썼을 때는 SIGTERM을 보내고 2초 뒤에 강제로 종료했어요<br>
 &bull; 기다리기만 할 거라면 컨테이너 안에서 명령을 실행하지 않아도 돼요. 1.37에서는 <code style="font-family:Menlo,monospace;font-size:14px;">lifecycle.preStop.sleep.seconds</code>에 초만 적으면 됐어요(67편)</div>
 
-<h2>4. 뜨는 쪽: 포트가 열리기 전에 엔드포인트 목록에 들어간다</h2>
+<h2>4. 준비 검사가 없으면 앱이 포트를 열기 전에 새 파드로 요청이 갈 수 있다</h2>
 
-<h3>readinessProbe는 무엇을 막을까?</h3>
-<p>새 파드가 응답할 준비를 마치기도 전에 Service의 새 연결이 그 파드로 가는 걸 막아 줘요. readinessProbe가 있으면 새 파드의 주소는 EndpointSlice에 ready=false로 올라가 있다가, 준비 검사를 통과한 뒤에 ready=true로 바뀌어요(57편). 없으면 kubelet은 컨테이너가 실행되는 순간 Ready로 봐요(62편). 그래서 주소가 바로 ready=true로 올라가고 kube-proxy가 새 연결을 보내기 시작해요. 이때 앱이 아직 포트를 열지 않았다면 그 연결은 거절되거나 응답을 받지 못해요.</p>
+<h3>readinessProbe를 넣었더니 부하를 시작할 때 연결 거부가 없었어요</h3>
+<p>새 파드의 주소가 EndpointSlice에 언제 올라왔는지보다 ready가 언제 true로 바뀌었는지가 중요해요. 이번처럼 readinessProbe로 HTTP 응답을 확인하면 검사에 성공하기 전까지 주소가 목록에 있어도 ready는 false예요(57편). 검사를 빼면 kubelet은 컨테이너가 실행되자마자 준비됐다고 볼 수 있어요(62편). 그때 노드가 새 파드로 연결을 보내도 아직 앱이 포트를 열지 않았다면 연결을 거절당하거나 응답을 받지 못할 수 있어요.</p>
 
-<p>이런 실패는 부하를 막 시작했을 때 가장 잘 보였어요. readinessProbe가 없으면 컨테이너가 뜨자마자 첫 배포의 rollout status가 끝나고, 곧바로 부하가 들어가거든요. 종류 실험에서는 이때 e7이 (a)에서 6건, (b)에서 33건 났고, 반복 실험에서는 (a) 1회째에만 6건이 났어요. readinessProbe가 있는 (c)(d)에서는 두 실험 모두 이 순간에 e7이 한 번도 나지 않았어요.</p>
+<p>이런 실패는 부하를 막 시작했을 때 가장 잘 보였어요. readinessProbe가 없으면 컨테이너가 뜨자마자 첫 배포의 rollout status가 끝나고, 곧바로 부하가 들어가거든요. 실패 유형별 실험에서는 이때 e7이 (a)에서 6건, (b)에서 33건 났고, 반복 실험에서는 (a) 1회째에만 6건이 났어요. readinessProbe가 있는 (c)(d)에서는 두 실험 모두 이 순간에 e7이 한 번도 나지 않았어요.</p>
 
-<p>다만 부하를 시작한 직후에 난 실패 중에는 readinessProbe와 상관없는 것도 있었어요. 2초 타임아웃 5건이 한꺼번에 난 회차는 readinessProbe가 있든 없든 나왔어요(반복 실험 (a) 2·3회, (b) 3회, (d) 3회, 종류 실험 (d)). 추적 실험을 네 번 돌리는 동안에는 다시 나타나지 않아서 그 원인은 확인하지 못했어요.</p>
+<p>readinessProbe를 넣었을 때도 뺐을 때도 부하를 시작하자마자 2초 타임아웃이 한꺼번에 5건씩 난 적이 있어요(반복 실험 (a) 2·3회, (b) 3회, (d) 3회, 실패 유형별 실험 (d)). 추적 실험을 네 번 돌리는 동안에는 다시 나타나지 않아서 그 원인은 확인하지 못했어요.</p>
 
-<p>롤아웃 중에 새로 뜬 파드에서도 준비가 덜 됐을 때 요청이 간 듯한 흔적이 보였어요. readinessProbe가 없는 추적 1(a)과 3(a)에서는 재시작하고 0.8~1.2초 뒤에 새 파드로 간 연결 시도가 각각 3개와 4개 늦어졌어요. 1초 안에 응답을 받지 못해 SYN을 다시 보낸 연결들이에요. 실패로 끝나지는 않았으니 SYN을 다시 보낸 뒤에 응답을 받은 것으로 보이고, 그만큼 요청이 1초 남짓 늦어졌어요. readinessProbe가 있는 추적 2(d)에는 이런 시도가 없었어요. 새 파드로 간 SYN이 어디서 지체됐는지는 이번에 보지 않았어요.</p>
+<p>롤아웃 도중 새로 뜬 파드로 SYN을 두 번 보낸 적도 있어요. readinessProbe가 없는 추적 1(a)과 3(a)에서 재시작 후 0.8~1.2초 사이에 새 파드로 연결을 시도했을 때예요. 각각 3건과 4건에서 1초 안에 응답이 오지 않아 SYN을 다시 보냈어요. readinessProbe가 있는 추적 2(d)에서는 이런 재전송이 없었어요.</p>
 
-<p>readinessProbe만 넣어서는 해결되지 않아요. (d)는 종류 실험과 반복 실험을 합친 네 번 모두 32~38건이 실패했어요. 새 파드로 요청을 늦게 보내도 옛 파드가 먼저 끝나는 건 그대로니까요. preStop만 있는 (b)는 0~62건으로 회차마다 달랐고, ClusterIP로 보낸 네 번 모두 0건이었던 건 둘 다 넣은 (c)뿐이었어요.</p>
+<p>실패한 요청 중에는 이 연결 시도와 시각이 맞는 게 없었어요. SYN을 다시 보낸 뒤에야 응답이 와서 요청이 1초 남짓 늦어진 것으로 보여요. 실패 건수만 세면 이 지연은 보이지 않아요. 다만 SYN이 어디서 지체됐는지는 확인하지 못해서 그때 앱이 아직 포트를 열지 않았는지는 알 수 없어요.</p>
 
 <div class="obsv-fig">
-<svg class="fm fm-long" viewBox="0 0 700 418" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="롤링 업데이트에서 새 파드는 응답하기 전에, 옛 파드는 끝난 뒤에 요청을 받을 수 있고, 앞쪽은 readinessProbe가 뒤쪽은 preStop이 막는다">
+<svg class="fm fm-long" viewBox="0 0 700 418" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="새 파드가 응답할 준비를 하기 전에는 readinessProbe로 트래픽 유입을 늦출 수 있어요. 옛 파드에서는 preStop으로 종료를 늦춰 라우팅 규칙을 갱신할 시간을 벌 수 있어요">
 <defs><marker id="k80-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
 <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">롤링 업데이트 중에 요청이 끊길 수 있는 두 구간</text>
 <text x="40" y="82" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">새 파드</text>
@@ -412,28 +419,28 @@ HTTP/1.1에서 요청 하나가 끝나도 TCP 연결을 닫지 않고 다음 요
 <rect class="fm-mo k8s80b-veil" x="30" y="94" width="642" height="20" fill="#fdfaf3"/><rect class="fm-mo k8s80b-veil" x="30" y="248" width="642" height="32" fill="#fdfaf3"/>
 <g class="k8s80b-start">
 <path d="M120 86 C 121 98, 119 110, 120 122" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/>
-<text x="120" y="142" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">컨테이너 시작, 바로 ready=true</text>
+<text x="120" y="142" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">검사 없으면 즉시 ready=true 가능</text>
 <text x="190" y="88" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#a86b12" text-anchor="middle">아직 응답하지 못함</text>
-<text x="40" y="170" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">뜨는 쪽: 새 파드로 간 요청이 1초 남짓 지연, 첫 배포 직후에는 e7</text>
+<text x="40" y="170" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">새 파드로 보낸 SYN을 약 1초 뒤 재전송한 사례가 있어요</text>
 </g>
 <g class="k8s80b-kill">
 <path d="M200 240 C 201 252, 199 264, 200 276" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/>
 <text x="200" y="296" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">Killing, 빠른 종료</text>
 <text x="310" y="242" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">끝났는데 규칙에는 남음</text>
-<text x="40" y="324" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">지우는 쪽: e7(RST), e28(SYN이 사라짐), e56(막 맺은 연결이 끊김)</text>
+<text x="40" y="324" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">종료 중 관찰한 오류: e7(연결 실패), e28(시간 초과), e56(응답 수신 실패)</text>
 </g>
 <g class="k8s80b-serve">
 <path d="M260 86 C 261 98, 259 110, 260 122" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/>
 <text x="268" y="142" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">응답 시작</text>
 <text x="460" y="88" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">요청을 받음</text>
 </g>
-<text class="k8s80b-ct" x="280" y="297" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">죽은 파드로 보낸 SYN의 conntrack 항목은 120초 동안 남음(5절)</text>
+<text class="k8s80b-ct" x="280" y="297" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">SYN_SENT의 기본 만료 시간은 120초(5절)</text>
 <g class="k8s80b-rule">
 <path d="M420 240 C 421 252, 419 264, 420 276" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/>
 <text x="428" y="242" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">client 노드 규칙에서 빠짐</text>
 </g>
-<text class="k8s80b-fixa" x="40" y="192" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">막는 설정: readinessProbe</text>
-<text class="k8s80b-fixb" x="40" y="346" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">막는 설정: preStop (열린 연결은 앱의 graceful 종료)</text>
+<text class="k8s80b-fixa" x="40" y="192" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">대응: readinessProbe</text>
+<text class="k8s80b-fixb" x="40" y="346" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">대응: preStop과 앱의 정상 종료</text>
 <g class="fm-mo k8s80b-head">
 <path d="M40 93 C 41 102, 39 111, 40 120" fill="none" stroke="#b3502f" stroke-width="2.6" stroke-linecap="round"/>
 <path d="M40 247 C 41 258, 39 270, 40 281" fill="none" stroke="#b3502f" stroke-width="2.6" stroke-linecap="round"/>
@@ -441,20 +448,20 @@ HTTP/1.1에서 요청 하나가 끝나도 TCP 연결을 닫지 않고 다음 요
 </g>
 <path d="M40 372 C 250 370, 450 374, 666 372" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr2)"/>
 <text x="666" y="392" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">시간 (실제 비율은 아님)</text>
-<text class="k8s80b-done" x="350" y="410" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">둘 다 넣은 (c)는 네 번 모두 실패 0건</text>
+<text class="k8s80b-done" x="350" y="410" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">두 설정을 함께 쓴 (c)는 ClusterIP 실험 네 번 모두 실패 0건</text>
 </svg>
 </div>
-<p class="obsv-figcap">그림 3. 두 설정이 없으면 새 파드는 준비되기도 전에 목록에 들어가고, 옛 파드는 노드의 규칙에서 빠지기도 전에 끝나요.</p>
+<p class="obsv-figcap">그림 3. readinessProbe가 없으면 앱이 준비되기 전에 새 파드로 연결이 갈 수 있어요. preStop이 없으면 노드의 전달 규칙이 바뀌기 전에 옛 파드가 종료될 수 있어요.</p>
 
-<h2>5. 롤아웃이 끝난 뒤에 난 타임아웃은 죽은 파드를 가리키는 conntrack 항목 때문이었다</h2>
+<h2>5. 롤아웃 뒤에도 같은 출발 포트를 다시 쓰면 옛 파드로 연결을 시도했다</h2>
 
-<p>2절의 e28에는 이상한 데가 있었어요. 롤아웃은 2초 만에 끝났는데 2초 타임아웃은 그 뒤로도 수십 초 동안 띄엄띄엄 났어요. 종류 실험의 (a)에서는 "e28×10"이 두 번 연달아 찍히기도 했어요. 원인으로 의심한 것 가운데 하나가 커널이 남기는 연결 기록인 conntrack이에요.</p>
+<p>2절의 (a)에서 롤아웃은 2초 만에 끝났는데 수십 초가 지난 뒤에도 2초 타임아웃이 났어요. "e28×10"이 두 번 연달아 찍히기도 했고요. 옛 파드가 사라진 뒤에도 어딘가에 그 주소가 남아 있었을까요? 리눅스 커널이 연결마다 남기는 기록인 conntrack부터 살펴봤어요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: conntrack과 5-tuple</div>
 conntrack은 리눅스 커널이 노드를 지나는 연결마다 남기는 기록이고, 연결은 5-tuple(프로토콜, 출발 IP·포트, 목적지 IP·포트)로 구분해요. ClusterIP로 가는 첫 SYN이 오면 kube-proxy 규칙이 목적지를 파드 IP로 바꾸는데(DNAT), conntrack에 이 결과가 함께 적혀서 같은 연결의 다음 패킷에도 그대로 쓰여요.<br>
-기록이 남아 있는 시간은 TCP 상태마다 달라요. 커널 v6.8 기본값을 보면 SYN_SENT(SYN을 보내고 응답을 기다리는 상태)는 120초, TIME_WAIT(연결이 닫힌 뒤의 상태)는 120초, CLOSE(RST로 끝난 상태)는 10초예요. 이 노드의 덤프에 찍힌 SYN_SENT·CLOSE 항목의 남은 시간도 이 값과 맞았어요.</div>
+기록이 남아 있는 시간은 TCP 상태마다 달라요. <a href="https://github.com/torvalds/linux/blob/v6.8/net/netfilter/nf_conntrack_proto_tcp.c">커널 v6.8의 TCP 상태별 기본값</a>을 보면 SYN_SENT(SYN을 보내고 응답을 기다리는 상태)는 120초, TIME_WAIT(연결이 닫힌 뒤의 상태)는 120초, CLOSE(RST로 끝난 상태)는 10초예요. 이 노드의 덤프에 찍힌 SYN_SENT·CLOSE 항목의 남은 시간도 이 값과 맞았어요.</div>
 
-<p>conntrack까지 해서 의심한 원인은 세 가지였어요.</p>
+<p>타임아웃이 난 이유를 세 가지로 나눠 봤어요.</p>
 <p>&bull; (i) 옛 conntrack 항목: client가 같은 출발 포트로 ClusterIP:80에 다시 연결하다가, 이미 사라진 파드 IP로 DNAT된 항목을 만났을 수 있어요<br>
 &bull; (ii) 자원 부족: client 쪽 CPU나 출발 포트가 모자랐을 수 있어요<br>
 &bull; (iii) 그 밖: 둘 다 아닌 다른 원인일 수도 있어요</p>
@@ -462,10 +469,10 @@ conntrack은 리눅스 커널이 노드를 지나는 연결마다 남기는 기�
 <p>셋 중 무엇인지 가려내려고 부하와 앱은 그대로 두고 기록을 늘린 게 추적 실험이에요. (a)(d)(a)(b) 순서로 네 번 돌렸고, 차례로 추적 1~4라고 부를게요. 함께 남긴 기록은 네 가지예요.</p>
 <p>&bull; 전송 시각: curl이 전송할 때마다 걸린 시간과 연결됐는지를 남기게 했어요. 이 값으로 실패한 전송이 언제 시작했는지 0.01초 단위로 다시 계산했어요<br>
 &bull; 패킷: client 파드가 주고받은 SYN과 RST를 client 노드에서 tcpdump로 잡았어요. 같은 SYN이 노드에 들어올 때(목적지 ClusterIP)와 나갈 때(목적지 파드 IP)를 맞춰 보고 어느 파드로 DNAT됐는지 알아냈어요<br>
-&bull; conntrack 항목: client 노드에서 3초마다 읽었어요. 노드에 conntrack 명령도 <code style="font-family:Menlo,monospace;font-size:14px;">/proc/net/nf_conntrack</code>도 없어서, 아무것도 설치하지 않고 커널의 nfnetlink conntrack 인터페이스에 읽기 전용 덤프를 요청했어요(55편과 같은 방법)<br>
+&bull; conntrack 항목: client 노드에서 3초마다 읽었어요. 노드에 conntrack 명령도 <code style="font-family:Menlo,monospace;font-size:14px;">/proc/net/nf_conntrack</code>도 없었어요. 그래서 55편처럼 사용자 프로그램이 커널과 메시지를 주고받는 통로인 nfnetlink로 conntrack 목록을 읽었어요. 따로 설치한 프로그램은 없어요<br>
 &bull; 자원: client 노드의 CPU와 client 파드의 소켓 수를 쟀어요. VM이 통째로 멈추는지도 보려고, 워커 3대에서 50ms sleep을 돌려 깨어나기까지 실제로 얼마나 걸리는지 쟀어요</p>
 
-<p>표에서는 e28이 어떤 SYN과 짝이 맞는지부터 보고, 그다음 오른쪽 세 열의 값이 실패가 없던 추적 4와 다른지를 보면 돼요.</p>
+<p>먼저 표에서 e28이 어떤 SYN과 짝을 이루는지 확인해 보세요. 오른쪽 세 열에서는 실패가 없던 추적 4의 값과 다른 회차의 값을 비교하면 돼요.</p>
 
 <div style="overflow-x:auto;margin:20px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
 <thead><tr style="background:#f1eadc;"><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">회차</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">실패(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">그중 e28(건)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">옛 파드로 간 SYN과 짝이 맞은 e28(처음 쓴 포트 / 다시 쓴 포트)</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">client 노드 CPU 최고</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">워커에서 50ms sleep에 걸린 최대 시간</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">client 파드의 TIME_WAIT 소켓 최고(개)</th></tr></thead>
@@ -474,7 +481,7 @@ conntrack은 리눅스 커널이 노드를 지나는 연결마다 남기는 기�
 <tr><td style="padding:9px;border:1px solid #d8cfba;">추적 3 (a)</td><td style="padding:9px;border:1px solid #d8cfba;">24</td><td style="padding:9px;border:1px solid #d8cfba;">10</td><td style="padding:9px;border:1px solid #d8cfba;">10 (5 / 5)</td><td style="padding:9px;border:1px solid #d8cfba;">95%</td><td style="padding:9px;border:1px solid #d8cfba;">0.057초</td><td style="padding:9px;border:1px solid #d8cfba;">16,384</td></tr>
 <tr><td style="padding:9px;border:1px solid #d8cfba;">추적 4 (b)</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">0</td><td style="padding:9px;border:1px solid #d8cfba;">없음, 옛 파드로 가는 SYN_SENT 항목도 없음</td><td style="padding:9px;border:1px solid #d8cfba;">97%</td><td style="padding:9px;border:1px solid #d8cfba;">0.054초</td><td style="padding:9px;border:1px solid #d8cfba;">16,384</td></tr></tbody></table></div>
 
-<p>&rarr; 짝을 맞춰 본 e28은 모두 옛 파드로 간 연결이었어요. tcpdump가 도는 동안 난 e28 81건은 전부 SYN을 두 번 보내고도 응답을 받지 못한 연결 시도와 짝이 맞았고, 그 시도는 모두 Killing된 옛 파드 IP로 DNAT돼 있었어요. 이미 맺은 연결에서 응답을 기다리다 난 e28은 한 건도 없었어요. 출발 포트도 눈에 띄었어요. 처음 쓰는 포트에서 난 건 20건뿐이었고, 나머지 61건은 같은 회차에서 이미 실패했던 포트를 다시 쓰다가 났어요.</p>
+<p>&rarr; tcpdump로 패킷을 잡는 동안 e28이 81건 났어요. 81건 모두 SYN을 두 번 보내고도 응답을 받지 못한 경우로, 목적지는 이미 종료 절차에 들어간 옛 파드 IP로 바뀌어 있었어요(DNAT). 연결을 맺은 뒤에 응답을 기다리다 시간이 초과된 경우는 한 건도 없어요. 출발 포트를 처음 쓸 때가 20건, 같은 회차에서 앞서 실패한 포트를 다시 쓸 때가 61건이었어요.</p>
 
 <p>실패 건수가 2절의 범위를 벗어난 회차도 있어요. (d)인 추적 2는 86건이었고 (a)인 추적 3은 24건이었어요. 그러니 2절의 범위는 그때 돌린 네 번의 값으로만 봐 주세요.</p>
 
@@ -490,52 +497,52 @@ conntrack은 리눅스 커널이 노드를 지나는 연결마다 남기는 기�
     +22.5s   다시 씀, 응답 없음                  옛 파드 gmcl5    102초 → 99초
     +25.1s ~ +39.3s  2초마다 다시 씀(8번), 응답 없음   옛 파드 gmcl5    99초 → 83초</div>
 
-<p>&rarr; 0.9초에 옛 파드 gmcl5로 간 SYN은 응답을 받지 못했고, 노드에는 출발 포트 60552에서 gmcl5로 DNAT된 SYN_SENT 항목이 남았어요. 그 뒤에 이 포트로 나간 연결 시도 11번(시도마다 SYN 2개)은 모두 그 항목을 따라 다시 gmcl5로 갔어요. 다시 시도해도 남은 시간은 늘지 않고 117초에서 83초까지 줄기만 했어요. 처음 실패한 때부터 120초 동안은 이 출발 포트가 죽은 파드에 묶여 있는 거예요.</p>
+<p>&rarr; 0.9초에 옛 파드 gmcl5로 간 SYN은 응답을 받지 못했고, 노드에는 출발 포트 60552에서 gmcl5로 DNAT된 SYN_SENT 항목이 남았어요. 그 뒤에도 이 포트로 11번 더 연결을 시도했어요. 매번 SYN을 2개씩 보냈는데 모두 그 항목에 따라 다시 gmcl5로 갔어요. 다시 시도해도 남은 시간은 늘지 않고 117초에서 83초까지 줄기만 했어요. 기본 만료 시간은 120초예요. 여기서는 항목이 사라질 때까지 지켜본 게 아니라 덤프에 찍힌 남은 시간을 확인했어요.</p>
 
-<p>이런 항목은 SYN이 사라진 옛 파드마다 꼭 5개씩 생겼어요(gmcl5, m2kxb, kgdm8, bztcp). 부하를 낸 클라이언트도 5개라서, 규칙이 바뀌기 전 1~2초 동안 클라이언트마다 하나씩 죽은 파드로 SYN을 보내고 2초를 기다린 것으로 보여요. 2절 종류 실험 (a)에서 롤아웃 직후에 찍힌 "e28×5"도 같은 숫자지만, 그 실행은 추적하지 않아서 같은 경로였는지는 몰라요.</p>
+<p>이런 항목은 SYN이 사라진 옛 파드마다 꼭 5개씩 생겼어요(gmcl5, m2kxb, kgdm8, bztcp). 부하를 낸 클라이언트도 5개라서, 규칙이 바뀌기 전 1~2초 동안 클라이언트마다 하나씩 죽은 파드로 SYN을 보내고 2초를 기다린 것으로 보여요. 2절 실패 유형별 실험 (a)에서 롤아웃 직후에 찍힌 "e28×5"도 같은 숫자지만, 그 실행은 추적하지 않아서 같은 경로였는지는 몰라요.</p>
 
-<h3>왜 하필 실패한 포트를 계속 다시 썼을까?</h3>
+<h3>먼저 고르는 짝수 포트가 TIME_WAIT 소켓으로 거의 다 찼어요</h3>
 <p>출발 포트는 28,232개(32768~60999)나 있는데 같은 포트가 짧게는 2초마다 다시 쓰였어요. 커널이 먼저 훑는 포트 가운데 비어 있는 게 거의 그 포트들뿐이었던 것으로 보여요. 왜 그렇게 됐는지는 TIME_WAIT 소켓을 보면 알 수 있어요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: TIME_WAIT 소켓</div>
-TCP 연결을 먼저 닫은 쪽에는 닫은 뒤에도 소켓이 한동안 남는데, 이 상태가 TIME_WAIT예요. 리눅스에서는 60초 동안 남고, 그동안은 출발 IP·포트와 목적지 IP·포트 조합이 똑같은 새 연결을 만들지 않아요. 그래서 짧은 연결을 많이 맺는 클라이언트일수록 많이 쌓여요. 앞에서 본 conntrack의 TIME_WAIT(120초)는 노드가 남긴 기록의 상태이고, 여기서 말하는 건 client 파드에 있는 소켓의 상태예요.</div>
+TCP 연결을 먼저 닫은 쪽에는 닫은 뒤에도 소켓이 한동안 남는데, 이 상태가 TIME_WAIT예요. 리눅스 v6.8에서 이 시간은 기본 60초예요. 그동안은 출발 IP·포트와 목적지 IP·포트 조합이 같은 새 연결을 맺기 어려워요. 그래서 짧은 연결을 많이 맺는 클라이언트일수록 많이 쌓여요. 앞에서 본 conntrack의 TIME_WAIT(120초)는 노드가 남긴 기록의 상태이고, 여기서 말하는 건 client 파드에 있는 소켓의 상태예요.</div>
 
-<p>curl은 끝날 때 연결을 먼저 닫으니 client 쪽에 TIME_WAIT 소켓이 쌓여요. 추적 1에서는 14,111개까지 쌓였어요. 그런데 리눅스 v6.8은 connect할 때 짝수 출발 포트부터 훑어요(커널 소스의 주석에 "In first pass we try ports of @low parity"라고 나와요). 32768~60999에 짝수 포트는 14,116개니까 TIME_WAIT가 거의 다 차지한 셈이에요.</p>
+<p>curl은 끝날 때 연결을 먼저 닫으니 client 쪽에 TIME_WAIT 소켓이 쌓여요. 추적 1에서는 14,111개까지 쌓였어요. 그런데 <a href="https://github.com/torvalds/linux/blob/v6.8/net/ipv4/inet_hashtables.c">리눅스 v6.8에서 출발 포트를 고르는 코드</a>를 보면 이번처럼 범위가 짝수로 시작할 때 connect는 짝수 포트부터 훑어요(커널 소스의 주석에 "In first pass we try ports of @low parity"라고 나와요). 32768~60999에 짝수 포트는 14,116개니까 TIME_WAIT 소켓 수가 짝수 포트 수와 거의 같았어요.</p>
 
 <p>반면 SYN만 보내고 타임아웃으로 닫힌 소켓은 TIME_WAIT 없이 포트를 바로 내놔요. 14,116에서 14,111을 빼면 5개인데, gmcl5에 묶인 SYN_SENT 항목도 5개였어요. 25.1·27.2·29.2초에는 그 다섯 포트가 한꺼번에 다시 쓰였고, 그 사이에 나간 다른 SYN은 없었어요. 그래서 비어 있던 짝수 포트가 바로 죽은 파드에 묶인 그 포트들이었다고 봐요. 세 회차에서 응답을 받지 못한 시도의 출발 포트도 모두 짝수였어요.</p>
 
-<h3>다시 쓴 포트의 SYN은 왜 새 파드로 가지 않았을까?</h3>
-<p>커널이 그 SYN을 새 연결로 보지 않아서 그래요. 커널 v6.8의 TCP conntrack 상태표를 보면, SYN_SENT 항목이 있는데 같은 방향의 SYN이 또 오면 재전송된 SYN으로 처리해요("sSS -&gt; sSS Retransmitted SYN"). 항목도 DNAT도 그대로 남으니 새로 보낸 SYN도 처음에 정해진 죽은 파드 IP로 갔어요.</p>
+<h3>conntrack에 같은 연결의 SYN_SENT 항목이 남아 있으면 새 SYN도 재전송으로 봐요</h3>
+<p>커널 v6.8의 TCP conntrack 상태표를 보면 SYN_SENT 항목이 있는데 같은 방향의 SYN이 또 오면 재전송된 SYN으로 처리해요("sSS -&gt; sSS Retransmitted SYN"). 항목도 DNAT도 그대로 남으니 새로 보낸 SYN도 처음에 정해진 죽은 파드 IP로 갔어요.</p>
 
-<p>정상적으로 닫힌 연결이었다면 달랐을 거예요. 같은 상태표에서 TIME_WAIT 항목에 온 SYN은 연결을 다시 여는 것("Reopened connection")으로 봐요. 그리고 앞 연결이 FIN(또는 같은 쪽이 보낸 RST)으로 닫힌 흔적이 있으면 커널이 그 항목을 지우고 규칙을 다시 타게 해요. 하지만 SYN_SENT 항목은 SYN이 다시 와도 이렇게 지워지지 않아요. 서버의 RST로 끝난 CLOSE 항목도 다시 열리지 않았어요. 추적 2(d)의 포트 36488은 3.1초에 RST를 받고 9.3초에 다시 쓰였는데, 이때 나간 SYN도 5초 남은 CLOSE 항목을 따라 이미 사라진 옛 파드로 가서 응답을 받지 못했어요.</p>
+<p>정상적으로 닫힌 연결이었다면 달랐을 거예요. 같은 상태표에서 TIME_WAIT 항목에 온 SYN은 연결을 다시 여는 것("Reopened connection")으로 봐요. 그리고 앞 연결이 FIN(또는 같은 쪽이 보낸 RST)으로 닫힌 흔적이 있으면 커널이 그 항목을 지우고 규칙을 다시 타게 해요. 하지만 SYN_SENT 항목은 SYN이 다시 와도 이렇게 지워지지 않아요. 서버의 RST로 끝난 CLOSE 항목도 다시 열리지 않았어요. 추적 2(d)에서 클라이언트는 3.1초에 RST를 받았고 9.3초에 같은 출발 포트 36488을 다시 썼어요. 이때도 CLOSE 항목이 만료되기까지 5초가 남아 있어서 SYN은 이미 사라진 옛 파드로 갔어요. 클라이언트는 응답을 받지 못했어요.</p>
 
-<p>이 항목을 치워 주는 프로그램도 없었어요. kube-proxy v1.37.2에 conntrack 항목을 정리하는 코드가 있기는 한데 UDP 항목만 지워요. 주석은 UDP Service가 오래된 conntrack 항목의 영향을 받을 수 있다는 말("Kubernetes UDP services can be affected by stale conntrack entries")로 시작하고, 코드 안에도 UDP Service만 본다고("we are only interested in UDP services") 적혀 있어요. 그래서 TCP 항목은 상태별로 정해진 시간이 지나 저절로 사라질 때까지 남아요.</p>
+<p><a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/conntrack/cleanup.go">kube-proxy v1.37.2의 CleanStaleEntries 함수</a>는 더 이상 요청을 받지 않는 주소의 conntrack 항목을 정리할 때 UDP만 살펴봐요. 주석은 UDP Service가 오래된 conntrack 항목의 영향을 받을 수 있다는 말("Kubernetes UDP services can be affected by stale conntrack entries")로 시작하고, 코드 안에도 UDP Service만 본다고("we are only interested in UDP services") 적혀 있어요. 이번에 본 TCP 항목은 이 함수에서 지우지 않아요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 398" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="죽은 파드로 DNAT된 SYN_SENT 항목이 남아서, 같은 출발 포트를 다시 쓸 때마다 SYN이 또 죽은 파드로 가고 2초 타임아웃이 되풀이된다">
 <defs><marker id="k80-arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">같은 출발 포트를 다시 쓸 때마다 또 죽은 파드로 가요 (추적 1(a))</text>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34">출발 포트 60552를 다시 쓰면 SYN은 어디로 갔을까 (추적 1(a))</text>
 <path class="k8s80c-two" d="M334 88 C 348 87, 362 89, 374 88" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr3)"/>
 <path class="k8s80c-three" d="M600 130 C 606 160, 604 186, 600 210" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr3)"/>
 <path class="k8s80c-four" d="M374 262 C 362 261, 348 263, 336 262" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr3)"/>
 <g class="k8s80c-back">
 <path d="M250 212 C 300 178, 380 150, 440 132" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-dasharray="8 6" stroke-linecap="round" marker-end="url(#k80-arr3)"/>
-<text x="300" y="162" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">같은 포트의 SYN은 재전송으로 처리</text>
-<text x="264" y="184" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">항목의 DNAT를 따라 또 죽은 파드로</text>
+<text x="300" y="162" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">같은 연결의 SYN을 재전송으로 처리</text>
+<text x="264" y="184" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">기존 DNAT에 따라 다시 옛 파드로</text>
 </g>
 <circle class="fm-mo k8s80c-first" r="8" fill="#b3502f"/>
 <circle class="fm-mo k8s80c-loop" r="8" fill="#b3502f"/>
 <g font-family="'Nanum Pen Script', cursive" text-anchor="middle">
 <g class="k8s80c-one">
 <path d="M28 52 C 120 49, 240 53, 330 51 C 332 76, 331 102, 330 126 C 240 129, 120 125, 29 127 C 26 102, 27 76, 28 52 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.3" stroke-linejoin="round"/>
-<text x="179" y="76" font-size="20" fill="#b3502f">① Killing 직후 1~2초</text>
+<text x="179" y="76" font-size="20" fill="#b3502f">① Killing 직후</text>
 <text x="179" y="98" font-size="17" fill="#3d3a34">client 노드 규칙은 아직 옛 파드로 DNAT</text>
-<text x="179" y="118" font-size="17" fill="#3d3a34">파드 네트워크는 이미 없어서 응답 없음</text>
+<text x="179" y="118" font-size="17" fill="#3d3a34">SYN을 두 번 보냈지만 응답 없음</text>
 </g>
 <g class="k8s80c-two">
 <path d="M378 52 C 470 49, 590 53, 672 51 C 674 76, 673 102, 672 126 C 590 129, 470 125, 379 127 C 376 102, 377 76, 378 52 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.3" stroke-linejoin="round"/>
 <text x="525" y="76" font-size="20" fill="#a86b12">② conntrack에 SYN_SENT 항목</text>
-<text x="525" y="98" font-size="17" fill="#3d3a34">출발 포트 60552 → 죽은 파드 IP</text>
+<text x="525" y="98" font-size="17" fill="#3d3a34">출발 포트 60552 → 옛 파드 IP</text>
 <text x="525" y="118" font-size="17" fill="#3d3a34">남은 시간은 117초에서 83초까지 줄기만 함</text>
 </g>
 <g class="k8s80c-three">
@@ -546,47 +553,47 @@ TCP 연결을 먼저 닫은 쪽에는 닫은 뒤에도 소켓이 한동안 남�
 </g>
 <g class="k8s80c-four">
 <path d="M28 216 C 120 213, 240 217, 330 215 C 332 240, 331 266, 330 290 C 240 293, 120 289, 29 291 C 26 266, 27 240, 28 216 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.3" stroke-linejoin="round"/>
-<text x="179" y="240" font-size="20" fill="#3d6591">④ 다음 connect가 이 포트를 고름</text>
-<text x="179" y="262" font-size="17" fill="#3d3a34">짝수 포트는 TIME_WAIT 1만 4천 개가 차지</text>
-<text x="179" y="282" font-size="17" fill="#3d3a34">비어 있는 짝수 포트는 거의 이런 포트뿐</text>
+<text x="179" y="240" font-size="20" fill="#3d6591">④ 같은 포트로 다시 연결 시도</text>
+<text x="179" y="262" font-size="17" fill="#3d3a34">TIME_WAIT 소켓은 최대 14,111개</text>
+<text x="179" y="282" font-size="17" fill="#3d3a34">빈 짝수 포트가 거의 없었던 것으로 추정</text>
 </g>
 <g class="fm-mo k8s80c-n1" fill="#b3502f"><text x="512" y="164" font-size="20">1번째 시도, +0.9초</text><text x="512" y="187" font-size="18">항목이 생김</text></g>
 <g class="fm-mo k8s80c-n2" fill="#b3502f"><text x="512" y="164" font-size="20">2번째 시도, +7.2초</text><text x="512" y="187" font-size="18">항목은 117초 남음</text></g>
 <g class="fm-mo k8s80c-n3" fill="#b3502f"><text x="512" y="164" font-size="20">3번째 시도, +18.0초</text><text x="512" y="187" font-size="18">항목은 105초 남음</text></g>
 <g class="fm-mo k8s80c-n4" fill="#b3502f"><text x="512" y="164" font-size="20">… 12번째 시도, +39.3초</text><text x="512" y="187" font-size="18">항목은 83초 남음</text></g>
 </g>
-<text class="k8s80c-sum" x="350" y="328" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">+0.9초부터 +39.3초까지 시도 12번이 모두 같은 죽은 파드 gmcl5로 갔어요</text>
+<text class="k8s80c-sum" x="350" y="328" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">+0.9초부터 +39.3초까지 12번 연결을 시도할 때마다 SYN이 옛 파드 gmcl5로 갔어요</text>
 <text class="k8s80c-sum" x="350" y="356" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">kube-proxy는 TCP conntrack 항목을 지우지 않아요 (UDP만 정리)</text>
-<text class="k8s80c-fix" x="350" y="384" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">preStop이 있던 추적 4(b)에는 ①이 없어서 되풀이도 없었어요</text>
+<text class="k8s80c-fix" x="350" y="384" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">preStop을 쓴 추적 4(b)에서는 옛 파드로 향하는 SYN_SENT 항목이 없었어요</text>
 </svg>
 </div>
 <p class="obsv-figcap">그림 5. 롤아웃 순간에 항목이 하나 생긴 뒤로는, TIME_WAIT 때문에 같은 포트를 다시 쓸 때마다 SYN이 그 항목을 따라 죽은 파드로 갔어요.</p>
 
-<h3>CPU나 포트가 모자란 건 아니었을까?</h3>
-<p>둘 다 아니었어요. 실패가 없었던 추적 4(b)에서도 CPU와 포트는 비슷하게 빠듯했거든요.</p>
+<h3>실패가 없었던 회차에도 CPU 사용률은 97%까지 올랐어요</h3>
+<p>CPU 사용률과 소켓 수만으로는 왜 추적 4(b)에서만 실패가 없었는지 설명하기 어려웠어요.</p>
 <p>&bull; CPU: 부하를 거는 동안 client 노드의 CPU는 네 회차 모두 94~97%까지 올랐는데, 그중 가장 높았던 게 추적 4(b)의 97%예요<br>
-&bull; VM 멈춤: 워커 3대에서 50ms sleep이 가장 오래 걸렸을 때도 0.057초라서 VM이 통째로 멈춘 순간은 없었어요<br>
+&bull; VM 멈춤: 워커 3대에서 50ms sleep이 가장 오래 걸렸을 때도 0.057초라서 VM 전체가 오래 멈춘 흔적은 없었어요<br>
 &bull; 출발 포트: 포트가 없으면 connect가 SYN을 내보내기도 전에 실패해야 하는데 그런 실패는 없었어요. e7이 난 시도는 모두 tcpdump에 SYN이 잡혔어요. TIME_WAIT 소켓이 16,384개까지 쌓인 추적 4(b)에서도 실패는 0건이었어요</p>
 <p>포트가 모자라서 실패한 게 아니라, 포트가 빠듯하다 보니 실패했던 포트를 다시 쓰게 된 거예요.</p>
 
-<p>정리하면 추적 1~3에서 tcpdump와 맞춰 본 e28 81건은 모두 죽은 파드로 간 연결 시도였어요. 그중 처음 쓴 포트에서 난 20건은 롤아웃 무렵에 client 노드의 규칙이 아직 죽은 파드를 가리키고 있어서 SYN이 그리로 나간 경우예요. 이때 노드에 120초짜리 SYN_SENT 항목이 남았어요. 나머지 61건은 앞에서 (i)로 꼽은 옛 conntrack 항목 때문에 실패했어요. 실패했던 출발 포트를 다시 쓰니 남아 있던 항목의 DNAT를 따라 SYN이 또 죽은 파드 IP로 갔어요. 지우는 쪽에서 시작된 실패가 롤아웃이 끝난 뒤까지 이어진 거예요.</p>
+<p>추적 1~3에서 패킷과 맞춰 본 81건 중 20건은 처음 쓴 포트에서 났어요. 롤아웃 무렵에 노드가 옛 파드로 SYN을 보냈고 conntrack에 그 주소가 남았어요. 나머지 61건은 앞서 실패했던 포트를 다시 썼을 때 났어요. (i)에서 의심한 대로 SYN이 conntrack에 남은 옛 파드 주소로 또 갔어요.</p>
 
-<p>추적 1의 마지막 8건은 tcpdump가 끝난 뒤에 실패해서 맞춰 보지 못했어요. 추적하지 않은 종류 실험과 반복 실험의 e28, 특히 preStop이 있는데도 (b)에서 난 e28은 같은 경로였는지 확인하지 못했어요.</p>
+<p>추적 1의 마지막 8건은 tcpdump가 끝난 뒤에 실패해서 맞춰 보지 못했어요. 추적하지 않은 실패 유형별 실험과 반복 실험의 e28, 특히 preStop이 있는데도 (b)에서 난 e28은 같은 경로였는지 확인하지 못했어요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">⚠️ 이런 e28은 언제 나고 어떻게 확인할까</div>
-&bull; 롤아웃이 끝난 뒤까지 이어지려면 두 가지가 겹쳐야 해요. 롤아웃 중에 SYN이 이미 죽은 파드로 DNAT되는 순간이 있어야 하고, 같은 client가 같은 ClusterIP:포트로 연결하면서 120초 안에 같은 출발 포트를 다시 써야 해요<br>
-&bull; 이번에는 초당 수백 개씩 새 연결을 맺어서 TIME_WAIT가 짝수 포트를 채웠고, 그래서 포트를 다시 쓰는 일이 잦았어요. 연결 풀을 쓰는 보통의 클라이언트에서 얼마나 자주 나는지는 재지 않았어요. 다만 죽은 파드를 가리키는 SYN_SENT 항목 자체는 포트를 다시 쓰든 안 쓰든 120초 동안 남아요<br>
+&bull; 추적 1에서는 롤아웃이 끝나고도 수십 초 동안 실패가 반복됐어요. 옛 파드를 가리키는 SYN_SENT 항목이 남아 있는데 같은 client가 같은 출발 포트를 다시 썼거든요. 목적지인 ClusterIP와 포트도 그대로였어요. SYN_SENT의 기본 만료 시간은 120초예요. 추적 2의 36488번 포트처럼 처음에 RST를 받았다면 기본 만료 시간이 10초인 CLOSE 항목도 살펴봐야 해요<br>
+&bull; 이번에는 초당 수백 개씩 새 연결을 맺어서 TIME_WAIT가 짝수 포트를 채웠고, 그래서 포트를 다시 쓰는 일이 잦았어요. 연결 풀을 쓰는 보통의 클라이언트에서 얼마나 자주 나는지는 재지 않았어요.<br>
 &bull; 확인하려면 요청을 보낸 client 파드가 있는 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">conntrack -L -p tcp --state SYN_SENT -d &lt;ClusterIP&gt;</code>를 실행하고, 응답 쪽 출발지가 이미 없는 파드 IP인 항목이 있는지 찾아봐요. 명령이 없으면 이번 실험처럼 nfnetlink로 읽을 수 있어요(스크립트 위치는 글 끝에 적었어요)<br>
-&bull; 막으려면 죽은 파드로 SYN이 가지 않게 해야 해요. preStop이 있던 추적 4(b)에는 옛 파드로 가는 SYN_SENT 항목이 하나도 없었어요. 다만 preStop만 넣은 종류 실험 (b)에서도 e28이 29건 났고, 어떤 경로로 났는지는 추적하지 못했어요</div>
+&bull; 막으려면 죽은 파드로 SYN이 가지 않게 해야 해요. preStop이 있던 추적 4(b)에는 옛 파드로 가는 SYN_SENT 항목이 하나도 없었어요. 다만 preStop만 넣은 실패 유형별 실험 (b)에서도 e28이 29건 났고, 어떤 경로로 났는지는 추적하지 못했어요</div>
 
-<h2>6. DNS 캐싱 문제처럼 보이는데 같은 걸까</h2>
+<h2>6. ClusterIP로 바로 보내도 실패했고, headless Service에서는 DNS로 받은 옛 주소가 문제였다</h2>
 
-<p>옛 목록을 들고 있다가 이미 없는 파드로 요청을 보내는 거니까 같은 종류의 문제이긴 해요. 다만 일반 Service에서는 늦게 아는 쪽이 DNS가 아니에요. ClusterIP Service의 DNS 이름을 조회하면 ClusterIP 하나가 나오고, 이 IP는 롤아웃하는 동안 바뀌지 않아요. DNS 조회를 빼고 ClusterIP로 바로 보낸 종류 실험에서도 실패는 그대로 났어요. 옛 파드 IP가 남아 있을 수 있는 곳은 ClusterIP를 파드 IP로 바꾸는 kube-proxy 규칙과 이미 맺은 연결, conntrack 항목, 그리고 앞단 LB예요.</p>
+<p>2절의 실패 유형별 실험과 반복 실험에서는 DNS 조회를 건너뛰고 ClusterIP로 바로 요청을 보냈는데도 실패가 났어요. 이 실험에서는 서비스 이름을 조회해도 롤아웃 내내 같은 ClusterIP가 나와요. 옛 파드 IP가 어디에 남았는지 찾으려면 노드의 kube-proxy 규칙과 conntrack 기록, 이미 맺은 연결부터 봐야 해요. 앞에 로드밸런서(LB)가 있다면 그쪽에서 관리하는 주소 목록도 살펴보고요.</p>
 
 <p>headless Service라면 이야기가 달라요. DNS가 파드 IP를 바로 알려 주니까, DNS 응답을 기억하는 클라이언트가 옛 파드로 요청을 보낼 수 있어요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: headless Service</div>
-clusterIP를 None으로 둔 Service예요. ClusterIP도 kube-proxy 규칙도 없고, DNS 이름을 조회하면 준비된 파드의 IP가 A 레코드로 바로 나와요. 클라이언트가 파드에 직접 붙으니 어떤 IP를 언제까지 쓸지도 클라이언트가 정해요.</div>
+clusterIP를 None으로 둔 Service예요. ClusterIP도 kube-proxy 규칙도 없고, DNS로 이름을 조회하면 준비된 파드의 IPv4 주소가 바로 나와요. 이렇게 이름에 해당하는 IPv4 주소를 담은 DNS 항목을 A 레코드라고 해요. 클라이언트가 파드에 직접 붙으니 어떤 IP를 언제까지 쓸지도 클라이언트가 정해요.</div>
 
 <p>처음 실험에서는 headless Service 뒤의 파드도 롤아웃하면서 클라이언트 두 개를 비교했어요. cached는 처음 받은 파드 IP 하나를 계속 쓰고, fresh는 요청할 때마다 이름을 다시 조회해요.</p>
 
@@ -605,26 +612,26 @@ clusterIP를 None으로 둔 Service예요. ClusterIP도 kube-proxy 규칙도 없
 
 <p>&rarr; cached는 74번 중 33번 실패했고 fresh는 한 번도 실패하지 않았어요. 롤아웃이 끝난 뒤 DNS는 새 파드 IP 세 개를 돌려줬지만 cached는 처음 받은 IP로 계속 보냈어요.</p>
 
-<p>실제 클라이언트가 옛 IP를 얼마나 오래 쓰는지는 TTL과 캐시 방식에 달렸어요. 이 응답의 TTL은 30초인데, 이 클러스터의 CoreDNS 설정에서 kubernetes 플러그인에 ttl 30을 줘서 그래요(29편). 문서에 나온 기본값은 5초예요. TTL을 지키며 캐시하는 클라이언트라면 파드가 사라진 뒤에도 최대 30초 동안 옛 IP를 쓸 수 있고, TTL보다 오래 기억하는 클라이언트라면 30초가 지나서도 쓸 수 있어요.</p>
+<p>실제 클라이언트가 옛 IP를 얼마나 오래 쓰는지는 DNS 응답을 저장해 둬도 되는 시간(TTL)과 클라이언트의 캐시 방식에 달렸어요. 이 응답의 TTL은 30초인데, 이 클러스터의 CoreDNS 설정에서 kubernetes 플러그인에 ttl 30을 줘서 그래요(29편). <a href="https://github.com/coredns/coredns/blob/master/plugin/kubernetes/README.md">CoreDNS 문서</a>에 나온 기본값은 5초예요. TTL을 지키며 캐시하는 클라이언트라면 파드가 사라진 뒤에도 최대 30초 동안 옛 IP를 쓸 수 있고, TTL보다 오래 기억하는 클라이언트라면 30초가 지나서도 쓸 수 있어요.</p>
 
-<p>이 클러스터에서는 CoreDNS도 이 이름의 응답을 캐시하지 않아요. cache 30 설정이 있기는 하지만 cluster.local 영역은 disable success·denial로 꺼 뒀거든요. 그래서 매번 조회한 fresh는 CoreDNS가 그때 보고 있던 파드 목록을 바로 받았어요.</p>
+<p>이 클러스터에서는 CoreDNS도 이 이름의 응답을 캐시하지 않아요. cache 30을 설정했지만 cluster.local 영역에서는 disable success·denial로 캐시를 꺼 뒀거든요. 그래서 매번 조회한 fresh는 CoreDNS가 그때 보고 있던 파드 목록을 바로 받았어요.</p>
 
-<h3>앞단 Ingress나 클라우드 LB는 더 늦게 알까?</h3>
-<p>이 클러스터에는 Ingress 컨트롤러가 없어서 직접 재 보지는 않았고, 공식 문서로 확인한 것만 적을게요. AWS Load Balancer Controller에서 target-type을 ip로 두면 파드가 ALB·NLB 대상 그룹에 등록돼요. 대상 그룹은 이 컨트롤러가 엔드포인트를 보고 따로 맞추는 목록이라, 늦게 알 수 있는 곳이 하나 더 생겨요.</p>
+<h3>로드밸런서가 새 파드에 요청을 보내기 전에 배포가 끝날 수도 있어요</h3>
+<p>외부에서 들어온 HTTP 요청을 어느 Service로 보낼지 Ingress에 적어 두면 Ingress 컨트롤러가 그 규칙에 맞춰 프록시나 로드밸런서를 설정해요. 이 클러스터에는 Ingress 컨트롤러가 없어서 직접 재 보지는 못했어요. 여기부터는 공식 문서로 확인한 내용이에요. AWS Load Balancer Controller에서 target-type을 ip로 두면 파드가 ALB·NLB 대상 그룹에 등록돼요. 이 컨트롤러는 엔드포인트를 확인해 대상 그룹을 따로 갱신해요. 그래서 파드가 바뀌어도 대상 그룹에는 그 변화가 늦게 반영될 수 있어요.</p>
 
-<p>뜨는 쪽부터 볼게요. 새 파드가 대상 그룹에 등록돼서 Healthy가 되기도 전에 롤아웃이 먼저 끝날 수 있어요. 문서의 Pod readiness gate 항목에 이런 경우가 나와요("Rollout of new pods takes less time than it takes the AWS Load Balancer controller to register the new pods and for their health state to become »Healthy« in the target group"). 이러면 대상 그룹에 Initial이나 Draining 상태의 대상만 남아서 장애가 날 수 있다고 해요. 쿠버네티스가 새 파드를 Ready로 보는 때와 LB가 그 대상을 Healthy로 보는 때가 다르기 때문이에요. 네임스페이스에 라벨을 붙여 두면 컨트롤러가 파드에 readiness gate를 넣어서, 대상 그룹에서 Healthy가 될 때까지 파드를 Ready로 두지 않아요.</p>
+<p>뜨는 쪽부터 볼게요. 새 파드가 대상 그룹에 등록돼서 Healthy가 되기도 전에 롤아웃이 먼저 끝날 수 있어요. <a href="https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/main/docs/deploy/pod_readiness_gate.md">AWS Load Balancer Controller의 Pod readiness gate 문서</a>에 이런 경우가 나와요("Rollout of new pods takes less time than it takes the AWS Load Balancer controller to register the new pods and for their health state to become »Healthy« in the target group"). 이러면 대상 그룹에 Initial이나 Draining 상태의 대상만 남아서 장애가 날 수 있다고 해요. 쿠버네티스가 새 파드를 Ready로 보는 때와 LB가 그 대상을 Healthy로 보는 때가 다르기 때문이에요. 이때는 네임스페이스에 라벨을 붙이고 새 파드에 readiness gate가 들어갔는지 확인해요. 이 조건이 있으면 대상 그룹에서 Healthy가 돼야 파드도 Ready가 돼요.</p>
 
-<p>지우는 쪽의 실패도 LB에서 한 번 더 날 수 있어요. AWS ELB는 대상을 뺄 때 처리 중인 요청이 끝날 때까지 기다리는 시간을 둬요.</p>
+<p>옛 파드를 지울 때도 LB를 거치는 요청이 실패할 수 있어요. ALB를 쓴다면 대상 그룹에서 옛 파드를 뺄 때 등록 해제 지연을 얼마나 줬는지 살펴보세요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: deregistration delay (등록 해제 지연)</div>
-AWS ELB가 대상 그룹에서 대상을 뺄 때, 새 요청은 보내지 않으면서 이미 처리 중인 요청이 끝나기를 기다리는 시간이에요. 기본값은 300초이고 그동안 대상은 draining 상태로 나와요. 처리 중인 요청도 연결도 없으면 기다리지 않고 바로 끝내요.</div>
+ALB가 대상 그룹에서 파드를 뺄 때 그 파드로 새 요청을 보내지 않고 처리 중인 요청이 끝나기를 기다리는 시간이에요. 기본값은 300초이고 그동안 대상은 draining 상태로 나와요. 처리 중인 요청도 연결도 없으면 기다리지 않고 바로 끝내요.</div>
 
-<p>이 시간이 지나기 전에 파드가 먼저 연결을 끊으면 클라이언트는 500번대 오류를 받는다고 문서에 나와요("If a deregistering target terminates the connection before the deregistration delay elapses, the client receives a 500-level error response"). 대상 그룹은 컨트롤러가 따로 맞추니까 등록 해제 자체도 쿠버네티스보다 늦을 수 있어요. 그래서 preStop sleep은 컨트롤러와 LB가 대상을 빼는 시간보다 길게 잡아요. 그 시간이 얼마인지는 환경마다 달라서 이 글에서는 재지 않았어요.</p>
+<p>ALB에서는 이 시간이 지나기 전에 파드가 먼저 연결을 끊으면 클라이언트는 500번대 오류를 받는다고 <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-target-group-attributes.html">AWS의 등록 해제 지연 문서</a>에 나와요("If a deregistering target terminates the connection before the deregistration delay elapses, the client receives a 500-level error response"). 컨트롤러가 대상 그룹을 따로 갱신하니까 쿠버네티스에서 파드 종료 절차가 시작된 뒤에야 ALB에서 등록 해제가 시작될 수도 있어요. 그래서 preStop으로 얼마나 기다릴지 정할 때는 LB가 옛 파드로 새 요청을 그만 보내는 시점도 살펴봐야 해요. 이 시간은 여기서 따로 재지 않았어요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 430" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="배포 중 옛 목록을 들고 있을 수 있는 DNS 캐시, kube-proxy 규칙, conntrack과 맺은 연결, 앞단 LB마다 막는 방법이 다르다">
 <defs><marker id="k80-arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">배포 중 옛 목록을 들고 있는 곳과 막는 방법</text>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34">배포 중 옛 파드 주소가 남을 수 있는 곳과 대처 방법</text>
 <path d="M114 212 C 122 211, 130 213, 136 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr4)"/>
 <path d="M270 212 C 278 211, 286 213, 292 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr4)"/>
 <path d="M424 212 C 432 211, 440 213, 446 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k80-arr4)"/>
@@ -646,7 +653,7 @@ AWS ELB가 대상 그룹에서 대상을 뺄 때, 새 요청은 보내지 않으
 <g class="k8s80d-rule" font-family="'Nanum Pen Script', cursive" text-anchor="middle">
 <path d="M296 188 C 336 186, 384 189, 422 187 C 424 204, 423 220, 422 236 C 384 238, 336 235, 297 237 C 294 220, 295 204, 296 188 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.2" stroke-linejoin="round"/>
 <text x="359" y="217" font-size="20" fill="#a86b12">kube-proxy 규칙</text>
-<text x="359" y="262" font-size="17" fill="#8a8272">지운 뒤 1~2초는 옛 파드로</text>
+<text x="359" y="262" font-size="17" fill="#8a8272">규칙 갱신 전엔 옛 파드로</text>
 <text x="359" y="282" font-size="17" fill="#8a8272">프로브 없으면 준비 전 새 파드로</text>
 <text x="359" y="310" font-size="17" fill="#2e6b41">preStop, readinessProbe</text>
 </g>
@@ -655,9 +662,9 @@ AWS ELB가 대상 그룹에서 대상을 뺄 때, 새 요청은 보내지 않으
 <text x="506" y="210" font-size="18" fill="#a86b12">conntrack·</text>
 <text x="506" y="229" font-size="18" fill="#a86b12">맺은 연결</text>
 <text x="506" y="262" font-size="17" fill="#8a8272">맺은 연결은 옛 파드로</text>
-<text x="506" y="282" font-size="17" fill="#8a8272">죽은 IP 항목 120초</text>
+<text x="506" y="282" font-size="17" fill="#8a8272">SYN_SENT 기본 120초</text>
 <text x="506" y="310" font-size="17" fill="#2e6b41">앱의 graceful 종료</text>
-<text x="506" y="330" font-size="17" fill="#2e6b41">죽은 IP 항목은 preStop</text>
+<text x="506" y="330" font-size="17" fill="#2e6b41">종료 전 preStop으로 대기</text>
 </g>
 <g font-family="'Nanum Pen Script', cursive" font-size="18" text-anchor="middle">
 <path d="M592 150 C 620 148, 652 151, 682 149 C 684 162, 683 176, 682 190 C 652 192, 620 189, 593 191 C 590 176, 591 162, 592 150 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.2" stroke-linejoin="round"/>
@@ -669,23 +676,23 @@ AWS ELB가 대상 그룹에서 대상을 뺄 때, 새 요청은 보내지 않으
 <path d="M296 62 C 380 60, 470 63, 562 61 C 564 76, 563 90, 562 104 C 470 106, 380 103, 297 105 C 294 90, 295 76, 296 62 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.2" stroke-linejoin="round"/>
 <text x="429" y="89" font-size="20" fill="#a86b12">앞단 LB·Ingress의 대상 목록</text>
 <text x="429" y="124" font-size="17" fill="#8a8272">컨트롤러가 따로 등록·해제</text>
-<text x="429" y="146" font-size="17" fill="#2e6b41">readiness gate, 해제보다 긴 preStop</text>
+<text x="429" y="146" font-size="17" fill="#2e6b41">readiness gate, 새 요청이 멎을 때까지 preStop으로 대기</text>
 </g>
 <path class="fm-mo k8s80d-trail" d="M404 182 C 436 163, 522 156, 602 170" fill="none" stroke="#b3502f" stroke-width="1.8" stroke-linecap="round"/>
 <circle class="fm-mo k8s80d-dotrule" r="7" fill="#b3502f"/>
 <circle class="fm-mo k8s80d-dotconn" r="7" fill="#b3502f"/>
 <circle class="fm-mo k8s80d-dotlb" r="7" fill="#b3502f"/>
-<text class="k8s80d-end" x="350" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">일반 Service의 DNS는 ClusterIP만 알려 줘서, 늦게 아는 쪽은 kube-proxy·연결·LB예요</text>
-<text class="k8s80d-end" x="350" y="410" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">DNS 캐시가 늦게 아는 건 headless Service일 때뿐이에요</text>
+<text class="k8s80d-end" x="350" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">일반 Service의 DNS는 ClusterIP를 알려 줘요. 전달 규칙과 기존 연결에는 옛 파드 주소가 남을 수 있어요</text>
+<text class="k8s80d-end" x="350" y="410" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">headless Service에서는 DNS 캐시에도 옛 파드 IP가 남을 수 있어요</text>
 </svg>
 </div>
-<p class="obsv-figcap">그림 6. 늦게 아는 곳마다 막는 방법이 달라요. 주황색 상자는 옛 목록을 들고 있을 수 있는 곳이고, 막는 방법은 그 아래에 초록색 글자로 적었어요.</p>
+<p class="obsv-figcap">그림 6. 옛 파드 주소가 어디에 남아 있느냐에 따라 요청 실패를 줄이는 방법이 달라요. 주소가 남을 수 있는 곳은 주황색 상자로, 대처 방법은 그 아래에 초록색 글자로 표시했어요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">💡 배포 중에 끊기는 요청을 줄이려면</div>
 &bull; <b>preStop sleep</b>: 지우는 쪽의 실패를 막아요. 모든 노드의 규칙과 앞단 LB에서 파드가 빠질 만큼 시간을 주고, 유예 시간은 그보다 넉넉히 잡아요(67편)<br>
 &bull; <b>readinessProbe</b>: 뜨는 쪽의 실패를 막아요. 그 컨테이너만 답할 수 있는 포트와 경로로 정해요(62편). 앞단 LB가 따로 있으면 readiness gate 같은 연동도 확인해요<br>
 &bull; <b>앱의 graceful 종료</b>: SIGTERM을 받으면 새 연결은 그만 받고, 하던 요청을 마치고, keep-alive 연결을 닫게 해요. 셸이 PID 1이면 신호가 앱까지 가지 않을 수 있어요(64편, 65편). 사이드카가 있으면 종료 순서도 봐요(70편)<br>
-&bull; <b>클라이언트</b>: 멱등한 요청이라면 연결에 실패했을 때(curl로 치면 7·56·28) 한 번 다시 시도해요. 새 연결을 초당 수백 개씩 맺는 대신 연결을 재사용하면 TIME_WAIT도 줄고 같은 출발 포트를 다시 쓰는 일도 줄어요<br>
+&bull; <b>클라이언트</b>: 같은 요청을 여러 번 보내도 서버에 미치는 효과가 한 번 보냈을 때와 같으면 멱등한 요청이에요. 이런 요청은 연결에 실패했을 때(curl로 치면 7·56·28) 한 번 다시 시도해요. 새 연결을 초당 수백 개씩 맺는 대신 연결을 재사용하면 TIME_WAIT도 줄고 같은 출발 포트를 다시 쓰는 일도 줄어요<br>
 &bull; <b>headless Service</b>: 실패하면 이름을 다시 조회하고, IP를 TTL보다 오래 들고 있지 않아요<br>
 &bull; <b>확인</b>: rollout status가 끝나도 옛 파드는 아직 종료 중일 수 있어요. 다음 단계로 넘어가기 전에 terminatingReplicas가 0인지 봐요(62편)</div>
 
@@ -696,13 +703,13 @@ AWS ELB가 대상 그룹에서 대상을 뺄 때, 새 요청은 보내지 않으
 &middot; 커널 v6.8: <a href="https://github.com/torvalds/linux/blob/v6.8/net/netfilter/nf_conntrack_proto_tcp.c">nf_conntrack_proto_tcp.c</a>(상태표와 상태별 시간, 항목을 지우는 tcp_packet()), <a href="https://github.com/torvalds/linux/blob/v6.8/net/ipv4/inet_hashtables.c">inet_hashtables.c</a>(출발 포트 고르기), <a href="https://github.com/torvalds/linux/blob/v6.8/include/net/tcp.h">tcp.h</a>(TCP_TIMEWAIT_LEN)<br>
 &middot; CoreDNS: <a href="https://github.com/coredns/coredns/blob/master/plugin/kubernetes/README.md">kubernetes 플러그인</a>, <a href="https://github.com/coredns/coredns/blob/master/plugin/cache/README.md">cache 플러그인</a><br>
 &middot; 앞단 LB: <a href="https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/main/docs/deploy/pod_readiness_gate.md">AWS Load Balancer Controller, Pod readiness gate</a>, <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-target-group-attributes.html">Elastic Load Balancing, Deregistration delay</a><br>
-&middot; 이 글의 실험: 스크립트와 출력, 인용한 원문 줄은 이 시리즈 저장소의 <code style="font-family:Menlo,monospace;font-size:14px;">labs/devops/k8s-study/out/</code>에 있고 파일 이름이 80으로 시작해요. conntrack을 읽는 스크립트는 <code style="font-family:Menlo,monospace;font-size:14px;">80-node-mon.py</code>예요. 3절에 적은 옛 파드별 시각은 tcpdump 원본에서 다시 뽑은 값인데, 결과는 <code style="font-family:Menlo,monospace;font-size:14px;">80-e28-rst-order.txt</code>에 있고 tcpdump 원본은 저장소에 넣지 않았어요</p>
+&middot; 이 글의 실험: 스크립트와 출력, 인용한 원문 줄은 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/out">이 시리즈의 실습 자료 폴더</a>인 <code style="font-family:Menlo,monospace;font-size:14px;">labs/devops/k8s-study/out/</code>에 있고 파일 이름이 80으로 시작해요. conntrack을 읽는 스크립트는 <code style="font-family:Menlo,monospace;font-size:14px;">80-node-mon.py</code>예요. 3절에 적은 옛 파드별 시각은 tcpdump 원본에서 다시 뽑은 값인데, 결과는 <code style="font-family:Menlo,monospace;font-size:14px;">80-e28-rst-order.txt</code>에 있고 tcpdump 원본은 저장소에 넣지 않았어요</p>
 
 <div class="obsv-summary">
 <div class="obsv-st2">✍️ 오늘의 요약</div>
-<p>배포 중에 난 실패는 크게 두 쪽에서 나왔어요. 지우는 쪽에서는 옛 파드가 사라진 걸 늦게 아는 곳이 있어서 이미 끝난 파드로 요청이 갔고, 뜨는 쪽에서는 새 파드가 응답할 준비를 마치기도 전에 요청이 갔어요. 파드를 지우면 컨테이너를 멈추는 일과 EndpointSlice에서 빼는 일이 동시에 시작되고, 노드마다 도는 kube-proxy는 그보다 늦게 규칙을 바꿔요. 파드 하나만 가볍게 지운 실험에서는 한 건도 실패하지 않았어요. 하지만 초당 3,700건 남짓 부하를 걸고 롤아웃했더니, 빠르게 끝나는 앱에서는 Killing 순간에 새 연결이 거절되거나(e7) 응답 없이 사라졌어요(e28). readinessProbe가 없으면 컨테이너가 뜨자마자 새 파드로 요청이 갈 수 있었어요.</p>
-<p>네 번 모두 실패가 0건(요청 56만 5,297건)이었던 건 preStop 5초와 readinessProbe를 둘 다 넣은 조건뿐이었어요. 같은 실험에서 readinessProbe만 넣으면 32~38건, preStop만 넣으면 0~62건이 실패했어요. headless Service에서는 처음 받은 파드 IP를 계속 쓴 클라이언트가 74번 중 33번 실패했어요.</p>
-<p>추적 실험에서 타임아웃이 난 세 회차를 tcpdump와 맞춰 보니, 롤아웃이 끝난 뒤에도 이어진 2초 타임아웃은 conntrack 항목 때문이었어요. 롤아웃 순간에 SYN이 죽은 파드로 DNAT되면서 노드에 SYN_SENT 항목(120초)이 남았어요. client는 짝수 포트가 TIME_WAIT로 거의 다 차서 실패했던 출발 포트를 다시 쓰게 됐는데, 그때마다 SYN이 또 죽은 파드 IP로 갔어요. CPU가 모자라거나 VM이 멈춘 탓은 아니었어요. 추적하지 않은 실행, 특히 preStop만 넣은 (b)의 타임아웃은 같은 경로인지 확인하지 못했어요.</p>
-<p style="margin-bottom:0;">preStop은 노드의 규칙이 바뀔 때까지 옛 파드를 살려 두고, readinessProbe는 새 파드가 준비될 때까지 Service의 요청이 가지 않게 해요. 하나만 넣으면 다른 쪽에서 나는 실패가 그대로 남아요.</p>
+<p>파드 하나를 지우면서 드문드문 요청을 보낼 때는 실패가 없었어요. 초당 3,700건 남짓 요청을 보내며 파드를 교체하니 배포 전후로 64건이 실패했어요. 그중에는 재시작 명령을 내리기도 전에 연결을 맺지 못한 요청이 6건 있었어요. 그래서 실패 건수만 세지 않고 파드가 뜰 때 끊겼는지, 옛 파드를 지울 때 끊겼는지 이벤트와 맞춰 봤어요.</p>
+<p>ClusterIP로 직접 요청을 보낸 네 번의 실험에서 readinessProbe만 넣으면 32~38건, preStop만 넣으면 0~62건이 실패했어요. preStop 5초와 readinessProbe를 함께 썼을 때는 네 번에 걸쳐 보낸 56만 5,297건이 모두 성공했어요. 한편 headless Service에서 처음 조회한 파드 IP를 계속 쓴 클라이언트는 74번 중 33번 실패했어요.</p>
+<p>배포가 끝난 뒤에도 타임아웃이 이어진다면 요청을 보낸 노드에서 conntrack 기록을 확인해 보세요. 타임아웃이 난 세 회차에서 패킷과 대조한 81건 중 61건은 앞서 실패했던 출발 포트를 다시 썼을 때 났어요. 같은 포트로 다시 연결해도 커널이 이전에 기록한 옛 파드로 SYN을 보냈거든요. 패킷을 잡지 않은 실험, 특히 preStop만 넣은 (b)의 타임아웃도 같은 이유였는지는 알 수 없어요.</p>
+<p style="margin-bottom:0;">옛 파드로 새 연결이 들어오는 동안은 preStop으로 정지 신호를 늦추고, 새 파드가 응답할 수 있는지는 readinessProbe로 확인해요. 이번에는 파드를 통째로 교체했는데 <a href="https://dding-shark.tistory.com/809">81편에서는 CrashLoopBackOff가 뜰 때도 파드가 바뀌는지</a> 살펴볼게요.</p>
 </div>
 </div>

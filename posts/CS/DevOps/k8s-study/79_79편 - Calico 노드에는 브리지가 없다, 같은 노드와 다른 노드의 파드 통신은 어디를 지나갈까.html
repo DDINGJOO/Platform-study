@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
   스타일 블록은 템플릿에서 수정 없이 그대로 복사했다.
 ============================================================ -->
-<!-- lead: 노드마다 tunl0라는 브리지가 있고 거기에 파드의 veth가 붙는다는 그림을 보고 Calico 노드를 확인했더니 브리지는 하나도 없었어요. 같은 노드와 다른 노드의 파드로 ping을 보내면서 경로와 패킷 카운터를 비교하고, 클러스터의 라우팅 테이블이 어디에 있는지도 찾아봤어요. -->
+<!-- lead: 같은 노드의 파드끼리 ping을 20번 주고받아도 tunl0의 수신 패킷 수는 그대로였어요. 다른 노드에서 ping을 세 번 보내자 이번엔 3이 늘었어요. 두 경로가 어디서 갈리는지 Calico 노드의 라우팅 표와 패킷 캡처를 대조해 봤어요. -->
 <!-- tags: Calico, tunl0, cali 인터페이스, 파드 간 통신, 라우팅 테이블, BlockAffinity -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -119,7 +119,9 @@
   81편. CrashLoopBackOff는 파드를 다시 만드는 걸까, 재시작 백오프와 status의 주인
 </div>
 
-<p>파드 네트워크를 설명하는 그림 중에는 노드마다 tunl0라는 브리지(가상 스위치)를 하나 두고, 파드마다 생긴 veth(caliXXX)를 거기에 붙여 그린 것이 있어요. veth는 서로 이어진 가상 네트워크 장치 한 쌍이에요. 한쪽은 파드 안의 eth0이고, 반대쪽은 노드에 있는데 이름이 cali로 시작해요(51편). 노드에 정말 이런 브리지가 있는지 보려고 Calico를 쓰는 워커 노드 worker3에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip -br link show type bridge</code>를 실행했더니 한 줄도 나오지 않았어요. 그래서 브리지라던 tunl0가 어떤 장치인지도 같은 노드에서 조회해 봤어요.</p>
+<p>파드끼리 통신이 안 될 때 노드의 터널부터 살펴봐도 될까요? <a href="https://dding-shark.tistory.com/806">78편에서 살펴본 Service</a>를 거치지 않고 파드 IP로 직접 ping을 보내 봤어요. 같은 노드의 다른 파드에 ping을 20번 보내서 응답을 모두 받았는데도 터널로 들어온 패킷 수는 그대로였어요.</p>
+
+<p>파드 네트워크를 설명할 때 노드마다 tunl0라는 가상 스위치(브리지)를 그리고 거기에 파드를 모두 연결해 놓기도 해요. 그림대로라면 같은 노드에서 오가는 패킷도 tunl0를 지나야겠죠. Calico로 파드 네트워크를 구성한 워커 노드 worker3에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip -br link show type bridge</code>로 브리지 목록을 뽑고 <code style="font-family:Menlo,monospace;font-size:14px;">ip -d link show tunl0</code>로 장치 종류를 확인해 봤어요.</p>
 
 <div class="obsv-code">## 노드의 브리지 인터페이스 (ip -br link show type bridge)
   (줄 수:        0)
@@ -129,13 +131,13 @@
       link/ipip 0.0.0.0 brd 0.0.0.0 promiscuity 0  allmulti 0 minmtu 0 maxmtu 0
       ipip any remote any local any ttl inherit nopmtudisc ...</div>
 
-<p>&rarr; 브리지는 하나도 없었어요. 그림에 브리지로 나온 tunl0에는 <code style="font-family:Menlo,monospace;font-size:14px;">link/ipip</code>가 찍혔는데, 패킷을 한 번 더 감싸서 다른 노드로 보내는 IPIP 터널 장치라는 표시예요. 한 번에 내보낼 수 있는 가장 큰 패킷 크기인 MTU는 1480이고요.</p>
+<p>worker3에서 브리지 목록을 조회했더니 한 줄도 나오지 않았어요. tunl0에 찍힌 <code style="font-family:Menlo,monospace;font-size:14px;">link/ipip</code>를 보면 이 장치가 어디에 쓰이는지 알 수 있어요. 파드가 보낸 IP 패킷에 노드 주소를 적은 IP 헤더를 하나 더 붙여서 보내는 IPIP 터널이에요. 한 번에 보낼 수 있는 패킷의 최대 크기(MTU)는 1480바이트였어요.</p>
 
-<p>그림이 실제와 다르면 장애가 났을 때 엉뚱한 곳부터 보게 돼요. 브리지가 있다고 믿으면 브리지의 MAC 표부터 찾고, 파드 통신이 모두 tunl0를 지난다고 믿으면 같은 노드에 있는 두 파드가 통신하지 못할 때도 터널부터 의심하게 되거든요. 그럼 실제로는 어디를 지나갈까요? 같은 노드의 파드와 다른 노드의 파드로 각각 ping을 보내면서 경로와 패킷 카운터를 비교해 봤어요.</p>
+<p>그럼 같은 노드에서는 패킷을 어떻게 상대 파드로 넘길까요? 파드와 노드 사이에는 한쪽으로 넣은 패킷이 반대쪽으로 나오는 가상 네트워크 장치 한 쌍(veth)이 있어요. <a href="https://dding-shark.tistory.com/775">51편</a>에서 두 장치를 짝지어 보니 파드 쪽 장치 이름은 eth0이었고 노드 쪽 장치 이름은 cali로 시작했어요.</p>
 
-<p>51편에서는 파드의 eth0와 노드의 cali 장치가 veth 한 쌍이라는 걸 확인했고, 52편에서는 다른 노드로 가는 패킷이 IPIP로 감싸이는 모습을 tcpdump로 봤어요. 이번에는 여기에 카운터 비교를 더해서, 파드 통신이 안 될 때 어느 경로와 어느 카운터부터 봐야 하는지 7절에 순서대로 정리했어요.</p>
+<p>이번에는 패킷이 노드 쪽 cali 장치에 도착한 다음부터 따라가 볼게요. <a href="https://dding-shark.tistory.com/776">52편</a>에서는 tcpdump로 패킷을 캡처해서 다른 노드로 갈 때 IP 헤더가 하나 더 붙는 걸 봤어요. 이번엔 장치마다 주고받은 패킷 수(카운터)도 비교해 보고 통신이 안 될 때 어디부터 확인하면 좋을지 7절에 정리했어요.</p>
 
-<p>클러스터는 Lima VM 4대(마스터 1, 워커 3, arm64)에 kubeadm v1.37.2로 만든 실습 환경이에요. Calico는 v3.33.0이고 다른 노드로 가는 파드 패킷을 IPIP로 감싸는 설정(IPIP Always)을 썼어요. kube-proxy는 iptables 모드예요. 브리지가 있는지는 worker3 한 대에서만 봤고, 글에 실은 출력은 스크립트마다 한 번 돌린 기록이에요.</p>
+<p>실습에는 arm64 Lima 가상 머신 4대(마스터 1대, 워커 3대)를 썼어요. 클러스터를 초기화하고 워커를 합류시킬 때는 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/README.md#L10-L16">실습 환경 표에 적어 둔 kubeadm v1.37.2</a>를 썼어요. 쿠버네티스에 어떤 리소스를 만들지 적어 둔 파일(매니페스트)로 Calico v3.33.0을 설치했어요. 다른 노드의 파드로 패킷을 보낼 때마다 IPIP로 감싸도록 설정했어요(IPIP Always). Service로 온 요청이 파드에 전달되도록 노드마다 규칙을 설정하는 kube-proxy는 iptables 모드로 썼어요. 이 모드에서는 리눅스의 패킷 처리 규칙을 관리하는 도구인 iptables를 써요. 브리지 목록은 worker3 한 대에서만 확인했어요. 아래에는 각 스크립트를 한 번씩 실행한 결과를 실었어요.</p>
 
 <p><b>이 글에서 다룰 것</b><br>
 &middot; 노드에 브리지가 정말 없을까? 그럼 tunl0는 무슨 일을 할까?<br>
@@ -146,20 +148,20 @@
 &middot; cali 이름은 어떻게 정해지고, 어떤 때 직접 계산하면 좋을까?<br>
 &middot; 파드 통신이 안 되면 어디부터 어떤 순서로 볼까?</p>
 
-<h2>1. worker3에는 브리지가 하나도 없었고, tunl0는 다른 노드와 패킷을 주고받을 때 쓰는 터널이었다</h2>
+<h2>1. worker3의 tunl0는 다른 노드로 패킷을 보내는 IPIP 터널이었어요</h2>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 리눅스 브리지 (Linux bridge)</div>
-리눅스 커널이 만드는 가상 스위치예요. 어느 포트에 어떤 MAC 주소가 있는지 기억해 뒀다가, 이더넷 프레임이 들어오면 목적지 MAC 주소가 있는 포트로 넘겨요. Docker의 기본 네트워크(docker0)나 CNI의 bridge 플러그인을 쓰는 구성에서는 이 방식으로 컨테이너를 같은 L2 구간에 묶어요. CNI는 컨테이너의 네트워크를 연결할 때 따르는 규약이고(51편), L2 구간은 라우터를 거치지 않고 MAC 주소만으로 통신하는 범위예요.<br>
+브리지는 네트워크 장치의 주소(MAC 주소)를 보고 어느 포트로 데이터를 보낼지 정해요. 어느 포트에 어떤 주소가 있는지 기억해 뒀다가 이더넷으로 주고받는 데이터 단위인 프레임을 목적지 포트로 넘겨요. 이렇게 라우터를 거치지 않고 MAC 주소로 통신할 수 있는 범위를 L2 구간이라고 해요.<br>
 노드에 브리지가 있는지는 <code style="font-family:Menlo,monospace;font-size:14px;">ip link show type bridge</code>로 볼 수 있어요. Docker를 함께 깐 노드라면 docker0처럼 다른 프로그램이 만든 브리지가 나올 수 있으니, <code style="font-family:Menlo,monospace;font-size:14px;">ip link show master &lt;브리지&gt;</code>로 cali 장치가 거기에 붙어 있는지까지 봐요.</div>
 
-<p>맨 앞에서 말한 그림은 이런 브리지형 CNI의 모습에 가까워요. 같은 노드의 파드가 한 브리지에 붙어서 같은 L2 구간에 있고, 브리지가 MAC 주소를 보고 프레임을 상대 파드의 veth로 넘기는 구성이에요. 다만 그런 구성에서도 파드가 붙는 장치는 cni0나 docker0 같은 브리지이고, 터널 장치는 따로예요.</p>
+<p>컨테이너에 네트워크를 연결할 때 따르는 규약을 CNI라고 해요(51편). 어떤 플러그인을 쓰느냐에 따라 veth의 노드 쪽 끝을 어디에 연결할지가 달라져요. <a href="https://www.cni.dev/plugins/current/main/bridge/">CNI의 bridge 플러그인</a>을 쓰면 같은 노드에 있는 파드의 veth를 cni0 같은 브리지에 연결할 수 있어요. Docker 기본 네트워크의 docker0도 이런 브리지예요.</p>
 
-<p>worker3에는 그런 브리지가 없었어요. 51편에서 읽은 Calico CNI 코드를 봐도 파드에 주소 하나짜리 범위인 /32로 IP를 붙이고, 169.254.1.1을 거치는 경로를 넣게 되어 있어요. 같은 노드의 파드로 가는 패킷도 노드 커널이 라우팅하니까(2절) 파드를 묶어 둘 브리지가 필요 없어요.</p>
+<p>worker3에서는 노드의 리눅스 커널이 목적지 IP를 보고 패킷을 보낼 장치를 골라요. 이 과정을 라우팅이라고 해요. 51편에서 본 Calico CNI 코드에서도 파드에 IP 하나만 포함하는 범위(/32)를 설정하고 169.254.1.1을 거치도록 경로를 넣었어요. 이 설정이 같은 노드에서 어떤 역할을 하는지 2절에서 볼게요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: tunl0</div>
-리눅스의 ipip 모듈이 만드는 기본 IPIP 터널 장치예요. IPv4 패킷을 이 장치로 내보내면 앞에 바깥 IPv4 헤더가 하나 더 붙고, 받는 노드에서는 바깥 헤더를 벗긴 패킷이 이 장치로 들어와요. Calico의 IPIP 모드에서는 다른 노드의 파드와 주고받는 패킷이 이 장치를 지나요. MTU가 1480인 건 노드 NIC(노드의 네트워크 카드)의 1500에서 바깥 헤더 20바이트를 뺐기 때문이고, 자세한 계산은 53편에 있어요.</div>
+리눅스의 ipip 모듈이 만드는 기본 IPIP 터널 장치예요. IPv4 패킷을 이 장치로 내보내면 앞에 IPv4 헤더가 하나 더 붙고, 받는 노드에서는 바깥 헤더를 벗긴 패킷이 이 장치로 들어와요. 이번 IPIP Always 설정에서는 다른 노드의 파드와 주고받는 패킷이 이 장치를 지나요. 노드의 네트워크 카드(NIC)는 MTU가 1500바이트였어요. 여기서 바깥 헤더가 차지하는 20바이트를 빼면 tunl0의 MTU는 1480바이트가 돼요. 자세한 계산은 53편에 있어요.</div>
 
-<p>tunl0 출력에 있는 <code style="font-family:Menlo,monospace;font-size:14px;">remote any local any</code>는 터널 반대편을 한 곳으로 정해 두지 않았다는 표시예요. 어느 노드로 보낼지는 경로를 보고 정해요. tunl0로 나가는 경로의 via가 패킷을 다음으로 받을 상대(다음 홉)의 주소인데, 이 주소가 바깥 헤더의 목적지로 들어가요. 4절에서 캡처한 패킷을 봐도 바깥 목적지가 경로의 via 주소인 192.168.104.5와 같아요. 그러니 tunl0는 파드를 한데 묶는 장치가 아니라 다른 노드와 패킷을 주고받는 터널이에요.</p>
+<p>tunl0에 <code style="font-family:Menlo,monospace;font-size:14px;">remote any local any</code>라고 나오는 걸 보면 터널 반대편이 한 곳으로 정해져 있지 않아요. 그럼 어느 노드로 보낼까요? tunl0를 쓰는 경로에서 via 뒤에 나오는 IP가 패킷을 다음으로 받을 노드(다음 홉)의 주소예요. 4절에서 캡처한 요청의 바깥 헤더를 보면 목적지가 192.168.104.5예요. 출발 노드에서 경로를 조회했을 때 via 뒤에 나온 주소와 같아요.</p>
 
 <div class="obsv-fig">
 <svg class="fm" viewBox="0 0 700 410" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="브리지로 그린 그림에서는 파드가 tunl0 브리지에 붙어 있지만, worker3에서는 노드 커널의 라우팅 표에 있는 파드별 /32 경로가 두 파드를 이어 주고 tunl0는 다른 노드와 주고받을 때 쓰는 터널이었어요">
@@ -197,11 +199,17 @@
 </div>
 <div class="obsv-figcap">그림 1. 브리지로 그린 그림에서는 파드가 tunl0에 붙어 있지만, worker3의 tunl0는 다른 노드의 파드와 주고받는 패킷이 지나는 터널이었어요.</div>
 
-<p>비슷한 그림 중에는 "pod eth0 &rarr; veth(cali) &rarr; vRouter(calico) &rarr; tunl0 &rarr; 노드 NIC &rarr; 상대 노드" 순서로 그린 것도 있어요. 이 순서는 실제와 거의 같아요. 다만 vRouter라는 장치나 프로세스가 따로 떠 있지는 않고, 노드 커널이 라우팅 표(라우팅 테이블)를 보고 그 역할을 해요. Calico는 파드 IP를 /26 블록으로 묶어 노드마다 나눠 주는데(31편), 다른 노드의 블록으로 가는 경로를 이 표에 넣는 건 노드마다 떠 있는 calico-node 안의 에이전트 Felix예요(30편). 패킷은 커널이 전달하니까 Calico 프로세스를 거쳐 가지 않아요. 그림에서 노드 NIC라고 한 장치는 우리 클러스터의 eth0(192.168.104.x)예요.</p>
+<p>다른 노드로 가는 경로를 그릴 때 cali와 tunl0 사이에 vRouter(calico)라는 가상 라우터를 그려 넣기도 해요. 이번 실습 환경에는 vRouter라는 장치나 프로세스가 따로 없었어요. 노드의 커널이 목적지별 경로를 모아 둔 라우팅 표를 보고 패킷을 tunl0로 보내요. IP 헤더가 하나 더 붙은 패킷은 노드의 네트워크 카드인 eth0(192.168.104.x)를 거쳐 상대 노드로 나가요.</p>
 
-<h2>2. 브리지 대신 파드마다 /32 경로가 있고, 커널은 그 경로를 보고 cali 장치를 고른다</h2>
+<p>그럼 Calico는 언제 관여할까요? 이 클러스터에서는 Calico가 파드에 줄 IP를 /26 크기의 주소 묶음(블록)으로 나눠 노드에 배정해요(<a href="https://dding-shark.tistory.com/755">31편</a>). 노드마다 실행되는 calico-node 안에서 Felix라는 프로그램이 다른 노드의 블록으로 가는 경로를 미리 넣어 둬요(<a href="https://dding-shark.tistory.com/754">30편</a>). 패킷이 오갈 때마다 Felix를 거치지는 않아요.</p>
 
-<p>브리지가 없으면 노드는 파드로 가는 패킷을 어느 장치로 넘겨야 할지 어떻게 알까요? worker3에 파드 두 개(pp1, pp2)를 띄우고, 두 파드의 IP로 보낼 패킷이 어느 경로를 타는지 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;파드 IP&gt;</code>로 조회했어요. pp1 안에서 본 주소와 경로도 함께 실었어요.</p>
+<h2>2. 같은 노드에서는 커널이 목적지 IP 하나에 맞는 /32 경로로 cali 장치를 찾아요</h2>
+
+<p>쿠버네티스에서는 네임스페이스로 파드 같은 리소스를 구분해요. 이번에는 실습용 네임스페이스 ch05에 busybox:1.37 파드 두 개(pp1, pp2)를 띄웠어요. 둘 다 같은 노드에 뜨도록 spec.nodeName에 k8s-worker3를 지정했는데 본문에서는 이 노드를 worker3라고 부를게요.</p>
+<p>따라 해 보려면 먼저 ch05 네임스페이스를 준비하고 클러스터에 접속할 수 있는 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes</code>로 워커 이름을 확인하세요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/79-calico-tunl0-not-bridge.sh#L4-L7">실습 스크립트에서 pp1과 pp2를 만드는 부분</a>의 N에 그 이름을 넣으면 돼요. 실습 환경 밖에서 실행할 때는 <code style="font-family:Menlo,monospace;font-size:14px;">./lab kubectl</code> 대신 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl</code>을 쓰세요. 파드 안에서 ping을 실행할 수 있게 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl run</code> 끝에 <code style="font-family:Menlo,monospace;font-size:14px;">--command -- sleep 3600</code>을 붙여 컨테이너를 계속 띄워 뒀어요. 4절의 src1과 dst3도 같은 방식으로 띄웠어요.</p>
+
+<p>같은 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pod -n ch05 -o wide</code>를 실행하세요. READY 열에서 각 파드의 컨테이너가 모두 준비됐는지 보고 NODE 열에서 두 파드의 노드 이름이 같은지 확인하세요. IP 열에 나온 주소를 하나씩 넣어 worker3에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;파드 IP&gt;</code>를 실행하면 돼요.</p>
+<p>이제 kubectl을 쓰던 터미널로 돌아와 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl exec -n ch05 pp1 -- ip -4 -o addr show eth0</code>로 pp1의 주소와 접두사 길이를 확인하세요. 이어서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl exec -n ch05 pp1 -- ip route</code>를 실행하면 기본 경로가 나와요.</p>
 
 <div class="obsv-code">## 이 노드 파드로 가는 경로: 파드마다 caliXXXX 로 /32
   10.244.100.228 dev cali6d8ce9c91fa src 192.168.104.5 uid 501
@@ -212,20 +220,25 @@
   default via 169.254.1.1 dev eth0
   169.254.1.1 dev eth0 scope link</div>
 
-<p>&rarr; 두 파드의 IP를 조회하니 각 파드의 cali 장치로 나가는 경로가 하나씩 나왔어요. <code style="font-family:Menlo,monospace;font-size:14px;">ip route get</code>은 라우팅 표를 그대로 찍는 게 아니라 커널이 어느 경로를 고르는지 보여 주는 명령이라 뒤에 src와 uid가 붙어요. 56편에서 worker2의 라우팅 표를 직접 읽었을 때는 파드로 가는 경로가 <code style="font-family:Menlo,monospace;font-size:14px;">10.244.126.28 dev cali98721e3d585 scope link</code>로 나왔고, src와 uid는 없었어요(끝에 붙는 metric 1024는 뺐어요).</p>
+<p>첫 번째 출력에서 두 파드의 IP 옆에 있는 dev 뒤를 보세요. 목적지 IP를 바꿨더니 같은 노드에서도 서로 다른 cali 장치가 나왔어요. <code style="font-family:Menlo,monospace;font-size:14px;">ip route get</code>으로 조회하면 커널이 선택한 경로에 출발지 주소(src)와 사용자 번호(uid)도 함께 나와요.</p>
+
+<p>그런데 위 두 줄에는 경로의 접두사 길이가 나오지 않아요. worker3에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route show exact &lt;파드 IP&gt;/32</code>를 실행해 보세요. 해당 IP 옆에 같은 cali 장치가 나오면 노드가 그 파드로 패킷을 넘길 때 쓸 경로예요.</p>
+<p>라우팅 표를 직접 읽으면 어떻게 다를까요? <a href="https://dding-shark.tistory.com/780">56편</a>에서 worker2의 표에 적힌 경로는 <code style="font-family:Menlo,monospace;font-size:14px;">10.244.126.28 dev cali98721e3d585 scope link</code>였어요. 끝에 붙은 metric 1024를 빼고 옮겼는데 여기엔 src나 uid가 없어요.</p>
 
 <p>파드 안의 eth0 주소는 /32이고 기본 경로는 169.254.1.1을 거쳐요. 이 주소의 MAC을 묻는 ARP 요청에는 노드 쪽 cali 장치가 대신 답하게 되어 있는데(proxy ARP), 이 구조는 51편에서 확인했어요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 파드별 /32 경로</div>
 주소 하나만 가리키는 경로예요. Calico를 쓰는 노드의 라우팅 표에는 그 노드에 뜬 파드마다 <code style="font-family:Menlo,monospace;font-size:14px;">&lt;파드 IP&gt; dev &lt;cali 장치&gt;</code> 한 줄이 있어요. 목적지에 맞는 경로가 여러 개면 커널은 주소 범위가 더 좁은 쪽을 골라요(최장 접두사 일치). 그래서 노드가 받은 /26 블록의 경로가 함께 있어도 이 줄을 먼저 써요.</div>
 
-<p><b>그럼 상대 파드의 veth는 누가 찾아 줄까요?</b> pp1에서 pp2로 가는 패킷을 따라가 볼게요. pp1의 eth0 주소는 /32라서 그 범위에 자기 자신밖에 없어요. 그래서 목적지가 같은 노드의 pp2여도 패킷을 모두 기본 게이트웨이인 169.254.1.1로 보내요. 이 패킷이 veth를 지나 노드의 cali6d8ce9c91fa로 나오면, 노드 커널이 라우팅 표에서 목적지 IP를 찾아 <code style="font-family:Menlo,monospace;font-size:14px;">10.244.100.193 dev cali7986f7b7af3</code>을 골라요. 브리지라면 MAC 주소를 보고 상대 veth를 찾았을 텐데, 여기서는 노드 커널이 IP 경로를 보고 찾아요.</p>
+<p><b>pp1에서 pp2로 보낼 때는 경로를 두 군데서 봐야 해요.</b> 먼저 pp1의 eth0에 설정된 /32 범위에는 자기 주소만 들어가요. pp2가 같은 노드에 있어도 pp1에서는 기본 경로에 적힌 169.254.1.1로 패킷을 보내요.</p>
 
-<p>그래서 같은 노드 안에서 통신할 때도 라우팅을 한 번 거쳐요. 52편에서 같은 노드로 보낸 요청을 캡처했을 때 출발 쪽에서 64이던 TTL이 도착 쪽에서 63으로 줄어든 것도 이 때문이에요. 브리지는 프레임을 넘길 때 TTL을 건드리지 않지만 라우터는 패킷을 넘길 때마다 하나씩 줄이거든요. 두 파드가 같은 /26 블록에서 주소를 받았더라도 같은 L2 구간에 있다고 생각하면 안 돼요.</p>
+<p>이제 worker3 차례예요. pp1과 짝을 이룬 cali6d8ce9c91fa로 패킷이 들어오면 커널은 목적지 IP로 경로를 찾아요. 조회 결과가 <code style="font-family:Menlo,monospace;font-size:14px;">10.244.100.193 dev cali7986f7b7af3</code>이니 pp2와 연결된 cali7986f7b7af3으로 넘겨요.</p>
 
-<h2>3. 같은 노드 파드끼리 ping을 20번 해도 tunl0 카운터는 1528 그대로였다</h2>
+<p>같은 노드에서도 라우팅을 한 번 거친 흔적이 52편의 패킷에 남아 있어요. 라우터가 패킷을 넘길 때마다 하나씩 줄이는 값(TTL)이 출발할 때는 64였는데 도착하니 63이었어요. 브리지가 프레임을 넘길 때는 이 값이 그대로예요. 두 파드가 같은 /26 블록에서 IP를 받았다고 같은 L2 구간에 있는 건 아니에요.</p>
 
-<p>같은 노드에서 오가는 패킷이 tunl0를 지나지 않는다는 건 카운터로도 확인할 수 있어요. worker3에 pp1과 pp2를 고정해 두고 pp1에서 pp2로 ping을 20번 보냈어요. ping을 보내기 전과 후에 tunl0와 두 cali 장치의 카운터(받은 패킷 수, 보낸 패킷 수)를 읽어서 비교했어요.</p>
+<h2>3. 같은 노드에서 ping을 20번 주고받아도 tunl0의 수신 패킷 수는 1528 그대로였어요</h2>
+
+<p>이번에는 두 파드를 지웠다가 ch05에 같은 이름으로 다시 띄웠어요. 두 파드가 worker3에서 준비되면 새 IP로 2절처럼 cali 장치를 찾아요. worker3에서 두 cali 장치와 tunl0의 카운터를 먼저 읽고 클러스터에 접속한 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl exec -n ch05 pp1 -- ping -c 20 -i 0.2 -q &lt;pp2 IP&gt;</code>를 실행해요. ping이 끝나면 같은 장치에서 카운터를 한 번 더 읽어 비교하면 돼요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 인터페이스 카운터 (rx_packets, tx_packets)</div>
 커널이 네트워크 장치마다 세어 두는 누적 패킷 수예요. <code style="font-family:Menlo,monospace;font-size:14px;">/sys/class/net/&lt;장치&gt;/statistics/</code>에서 읽을 수 있어요. rx는 받은 패킷, tx는 보낸 패킷인데 노드 쪽 cali에서는 노드가 기준이에요. 그래서 cali의 rx는 파드가 보낸 패킷이고, tx는 노드가 파드 쪽으로 넘긴 패킷이에요.</div>
@@ -233,15 +246,19 @@
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/79/02-same-node-counters.png" alt="worker3의 같은 노드 파드 사이 ping 20번 전후 카운터: tunl0 rx 1528 tx 599로 그대로, cali6d8ce9c91fa는 rx 2에서 27, cali7986f7b7af3은 rx 3에서 28로 증가" style="max-width:100%;height:auto;border-radius:10px;" loading="lazy"></div>
 <p class="obsv-figcap">그림 2. ping이 20번 오가는 동안 tunl0는 rx도 tx도 그대로였고 두 cali 장치의 카운터만 늘었어요.</p>
 
-<p>tunl0는 ping 전후 모두 rx 1528, tx 599였어요. 그사이 cali6d8ce9c91fa는 rx가 2에서 27로, tx가 2에서 33으로 늘었고, cali7986f7b7af3은 rx가 3에서 28로, tx가 1에서 33으로 늘었어요. 손실이 0%인데도 tunl0가 그대로였으니 요청 20개와 응답 20개는 tunl0를 지나지 않은 거예요. 2절에서 조회한 경로도 상대 cali 장치를 바로 가리켰고, 52편에서 같은 노드로 보낸 연결을 캡처했을 때도 노드의 eth0에서는 그 연결이 보이지 않았어요.</p>
+<p>요청을 20번 보내서 응답을 20번 다 받았어요. 손실은 0%예요. 그런데 tunl0는 ping 전후 모두 rx 1528, tx 599로 그대로였어요. 요청도 응답도 터널을 지나지 않은 거예요. 2절에서 조회한 경로도 상대 파드의 cali 장치를 바로 가리켜요. 52편에서 같은 노드의 파드끼리 통신할 때도 노드의 eth0에서는 그 연결이 잡히지 않았어요.</p>
+
+<p>반면 pp1 쪽 cali6d8ce9c91fa에서는 rx가 2에서 27로, tx가 2에서 33으로 늘었어요. pp2 쪽 cali7986f7b7af3에서도 rx는 3에서 28로, tx는 1에서 33으로 늘었고요.</p>
 
 <p>cali 카운터가 20보다 많이 늘어난 건 ping 말고 다른 패킷도 섞였기 때문인데, 무슨 패킷이었는지는 이번에 따로 확인하지 않았어요.</p>
 
-<p>두 cali 장치의 시작 값이 rx 2와 3으로 작다는 것도 눈여겨볼 만해요. 1·2절의 출력을 뽑을 때 ch05 네임스페이스에 띄웠던 두 파드를 지우고, 같은 이름으로 다시 만들었거든요. 장치 이름은 전과 같은데 카운터는 처음부터 다시 시작했어요. 왜 그런지는 6절에서 볼게요.</p>
+<p>한 가지 더 눈에 띄는 건 두 cali 장치에서 처음 읽은 rx가 각각 2와 3밖에 안 된다는 점이에요. 1·2절 때와 장치 이름은 똑같은데 왜 카운터는 다시 시작했을까요? 6절에서 파드를 지웠다가 만들면서 장치 번호까지 비교해 볼게요.</p>
 
-<h2>4. 다른 노드로 갈 때는 출발 노드의 경로가 tunl0를 가리켰고, 도착 노드의 tunl0 rx가 3 늘었다</h2>
+<h2>4. 다른 노드에서 ping을 3번 보내니 도착 노드의 tunl0 수신 패킷 수도 3 늘었어요</h2>
 
-<p>이번에는 worker1에 띄운 src1에서 worker3에 띄운 dst3로 ping을 3번 보냈어요. 두 노드에서 dst3로 가는 경로를 각각 조회하고, ping이 오가는 동안 worker3의 eth0에서 IPIP 패킷만 캡처했어요. worker3의 tunl0 카운터는 ping을 보내기 전과 후에 한 번씩 읽었어요.</p>
+<p>이번에는 ch05에 같은 이미지로 src1과 dst3를 만들고 spec.nodeName에 각각 k8s-worker1과 k8s-worker3를 지정했어요. 두 파드가 Ready 상태가 된 뒤 양쪽 노드에서 똑같이 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;dst3 IP&gt;</code>를 실행했어요.</p>
+
+<p>worker3에서 tunl0의 rx_packets를 읽어 두고 <code style="font-family:Menlo,monospace;font-size:14px;">sudo timeout 8 tcpdump -ni eth0 -c 4 'ip proto 4'</code>로 캡처를 시작해요. -c 4는 패킷 4개를 잡으면 멈추라는 옵션이고 ip proto 4는 IPIP 패킷을 고르는 조건이에요. 실습 스크립트에서는 패킷이 모자라도 8초 뒤에 캡처가 끝나도록 timeout 8을 붙였어요. 캡처를 시작하고 2초 뒤에 클러스터에 접속한 다른 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl exec -n ch05 src1 -- ping -c 3 -i 0.3 -q &lt;dst3 IP&gt;</code>를 실행하세요. 캡처가 끝나면 worker3에서 rx_packets를 다시 읽어요.</p>
 
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/79/01-cross-node-ipip.png" alt="worker1의 src1에서 worker3의 dst3로 ping 3번: worker1 경로는 via 192.168.104.5 dev tunl0, worker3 경로는 dev calie3e75f17935, worker3 eth0 캡처의 바깥 IP는 노드 주소이고 안쪽은 파드 주소, worker3 tunl0 rx_packets 1528에서 1531" style="max-width:100%;height:auto;border-radius:10px;" loading="lazy"></div>
 <p class="obsv-figcap">그림 3. 똑같이 dst3로 가는 경로인데 출발 노드에서는 tunl0가, 도착 노드에서는 dst3의 cali 장치가 나왔어요.</p>
@@ -250,14 +267,16 @@
 
 <p>worker3의 eth0에서 캡처한 첫 줄은 <code style="font-family:Menlo,monospace;font-size:14px;">IP 192.168.104.3 &gt; 192.168.104.5: IP 10.244.194.90 &gt; 10.244.100.210: ICMP echo request</code>였어요. 바깥 헤더에는 worker1과 worker3의 노드 주소가 출발지와 목적지로 적혀 있고, 안쪽 헤더에는 파드 주소가 그대로 남아 있어요. 바깥 목적지인 192.168.104.5는 worker1의 경로에 있던 via 주소와 같고요. 패킷 4개를 잡으면 캡처가 끝나게 해 둬서 그림 3에는 ping 두 번까지만 보여요. 헤더 구조와 길이는 52편에서 바이트 단위로 확인했으니 여기서는 넘어갈게요.</p>
 
-<p>카운터도 3절과 달랐어요. worker3의 tunl0 rx_packets가 1528에서 1531로 늘었는데, 바깥 헤더를 벗긴 ping 요청(echo request) 3개가 tunl0로 들어온 거예요. 3절에서 ping 전후로 읽은 값도, 1분 남짓 지나 이번 실험을 시작할 때 읽은 값도 모두 1528이었으니 그사이 터널로 worker3에 들어온 패킷은 없었어요. 그래서 새로 늘어난 3개는 이번에 보낸 ping 요청이라고 볼 수 있어요.</p>
+<p>ping은 세 번 다 응답이 왔어요. worker3의 tunl0에서 읽은 rx_packets도 1528에서 1531로 3 늘었어요. 3절에서 ping 전후로 두 번 읽었을 때도, 1분 남짓 지나 이번 ping을 시작하기 직전에도 1528이었어요. 수신 패킷 수가 ping을 보낸 횟수만큼 늘었으니 새로 들어온 패킷 3개는 이번에 보낸 요청으로 보여요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">⚠️ tunl0 카운터는 노드 전체의 합계예요</div>
 &bull; tunl0는 노드에 하나뿐이라서, 그 노드의 파드가 다른 노드의 파드와 주고받는 패킷이 모두 같은 카운터에 쌓여요<br>
-&bull; 이번에는 터널로 들어온 다른 패킷이 없어서 tunl0 rx가 ping 횟수와 똑같이 3 늘었어요. 하지만 통신이 많은 노드에서는 늘어난 숫자만 보고 내가 보낸 패킷이라고 단정할 수 없어요<br>
+&bull; 이번에는 수신 패킷이 3개 늘었지만 캡처로 확인한 요청은 두 개예요. 다른 통신도 있었다면 카운터만으로는 세 번째 요청이 터널을 지났는지 알 수 없어요<br>
 &bull; 그럴 때는 52편처럼 노드 eth0에서 <code style="font-family:Menlo,monospace;font-size:14px;">tcpdump -ni eth0 'ip proto 4'</code>로 IPIP 패킷을 잡고, 안쪽 주소를 보면서 확인할 파드의 패킷만 골라내요. cali 장치는 파드마다 하나씩 있어서 그 카운터에는 해당 파드의 트래픽만 잡혀요</div>
 
-<p>ping 요청이 지나는 순서를 처음부터 이으면 src1의 eth0 &rarr; worker1의 cali 장치 &rarr; worker1의 라우팅 표 &rarr; tunl0 &rarr; worker1의 eth0 &rarr; worker3의 eth0 &rarr; tunl0 &rarr; worker3의 라우팅 표 &rarr; dst3의 cali 장치 &rarr; dst3예요. 응답은 worker3의 라우팅 표를 보고 반대 방향으로 돌아와요. 이번에는 출발 쪽인 worker1에서 캡처하지 않았지만, 52편에서 출발 노드의 cali 장치와 tunl0, eth0까지 캡처했을 때는 패킷이 이 순서로 지나갔어요.</p>
+<p>출발 쪽에서는 src1의 eth0에서 나온 요청이 worker1의 cali 장치로 들어가요. 커널이 라우팅 표를 보고 tunl0로 넘기면 IP 헤더가 하나 더 붙은 채로 worker1의 eth0를 빠져나가요. 이번에는 worker1에서 캡처하지 않았어요. 출발 노드에서 cali, tunl0, eth0 순으로 패킷을 확인한 건 52편이에요.</p>
+
+<p>도착 쪽에서는 worker3의 eth0로 요청이 들어와요. 바깥 헤더를 벗기고 tunl0로 들어온 패킷에는 목적지로 dst3의 IP가 남아 있으니 이제 2절처럼 커널이 dst3의 cali 장치로 넘길 수 있어요. 응답은 worker3의 라우팅 표를 따라 반대 방향으로 돌아가요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 508" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="같은 노드로 보낸 ping은 라우팅 표를 거쳐 상대 cali 장치로 바로 갔고, 다른 노드로 보낸 ping은 두 노드의 tunl0와 eth0를 모두 지나면서 도착 노드의 tunl0 rx가 3 늘었어요">
@@ -308,9 +327,11 @@
 </div>
 <div class="obsv-figcap">그림 4. 같은 노드에서는 노드의 라우팅 표를 거쳐 상대 cali 장치로 바로 갔고, 다른 노드로 갈 때는 두 노드의 tunl0와 eth0를 모두 지났어요.</div>
 
-<h2>5. 클러스터 라우팅 표는 하나로 저장돼 있지 않고 노드마다 커널에 있다</h2>
+<h2>5. 같은 파드 IP를 조회해도 경로가 다른 건 노드마다 라우팅 표가 따로 있기 때문이에요</h2>
 
-<p><b>클러스터 라우팅 표는 어디에 있을까요?</b> 노드 IP를 담은 라우팅 표가 클러스터에 저장돼 있다는 설명도 있어요. 그런데 라우팅 표라는 객체는 찾을 수 없어서, 클러스터에 저장된 것과 노드 커널에 있는 것을 나란히 놓고 봤어요.</p>
+<p>4절에서는 같은 dst3 주소를 넣었는데 worker1에선 tunl0가 나오고 worker3에선 cali가 나왔어요. 클러스터에서 라우팅 표라는 객체를 찾을 수 없어서 어떤 정보가 클러스터에 있고 어떤 정보가 노드에 있는지 비교해 봤어요.</p>
+
+<p>파드에 줄 IP를 관리하는 Calico 기능을 IPAM이라고 해요. IPAM이 어느 노드에 어느 주소 블록을 배정했는지 클러스터에서 조회하고 각 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route</code>로 읽은 표와 맞춰 봤어요. 아래는 그중 worker3의 블록 경로예요.</p>
 
 <div class="obsv-code">## Calico 가 노드마다 나눠 준 파드 블록 (blockaffinities CR = 클러스터에 저장된 원본)
   NODE        CIDR                STATE
@@ -326,28 +347,34 @@ k8s-worker3   10.244.100.192/26   confirmed
   10.244.235.192/26 via 192.168.104.1 dev tunl0 proto 80 onlink mtu 1480</div>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: BlockAffinity</div>
-파드 IP를 나눠 주는 Calico IPAM이 /26 블록마다 주인 노드를 적어 두는 객체예요. CRD(쿠버네티스에 없던 객체 종류를 새로 등록하는 방법, 20편)로 추가한 종류라서 <code style="font-family:Menlo,monospace;font-size:14px;">blockaffinities.crd.projectcalico.org</code>라는 이름으로 조회해요. 쿠버네티스 API를 거쳐 etcd에 저장되고요. 블록을 어떻게 나누는지, 쿠버네티스가 Node 객체에 적어 두는 파드용 대역(podCIDR)과는 무엇이 다른지는 31편에서 봤어요.</div>
+Calico IPAM이 주소 블록마다 어느 노드에 배정했는지 적어 두는 객체예요. 쿠버네티스에 새 객체 종류를 등록하는 CRD(20편)로 추가했어요. 클러스터에 접속한 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get blockaffinities.crd.projectcalico.org -o yaml</code>로 조회할 수 있어요. 쿠버네티스 API로 저장한 이 정보는 클러스터의 저장소인 etcd에 남아요. 쿠버네티스가 Node 객체에 기록하는 파드용 대역(podCIDR)과 어떻게 다른지는 31편에서 살펴봤어요.</div>
 
-<p>&rarr; 클러스터(etcd)에 저장된 건 경로가 아니라 어느 노드가 어느 /26을 가졌는지 적은 기록 네 줄이에요. 노드 IP도 클러스터에 저장돼 있기는 한데 노드마다 하나씩 있는 Node 객체에 따로 들어 있어요. 이때 함께 조회한 노드 IP는 master 192.168.104.1, worker1 192.168.104.3, worker2 192.168.104.4, worker3 192.168.104.5예요.</p>
+<p>위쪽 네 줄을 보면 /26 블록마다 노드 이름이 붙어 있어요. 실습에서는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes</code>에 <code style="font-family:Menlo,monospace;font-size:14px;">-o custom-columns</code> 옵션을 붙여 Node 객체에서 노드 이름과 InternalIP를 골라 출력했어요. 같은 주소를 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes -o wide</code>의 INTERNAL-IP 열에서도 볼 수 있어요. master는 192.168.104.1이고 worker1, worker2, worker3는 차례로 192.168.104.3, 192.168.104.4, 192.168.104.5였어요.</p>
 
-<p>실제 경로는 노드마다 자기 커널에 있어요. worker3의 표에는 다른 세 노드의 블록으로 가는 경로 세 줄과 자기 블록의 blackhole(걸린 패킷을 버리는 경로) 한 줄이 있었고, 나머지 세 노드의 표에서도 블록 경로는 같은 모양이었어요. 노드가 블록을 둘 이상 가지면 줄도 그만큼 늘어요. 위 출력에서는 cali 장치로 가는 파드별 /32 경로를 뺐어요. 이 경로만 따로 세어 보니 worker3에는 실험 파드를 지운 뒤라 한 줄도 없었고, master와 worker2에는 두 줄씩 있었어요.</p>
+<p>아래쪽은 worker3의 커널에 있는 경로예요. 다른 세 노드에 배정된 블록에는 각각 via가 붙었는데 자기 블록에는 패킷을 버리라는 blackhole이 붙었어요. 나머지 세 노드에서도 자기 블록 한 줄에만 blackhole이 붙었고요. 이번에는 한 노드에 블록이 하나씩이라 네 줄이지만 노드에 블록을 더 배정하면 경로도 그만큼 늘어요.</p>
 
-<p>표마다 via를 노드 IP와 맞춰 보면, 다른 노드의 블록으로 가는 패킷은 그 블록을 가진 노드의 IP로 보내게 되어 있다는 걸 알 수 있어요. worker2의 블록인 10.244.126.0/26으로 가는 경로에 worker2의 IP인 192.168.104.4가 적혀 있는 식이에요. 자기 블록에는 blackhole이 걸려 있지만, 그 안에 실제로 떠 있는 파드로 가는 패킷은 더 좁은 /32 경로를 따라가요. blackhole이 있어도 정상 파드로 가는 패킷이 막히지 않는 이유는 56편에서 봤어요.</p>
+<p>여기엔 파드마다 생기는 /32 경로를 싣지 않았어요. 따로 세어 보니 실습 파드를 지운 worker3에는 한 줄도 없었는데 master와 worker2에는 두 줄씩 남아 있었어요.</p>
+
+<p>worker2로 가는 경로 한 줄을 맞춰 볼게요. 위에서 worker2에 배정한 블록은 10.244.126.0/26이에요. 아래에서 같은 블록을 찾으면 via 뒤에 192.168.104.4가 나오죠. 앞서 조회한 worker2의 IP와 같아요.</p>
+
+<p>그럼 worker3에 배정된 블록에 blackhole이 붙어 있으면 실제 파드로 가는 패킷도 버려질까요? 파드가 떠 있으면 그 주소 하나에 맞는 /32 경로가 /26보다 우선해요. 56편에서 확인했듯이 이때는 패킷이 cali 장치로 가요.</p>
 
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 경로의 proto 값</div>
 누가 넣은 경로인지 구분하려고 커널 경로에 적어 두는 번호예요. 경로를 넣는 프로그램이 자기 번호를 적고, 이름이 정해진 번호는 <code style="font-family:Menlo,monospace;font-size:14px;">/etc/iproute2/rt_protos</code>에서 볼 수 있어요. worker3에서 이 파일을 보니 12번은 bird였고 80번은 없었어요.</div>
 
-<p>위 출력을 보면 다른 노드의 블록으로 가는 경로와 자기 블록의 blackhole에는 모두 proto 80이 붙어 있어요. worker3에서는 다른 노드와 경로를 주고받는 bird와 IPv6용인 bird6 프로세스도 돌고 있었지만, rt_protos에 적힌 BIRD의 번호는 12라서 80과 달라요. 80이 누구 번호인지는 30편에서 확인했어요. Calico v3.33.0 Felix 소스를 보면 Felix가 이런 경로에 붙이는 기본값이 80이에요. BIRD를 멈춰도 이 경로는 남아 있었고, 경로를 지웠을 때는 Felix가 다시 넣었어요. 다만 파드별 /32 경로에는 proto 80이 보이지 않아요. 2절에 옮긴 worker2의 줄에도 없었고요.</p>
+<p>노드끼리 경로를 주고받을 때 쓰는 통신 규약을 BGP라고 해요. worker3에서는 이 규약에 따라 경로를 주고받는 BIRD도 돌고 있었어요. 프로세스 목록에는 bird와 IPv6용 bird6가 나왔는데 다른 노드로 가는 경로와 자기 블록의 blackhole에는 BIRD의 12가 아닌 80이 붙어 있었어요.</p>
+
+<p>80은 Calico v3.33.0에서 Felix가 이런 경로에 붙이는 기본값이에요. 30편에서 BIRD를 멈춰 봐도 경로가 남아 있었고 경로를 지우자 Felix가 다시 넣었어요. 파드별 /32 경로는 따로 봐야 해요. 2절에 옮긴 worker2의 경로에도 proto 80은 없었어요.</p>
 
 <p>Calico 3.33부터는 기본값이 바뀌어서 IPIP를 쓸 때 노드 간 경로를 Felix가 넣어요. 3.32까지는 기본 설정에서 BIRD가 넣었으니(30편), 버전이 낮은 클러스터에서는 정상이어도 <code style="font-family:Menlo,monospace;font-size:14px;">ip route show proto 80</code>에 이 경로가 안 나올 수 있어요.</p>
 
-<p>Felix는 블록의 주인 노드를 찾은 뒤, 그 노드의 IP를 via로 적은 경로를 자기 노드의 커널에 넣어요. v3.33.0 소스를 보면 이때 읽는 건 BlockAffinity가 아니라 블록 객체(IPAMBlock, 34편)인데, 여기에도 주인 노드가 함께 적혀 있어요.</p>
+<p>블록을 배정받은 노드를 찾을 때 우리는 BlockAffinity를 조회했어요. <a href="https://github.com/projectcalico/calico/blob/v3.33.0/felix/calc/l3_route_resolver.go">v3.33.0에서 Felix가 경로를 만드는 코드</a>를 보면 Felix는 같은 정보가 담긴 IPAMBlock(34편)을 읽어요. 그 블록을 배정받은 노드의 IP를 via에 넣어 자기 노드의 커널에 경로를 등록해요.</p>
 
 <div class="obsv-fig">
 <svg class="fm" viewBox="0 0 700 462" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="쿠버네티스 API에는 /26 블록마다 주인 노드가 적혀 있고, 노드마다 Felix가 블록 객체에서 주인을 읽어 자기 노드의 커널 라우팅 표에 경로를 넣어요">
 <defs><marker id="k79-arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<g class="fm-1"><path d="M15 14 C 223 12, 471 15, 685 13 C 687 69, 686 128, 685 172 C 471 174, 223 171, 16 173 C 13 128, 14 69, 15 14 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/><text x="350" y="42" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d6591">쿠버네티스 API (etcd): 블록마다 주인 노드가 적혀 있어요</text><path d="M32 56 C 144 54, 277 57, 392 55 C 394 92, 393 129, 392 158 C 277 160, 144 157, 33 159 C 30 129, 31 92, 32 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="1.8" stroke-linejoin="round"/><text x="212" y="77" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">blockaffinities</text><text x="104" y="97" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">master</text><text x="180" y="97" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.235.192/26</text><text x="104" y="114" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker1</text><text x="180" y="114" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.194.64/26</text><text x="104" y="131" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker2</text><text x="180" y="131" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.126.0/26</text><text x="104" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker3</text><text x="180" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.100.192/26</text></g>
-<g class="fm-2"><path d="M420 56 C 497 54, 589 57, 668 55 C 670 92, 669 129, 668 158 C 589 160, 497 157, 421 159 C 418 129, 419 92, 420 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="1.8" stroke-linejoin="round"/><text x="544" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d6591">블록 객체 (IPAMBlock)</text><text x="544" y="114" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">여기에도 주인 노드가 적혀 있고</text><text x="544" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">Felix는 이쪽을 읽어요</text></g>
+<g class="fm-1"><path d="M15 14 C 223 12, 471 15, 685 13 C 687 69, 686 128, 685 172 C 471 174, 223 171, 16 173 C 13 128, 14 69, 15 14 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/><text x="350" y="42" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d6591">쿠버네티스 API로 조회한 블록별 노드 이름</text><path d="M32 56 C 144 54, 277 57, 392 55 C 394 92, 393 129, 392 158 C 277 160, 144 157, 33 159 C 30 129, 31 92, 32 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="1.8" stroke-linejoin="round"/><text x="212" y="77" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d6591">blockaffinities</text><text x="104" y="97" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">master</text><text x="180" y="97" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.235.192/26</text><text x="104" y="114" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker1</text><text x="180" y="114" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.194.64/26</text><text x="104" y="131" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker2</text><text x="180" y="131" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.126.0/26</text><text x="104" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">worker3</text><text x="180" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">10.244.100.192/26</text></g>
+<g class="fm-2"><path d="M420 56 C 497 54, 589 57, 668 55 C 670 92, 669 129, 668 158 C 589 160, 497 157, 421 159 C 418 129, 419 92, 420 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="1.8" stroke-linejoin="round"/><text x="544" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d6591">블록 객체 (IPAMBlock)</text><text x="544" y="114" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">블록을 배정받은 노드의 이름을</text><text x="544" y="138" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">Felix는 이 객체에서 읽어요</text></g>
 <path d="M15 224 C 63 222, 120 225, 170 223 C 172 283, 171 346, 170 394 C 120 396, 63 393, 16 395 C 13 346, 14 283, 15 224 Z" fill="#fffdf7" stroke="#d8cfba" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M185 224 C 233 222, 290 225, 340 223 C 342 283, 341 346, 340 394 C 290 396, 233 393, 186 395 C 183 346, 184 283, 185 224 Z" fill="#fffdf7" stroke="#d8cfba" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M360 224 C 408 222, 465 225, 515 223 C 517 283, 516 346, 515 394 C 465 396, 408 393, 361 395 C 358 346, 359 283, 360 224 Z" fill="#fffdf7" stroke="#d8cfba" stroke-width="1.8" stroke-linejoin="round"/>
@@ -364,14 +391,14 @@ k8s-worker3   10.244.100.192/26   confirmed
 <g class="fm-5"><path d="M54 252 C 78 250, 106 253, 130 251 C 132 262, 131 274, 130 282 C 106 284, 78 281, 55 283 C 52 274, 53 262, 54 252 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linejoin="round"/><text x="92" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Felix</text><path d="M224 252 C 248 250, 276 253, 300 251 C 302 262, 301 274, 300 282 C 276 284, 248 281, 225 283 C 222 274, 223 262, 224 252 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linejoin="round"/><text x="262" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Felix</text><path d="M399 252 C 423 250, 451 253, 475 251 C 477 262, 476 274, 475 282 C 451 284, 423 281, 400 283 C 397 274, 398 262, 399 252 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linejoin="round"/><text x="437" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Felix</text><path d="M569 252 C 593 250, 621 253, 645 251 C 647 262, 646 274, 645 282 C 621 284, 593 281, 570 283 C 567 274, 568 262, 569 252 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linejoin="round"/><text x="607" y="274" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Felix</text></g>
 <g class="fm-6"><path d="M92 286 C 93 291, 91 295, 92 300" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k79-arr3)"/><path d="M21 304 C 65 302, 118 305, 164 303 C 166 333, 165 363, 164 386 C 118 388, 65 385, 22 387 C 19 363, 20 333, 21 304 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2" stroke-linejoin="round"/><text x="92" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">커널 라우팅 표</text><text x="92" y="343" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">다른 /26 3줄</text><text x="92" y="359" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">via 노드IP tunl0</text><text x="92" y="376" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">자기 /26 blackhole</text><path d="M262 286 C 263 291, 261 295, 262 300" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k79-arr3)"/><path d="M191 304 C 235 302, 288 305, 334 303 C 336 333, 335 363, 334 386 C 288 388, 235 385, 192 387 C 189 363, 190 333, 191 304 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2" stroke-linejoin="round"/><text x="262" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">커널 라우팅 표</text><text x="262" y="343" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">다른 /26 3줄</text><text x="262" y="359" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">via 노드IP tunl0</text><text x="262" y="376" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">자기 /26 blackhole</text><path d="M437 286 C 438 291, 436 295, 437 300" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k79-arr3)"/><path d="M366 304 C 410 302, 463 305, 509 303 C 511 333, 510 363, 509 386 C 463 388, 410 385, 367 387 C 364 363, 365 333, 366 304 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2" stroke-linejoin="round"/><text x="437" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">커널 라우팅 표</text><text x="437" y="343" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">다른 /26 3줄</text><text x="437" y="359" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">via 노드IP tunl0</text><text x="437" y="376" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">자기 /26 blackhole</text><path d="M607 286 C 608 291, 606 295, 607 300" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k79-arr3)"/><path d="M536 304 C 580 302, 633 305, 679 303 C 681 333, 680 363, 679 386 C 633 388, 580 385, 537 387 C 534 363, 535 333, 536 304 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2" stroke-linejoin="round"/><text x="607" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">커널 라우팅 표</text><text x="607" y="343" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">다른 /26 3줄</text><text x="607" y="359" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">via 노드IP tunl0</text><text x="607" y="376" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">자기 /26 blackhole</text></g>
 <g class="fm-7"><text x="350" y="418" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">그림의 경로는 모두 proto 80이에요 (파드별 /32 경로는 뺐어요)</text></g>
-<g class="fm-8"><text x="350" y="449" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">클러스터에는 블록의 주인이 저장돼 있고, 라우팅 표는 노드마다 커널에 따로 있어요</text></g>
+<g class="fm-8"><text x="350" y="449" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">블록별 노드 이름은 etcd에 저장되고, 각 노드의 커널은 라우팅 표를 따로 관리해요</text></g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 5. 클러스터에는 블록마다 어느 노드가 주인인지 저장돼 있고, 경로는 네 노드의 커널에 따로 있어요.</div>
 
-<h2>6. cali 이름은 네임스페이스와 파드 이름의 SHA-1 해시로 정해지니 노드에서 바로 계산할 수 있다</h2>
+<h2>6. 파드를 다시 만들면 네임스페이스와 파드 이름이 같아도 cali 장치 번호는 달라져요</h2>
 
-<p>3절에서 같은 이름으로 파드를 다시 만들었을 때 pp1의 IP는 10.244.100.228에서 10.244.100.216으로, pp2의 IP는 10.244.100.193에서 10.244.100.242로 바뀌었어요. 그런데 cali 이름은 두 번 다 cali6d8ce9c91fa와 cali7986f7b7af3이었어요. 이름을 정할 때 IP를 쓰지는 않는다는 얘기죠. 그럼 무엇으로 정하는지 알아보려고 Calico v3.33.0 소스에서 이름을 만드는 함수를 찾아봤어요.</p>
+<p>3절에서 파드를 다시 만들자 pp1의 IP는 10.244.100.228에서 10.244.100.216으로 바뀌었어요. pp2도 10.244.100.193에서 10.244.100.242로 바뀌었는데 노드 쪽 장치 이름은 여전히 cali6d8ce9c91fa와 cali7986f7b7af3이었어요. Calico v3.33.0에서 <a href="https://github.com/projectcalico/calico/blob/v3.33.0/libcalico-go/lib/backend/k8s/conversion/workload_endpoint_default.go">veth 이름을 정하는 함수</a>를 찾아봤어요.</p>
 
 <div class="obsv-code">// libcalico-go/lib/backend/k8s/conversion/workload_endpoint_default.go (v3.33.0)
 func (wc defaultWorkloadEndpointConverter) VethNameForWorkload(namespace, podname string) string {
@@ -387,11 +414,13 @@ func (wc defaultWorkloadEndpointConverter) VethNameForWorkload(namespace, podnam
 	return fmt.Sprintf("%s%s", prefix, hex.EncodeToString(h.Sum(nil))[:11])
 }</div>
 
-<p>&rarr; "네임스페이스.파드이름" 문자열의 SHA-1 해시 값을 16진수로 쓰고, 앞 11자만 잘라서 cali 뒤에 붙여요. 앞에 붙는 cali는 기본값이고 FELIX_INTERFACEPREFIX 환경 변수로 바꿀 수 있어요. 합치면 15자인데, 리눅스에서 인터페이스 이름으로 쓸 수 있는 최대 길이와 같아요.</p>
+<p>함수에 넘기는 값은 네임스페이스와 파드 이름이에요. 둘 사이에 점을 찍어 만든 문자열을 SHA-1에 넣으면 길이가 일정한 값(해시)이 나와요. 그 값을 16진수로 적고 앞 11자를 따서 cali 뒤에 붙여요. 이렇게 만든 이름은 15자로 리눅스에서 장치 이름에 쓸 수 있는 최대 길이와 같아요. 앞에 붙는 cali는 기본값이라 FELIX_INTERFACEPREFIX 환경 변수로 바꿀 수 있어요.</p>
 
-<p>테스트 코드를 빼면 이 함수를 부르는 곳은 두 군데예요. CNI 플러그인이 파드의 veth를 만들 때 부르고, Calico가 쿠버네티스의 파드 객체를 자기 객체인 WorkloadEndpoint로 바꿀 때도 불러요. 이번 클러스터처럼 Calico 데이터를 쿠버네티스 API에 저장하면 WorkloadEndpoint를 이렇게 파드 객체에서 만들어요. WorkloadEndpoint에는 파드의 인터페이스 이름과 IP 같은 네트워크 정보가 모여 있어요. Felix는 이 정보를 보고 노드에 cali 장치로 가는 경로를 넣고 그 장치에 정책을 걸어요. 그래서 소스의 주석에도 CNI 플러그인이 만든 노드 쪽 veth와 이름이 반드시 같아야 한다고 적혀 있어요("This must match the host-side veth configured by the CNI plugin"). 양쪽이 같은 함수를 쓰니까 네임스페이스와 파드 이름만 알면 누구든 그 파드의 cali 이름을 구할 수 있어요.</p>
+<p>테스트를 빼고 이 함수를 부르는 곳을 찾아보니 두 군데였어요. 먼저 <a href="https://github.com/projectcalico/calico/blob/v3.33.0/cni-plugin/pkg/k8s/k8s.go#L438">CNI 플러그인이 veth를 만들 때</a> 이 함수로 노드 쪽 장치 이름을 정해요. 또 이번처럼 쿠버네티스 API에 Calico 데이터를 저장하는 구성에서는 파드 객체에서 네트워크 정보를 추려 WorkloadEndpoint라는 객체를 만들 때도 같은 함수를 불러요.</p>
 
-<p>정말 맞는지 Mac에서 직접 계산해 봤어요. <code style="font-family:Menlo,monospace;font-size:14px;">printf 'ch05.pp1' | shasum -a 1</code>의 앞 11자는 6d8ce9c91fa였고, ch05.pp2는 7986f7b7af3, 4절의 ch05.dst3는 e3e75f17935가 나왔어요. 세 파드의 cali 이름과 모두 같아요. 우연히 맞은 게 아닌지 보려고 이번에는 파드를 worker2에만 띄우고, 파드 이름과 네임스페이스(blog-79, blog-81)를 바꿔 가며 노드에 생긴 장치 이름이 계산값과 같은지 비교했어요.</p>
+<p>Felix는 WorkloadEndpoint에 적힌 장치 이름과 IP를 보고 경로와 정책을 설정해요. 그러니 여기 적힌 이름과 CNI 플러그인이 만든 장치 이름이 일치해야 해요. 소스에도 이 조건을 주석으로 남겨 뒀어요("This must match the host-side veth configured by the CNI plugin").</p>
+
+<p>정말 맞는지 Mac에서 직접 계산해 봤어요. <code style="font-family:Menlo,monospace;font-size:14px;">printf 'ch05.pp1' | shasum -a 1</code>을 실행해 보니 출력값의 앞 11자가 6d8ce9c91fa였어요. 같은 방법으로 계산하니 ch05.pp2는 7986f7b7af3, 4절의 ch05.dst3는 e3e75f17935가 나왔어요. 세 값 모두 각 파드의 장치 이름에서 cali 뒤에 붙은 11자와 일치했어요. 우연히 맞은 게 아닌지 보려고 이번에는 파드를 worker2에만 띄우고, 파드 이름과 네임스페이스(blog-79, blog-81)를 바꿔 가며 노드에 생긴 장치 이름이 계산값과 같은지 비교했어요.</p>
 
 <div class="obsv-code">  1) 처음 만든 파드
      blog-79/web  IP=10.244.126.52   경로 dev=calif27d0b7a09b  계산값=calif27d0b7a09b  일치=yes ifindex=82  rx_packets=1
@@ -403,37 +432,43 @@ func (wc defaultWorkloadEndpointConverter) VethNameForWorkload(namespace, podnam
   4) 다른 파드 이름
      blog-79/web2 IP=10.244.126.47   경로 dev=cali27304031fe0  계산값=cali27304031fe0  일치=yes ifindex=86  rx_packets=1</div>
 
-<p>&rarr; 네 번 모두 노드의 경로에 나온 장치 이름과 계산값이 같았어요. 같은 이름으로 다시 만든 파드는 IP가 바뀌어도 cali 이름이 그대로였고, 파드 이름이 같아도 네임스페이스가 다르면 cali 이름이 달랐어요. 그렇다고 같은 장치를 다시 쓰는 건 아니에요. 파드를 지운 뒤에 조회하니 그 장치는 사라지고 없었고, 다시 만든 파드의 장치는 ifindex(커널이 장치마다 매기는 번호, 51편)가 82에서 83으로 바뀌어 있었어요. 3절에서 cali 카운터가 rx 2와 3부터 시작한 것도 이 때문이에요.</p>
+<p>네 번 모두 계산한 이름이 노드의 경로에 나온 이름과 일치했어요. 네임스페이스가 다르면 같은 web이라도 이름이 달랐고 blog-79에 web을 다시 만들었을 때는 IP가 달라져도 같은 이름이 나왔어요.</p>
+
+<p>그럼 장치도 그대로 남아 있었을까요? web을 지운 직후에 조회하니 장치가 사라졌어요. 같은 이름으로 다시 만들고 보니 커널이 장치에 매기는 번호(ifindex, 51편)가 82에서 83으로 바뀌었어요. 3절에서 처음 읽은 rx가 2와 3으로 작았던 것도 새 장치에서 다시 세기 시작했기 때문이에요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">⚠️ cali 이름이 같아도 같은 장치가 아닐 수 있어요</div>
 &bull; 파드를 다시 만들면 veth도 새로 생겨요. 이름은 같아도 ifindex가 바뀌고, 카운터는 0부터 다시 시작해요<br>
 &bull; 카운터를 두 번 읽는 사이에 파드가 다시 만들어졌다면 두 값의 차이를 구해도 엉뚱한 숫자가 나와요. 비교할 때는 파드의 UID나 장치의 ifindex가 그대로인지도 함께 봐요<br>
-&bull; 코드대로라면 web-0처럼 이름이 고정된 StatefulSet 파드는 다시 만들어도 cali 이름이 같고, 이름 끝이 무작위인 Deployment 파드는 다시 만들어질 때마다 cali 이름이 바뀌어요</div>
+&bull; StatefulSet은 web-0처럼 파드마다 고정된 이름을 붙여서 관리해요. 이 코드대로라면 같은 네임스페이스에 web-0을 다시 만들어도 cali 이름은 같아요<br>
+&bull; Deployment는 같은 설정으로 만든 파드를 지정한 개수만큼 유지해요. 파드를 새로 만들 때 이름 끝에 붙는 문자열이 달라지면 cali 이름도 달라져요</div>
 
 <p>평소에 장치 이름만 알고 싶다면 2절처럼 파드 IP로 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get</code>을 치는 편이 빨라요. /32 경로가 없어서 cali 장치가 나오지 않을 때나, 로그에 남은 cali 이름이 어느 파드 것인지 맞춰 볼 때는 이름을 직접 계산하는 방법이 쓸모가 있어요. <code style="font-family:Menlo,monospace;font-size:14px;">printf '네임스페이스.파드' | shasum -a 1 | cut -c1-11</code>로 계산한 값 앞에 cali를 붙이면 장치 이름이 되니까, kubectl exec를 쓰지 않고도 노드에서 그 장치의 카운터를 읽을 수 있어요.</p>
 
-<h2>7. 통신이 안 되면 두 파드가 같은 노드에 있는지부터 보고, 패킷이 지나는 순서대로 확인한다</h2>
+<h2>7. 같은 노드라면 cali부터, 다른 노드라면 양쪽의 터널 경로부터 확인해요</h2>
 
-<p>먼저 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pod -o wide</code>로 두 파드가 어느 노드에 있는지 확인해요. 그다음에 볼 곳은 같은 노드인지 다른 노드인지에 따라 달라요. 일부러 통신을 막아 놓고 시험해 본 순서는 아니고, 패킷이 어디까지 왔는지 좁혀 갈 수 있게 2~5절에서 본 경로와 카운터를 바탕으로 정리한 거예요.</p>
+<p>먼저 클러스터에 접속할 수 있는 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pod -n &lt;네임스페이스&gt; -o wide</code>로 두 파드의 IP와 NODE를 확인하세요. 아래 순서대로 2~5절에서 본 경로를 따라가며 패킷이 어디까지 왔는지 확인해 보세요. 이번에 일부러 통신을 끊고 이 순서대로 시험해 보지는 않았어요.</p>
 
 <div class="obsv-callout"><div class="obsv-ct">💡 같은 노드라면 /32 경로와 두 파드의 cali 카운터를 봐요</div>
 &bull; <b>경로</b>: 그 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;목적지 파드 IP&gt;</code>를 실행해 <code style="font-family:Menlo,monospace;font-size:14px;">dev cali...</code>가 나오는지 확인해요. 56편에서는 /32 경로가 없는 주소를 조회했을 때 <code style="font-family:Menlo,monospace;font-size:14px;">RTNETLINK answers: Invalid argument</code>가 나왔어요<br>
-&bull; <b>카운터</b>: ping을 넉넉히 보내면서 두 cali 장치의 카운터를 전후로 비교해요. 3절에서는 정상일 때도 다른 패킷이 섞여 ping 20번에 25~32씩 늘었으니, 딱 맞는지가 아니라 적어도 보낸 수만큼 늘었는지를 봐요. 보낸 ping만 골라 보려면 cali 장치에서 tcpdump로 캡처해요(52편)<br>
-&bull; <b>보낸 파드 쪽 rx가 그만큼 늘지 않으면</b> 패킷이 파드에서 나오지 않은 거라서 파드 안의 경로부터 살펴봐요<br>
-&bull; <b>rx는 느는데 상대 cali의 tx가 늘지 않으면</b> 노드가 상대 파드로 넘기지 않은 거라서 /32 경로와 정책(54편)을 조사해요<br>
-&bull; <b>상대 tx까지 느는데 요청이 실패하면</b> 앱이 그 포트에서 listen하고 있는지(56편) 확인해요<br>
-&bull; 같은 노드라면 tunl0나 노드 사이의 경로는 볼 필요가 없어요</div>
+&bull; <b>카운터</b>: ping을 여러 번 보내기 전과 보낸 뒤에 두 cali 장치의 카운터를 각각 읽고 얼마나 늘었는지 비교해요. 3절에서는 정상일 때도 다른 패킷이 섞여 ping 20번에 25~32씩 늘었으니, 딱 맞는지가 아니라 적어도 보낸 수만큼 늘었는지를 봐요. 보낸 ping만 골라 보려면 cali 장치에서 tcpdump로 캡처해요(52편)<br>
+&bull; <b>보낸 쪽 cali의 rx가 요청 수만큼 늘지 않으면</b> 먼저 파드 안에서 기본 경로가 맞는지 살펴봐요<br>
+&bull; <b>보낸 쪽 rx는 늘었는데 상대 cali의 tx가 그대로라면</b> 노드에서 목적지 파드로 가는 /32 경로와 정책(54편)을 확인해요<br>
+&bull; <b>상대 tx까지 늘었는데 앱 요청이 실패한다면</b> 해당 요청이 맞는지 캡처로 확인하고 앱이 그 포트에서 연결을 기다리는지 살펴봐요(56편). ping으로는 앱의 포트까지 확인할 수 없어요<br>
+&bull; 이 구성에서 같은 노드의 파드 IP로 직접 보낼 때는 tunl0보다 두 cali 장치를 먼저 보세요</div>
 
 <div class="obsv-callout"><div class="obsv-ct">💡 다른 노드라면 양쪽 노드의 경로를 본 다음 eth0, tunl0, cali 순서로 따라가요</div>
 &bull; <b>가는 경로</b>: 출발 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;목적지 파드 IP&gt;</code>를 실행해 <code style="font-family:Menlo,monospace;font-size:14px;">via &lt;목적지 노드 IP&gt; dev tunl0</code>가 나오는지 확인해요. 경로를 넣은 쪽이 Felix든 BIRD든 쓸 수 있는 명령이에요<br>
-&bull; <b>블록의 주인</b>: 목적지 파드 IP가 어느 노드의 블록에 들어가는지 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get blockaffinities.crd.projectcalico.org -o custom-columns=NODE:.spec.node,CIDR:.spec.cidr</code>로 찾아요. 그 노드의 IP를 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes -o wide</code>에서 읽어 via와 맞춰 보면 돼요. 이 클러스터에서는 Calico도 여기 나오는 INTERNAL-IP를 노드 주소로 쓰도록 설정해 뒀어요(6편)<br>
-&bull; <b>경로가 틀렸을 때</b>: 블록 경로가 없으면 패킷은 기본 경로로 빠지고, via가 다르면 엉뚱한 노드로 가요. 30편에서 경로 한 줄을 지웠을 때는 바로 다음 요청이 실패했고, 37초 안에 Felix가 다시 넣었어요<br>
-&bull; <b>돌아오는 경로</b>: 응답은 도착 노드의 라우팅 표를 보고 돌아오니까, 도착 노드에서도 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;출발 파드 IP&gt;</code>를 실행해 출발 노드의 IP와 tunl0가 나오는지 봐요<br>
+&bull; <b>블록을 배정받은 노드</b>는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get blockaffinities.crd.projectcalico.org -o yaml</code>로 찾아요. 목적지 파드 IP가 속한 spec.cidr를 찾아 같은 항목의 spec.node를 읽어요. 이번처럼 그 노드와 목적지 파드의 NODE가 같으면 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes -o wide</code>에서 그 노드의 INTERNAL-IP를 찾아 via와 대조하세요. 이 클러스터에서는 Calico도 INTERNAL-IP를 노드 주소로 쓰도록 설정했어요(6편)<br>
+&bull; <b>블록을 배정받은 노드와 목적지 파드가 떠 있는 노드가 다르면</b> 그 파드가 다른 노드의 블록에서 IP를 빌려 썼을 수 있어요(31편). 출발 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route show exact &lt;목적지 파드 IP&gt;/32</code>로 /26보다 우선하는 경로가 있는지 확인하세요. 이때는 /32 경로의 via를 실제로 파드가 떠 있는 노드의 IP와 대조해요<br>
+&bull; <b>블록 경로가 빠졌다면</b> 기본 경로로 나가는지 확인해요. via가 다르면 어느 노드로 향하는지도 살펴보고요. 30편에서 경로 한 줄을 지웠을 때는 바로 다음 요청이 실패했고 37초 안에 Felix가 경로를 다시 넣었어요<br>
+&bull; <b>돌아오는 경로</b>: 도착 노드의 커널도 라우팅 표를 보고 응답을 보낼 경로를 정해요. 도착 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip route get &lt;출발 파드 IP&gt;</code>를 실행해 출발 노드의 IP와 tunl0가 나오는지 봐요<br>
 &bull; <b>도착 노드의 eth0</b>: <code style="font-family:Menlo,monospace;font-size:14px;">tcpdump -ni eth0 'ip proto 4'</code>에 요청이 안 잡히면 노드 사이에서 IPIP 패킷이 막히지 않는지 살펴봐요. 여기서 4는 TCP 포트가 아니라 IP 프로토콜 번호예요(52편)<br>
 &bull; <b>도착 노드의 tunl0</b>: eth0에는 오는데 tunl0의 rx가 늘지 않으면 그 노드의 방화벽 규칙을 확인해요. 54편에서 저장한 iptables 규칙에도 Calico 노드가 아닌 곳에서 온 IPIP 패킷을 버리는 줄이 있었어요<br>
 &bull; <b>목적지 cali</b>: tunl0의 rx는 느는데 목적지 cali의 tx가 늘지 않으면 도착 노드의 /32 경로와 정책을 봐요. 큰 요청만 멈춘다면 MTU를 의심해요(53편)</div>
 
-<p>이 순서는 Calico v3.33.0에 IPIP Always와 iptables 데이터플레인(패킷을 처리하는 방식)을 쓰는 이번 구성에서 본 결과로 정리했어요. IPIP 대신 VXLAN으로 패킷을 감싸거나 iptables 대신 eBPF(커널 안에서 프로그램을 실행하는 기술, 13편)로 패킷을 처리하면 장치와 경로가 다를 수 있어요. 이런 구성은 이번에 실험하지 않았어요. IPIP와 VXLAN 중 어느 쪽인지는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get ippools.crd.projectcalico.org -o yaml</code>에 나오는 ipipMode와 vxlanMode로 알 수 있어요. 이번 클러스터는 ipipMode가 Always, vxlanMode가 Never예요(52편).</p>
+<p>여기까지는 Calico v3.33.0에서 IPIP Always로 설정하고 iptables로 패킷을 처리한 결과예요. 다른 클러스터에서 따라 할 때는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get ippools.crd.projectcalico.org -o yaml</code>로 <a href="https://docs.tigera.io/calico/latest/reference/resources/ippool">Calico IPPool의 터널 설정</a>부터 확인하세요. 실습 때는 ipipMode가 Always, vxlanMode가 Never였어요(52편).</p>
+
+<p>패킷을 감싸는 데 VXLAN을 쓰거나 커널 안에서 프로그램을 실행하는 eBPF(13편)로 패킷을 처리하면 장치와 경로가 다를 수 있어요. 두 구성은 이번에 실험하지 않았어요.</p>
 
 <p><b>출처와 실험 자료</b><br>
 &middot; cali 이름 계산: Calico v3.33.0 <a href="https://github.com/projectcalico/calico/blob/v3.33.0/libcalico-go/lib/backend/k8s/conversion/workload_endpoint_default.go">workload_endpoint_default.go</a>(파드 객체를 WorkloadEndpoint로 바꿀 때 부르는 곳은 155행), <a href="https://github.com/projectcalico/calico/blob/v3.33.0/cni-plugin/pkg/k8s/k8s.go">cni-plugin/pkg/k8s/k8s.go</a>(veth를 만들 때 부르는 곳은 438행). 소스 발췌는 79-calico-v3.33.0-vethname-excerpts.txt에 있어요<br>
@@ -443,8 +478,13 @@ func (wc defaultWorkloadEndpointConverter) VethNameForWorkload(namespace, podnam
 
 <div class="obsv-summary">
 <div class="obsv-st2">✍️ 오늘의 요약</div>
-<p>worker3에는 브리지가 하나도 없었고, tunl0는 다른 노드의 파드와 패킷을 주고받을 때 쓰는 IPIP 터널 장치였어요. 같은 노드의 파드끼리 통신할 때는 노드 커널이 파드별 /32 경로를 보고 상대 파드의 cali 장치를 골라요. 그래서 ping을 20번 하는 동안 tunl0 카운터는 rx 1528, tx 599 그대로였어요. 다른 노드로 갈 때는 출발 노드의 경로(<code style="font-family:Menlo,monospace;font-size:14px;">via 노드IP dev tunl0</code>)를 따라 tunl0와 eth0로 나간 뒤, 도착 노드의 eth0와 tunl0를 거쳐 상대 파드의 cali 장치로 들어가요. ping을 세 번 보내자 도착 노드의 tunl0 rx가 3 늘었고요.</p>
-<p>클러스터에는 어느 노드가 어느 /26 블록을 가졌는지가 BlockAffinity로 저장돼 있고, 실제 라우팅 표는 노드마다 커널에 따로 있어요. 다른 노드의 블록으로 가는 경로와 자기 블록의 blackhole에는 Felix가 넣었다는 표시인 proto 80이 붙어 있었어요. cali 이름은 "네임스페이스.파드이름"의 SHA-1 앞 11자로 정해지니까, 같은 이름으로 다시 만든 파드에는 이름만 같은 새 장치가 생겨요.</p>
-<p style="margin-bottom:0;">파드끼리 통신이 안 되면 두 파드가 같은 노드에 있는지부터 보세요. 같은 노드면 /32 경로와 두 cali 장치의 카운터를 보고, 다른 노드면 양쪽 노드의 경로를 확인한 다음 도착 노드의 eth0, tunl0, cali 장치 순서로 패킷이 어디까지 왔는지 따라가면 돼요.</p>
+<p>worker3에서는 브리지가 하나도 안 나왔어요. 같은 노드의 파드끼리는 커널이 목적지 IP에 맞는 /32 경로를 찾아 상대 cali 장치로 패킷을 넘겼어요. ping을 20번 주고받아도 tunl0는 rx 1528, tx 599 그대로였어요.</p>
+
+<p>다른 노드로 보낼 때는 출발 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">via 노드IP dev tunl0</code> 경로를 따라 tunl0와 eth0를 거쳐요. 도착 노드에서는 eth0와 tunl0를 지난 뒤 목적지 파드의 cali 장치로 가요. 이번에 ping을 세 번 보냈을 때는 도착 노드의 tunl0에서 rx가 3 늘었어요.</p>
+<p>어느 노드가 어느 /26 블록을 받았는지는 클러스터의 BlockAffinity에서 확인할 수 있어요. 실제 라우팅 표는 각 노드의 커널에 있고 이번에 Felix가 넣은 블록 경로와 blackhole에는 proto 80이 붙었어요.</p>
+
+<p>cali 뒤에 붙는 11자는 "네임스페이스.파드이름"의 SHA-1 해시 앞부분이에요. 파드를 다시 만들면 이름이 같은 새 장치가 생길 수 있으니 카운터를 비교하기 전에 ifindex도 함께 확인하세요.</p>
+<p style="margin-bottom:0;">통신이 안 될 때는 두 파드가 어느 노드에 있는지부터 보세요. 같은 노드라면 /32 경로와 두 cali 장치의 카운터를 대조해요. 노드가 다르면 양쪽의 경로를 확인한 다음 도착 노드의 eth0, tunl0, cali 순서로 따라가 보세요.</p>
+<p><a href="https://dding-shark.tistory.com/808">80편에서는 롤링 업데이트 중에 요청이 끊기는 이유와 preStop, readiness가 각각 하는 일</a>을 살펴볼게요.</p>
 </div>
 </div>
