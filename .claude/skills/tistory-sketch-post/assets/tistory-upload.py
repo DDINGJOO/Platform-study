@@ -155,6 +155,11 @@ def plan(series, manifest, update_linked=False):
         category = category_of(f, series)
         entry = manifest.get(key)
         if entry is None:
+            # 목차 전환과 파일명 변경이 겹치면 이전 목차의 해시로도 찾아 중복 생성을 막는다.
+            if orphans and h not in orphans:
+                legacy_hash = sha(add_lead(_legacy_series(f, text, manifest)))
+                if legacy_hash in orphans:
+                    h = legacy_hash
             if h in orphans:
                 out.append(("rename", f, title, h, (orphans[h], manifest[orphans[h]])))
             else:
@@ -215,9 +220,56 @@ def _stem(f):
     return re.sub(r"^\d+[a-z]?_", "", f.stem)
 
 
+SERIES_LIMIT = 5
+SERIES_BOX = re.compile(r'(<div class="obsv-series">\s*<div class="obsv-st">.*?</div>)(.*?)(\n</div>)', re.S)
+CURRENT_ROW = re.compile(r'<b>([^<>]+)</b>\s*(?:&larr;|←)\s*지금 이 글')
+
+
+def _series_order(path):
+    number = re.match(r'^(\d+)([a-z]?)_', path.name)
+    if not number:
+        raise ValueError(f"시리즈 파일의 순번을 확인할 수 없음: {path}")
+    return int(number[1]), number[2]
+
+
+def _current_label(path, html):
+    box = SERIES_BOX.search(html)
+    labels = CURRENT_ROW.findall(box[2]) if box else []
+    if len(labels) != 1:
+        raise ValueError(f"시리즈 박스에 현재 글 표시가 정확히 하나 필요함: {path}")
+    return labels[0]
+
+
 def link_series(path, html, manifest, files):
-    """시리즈 목차의 각 줄을 그 글로 가는 링크로 바꾼다. 매니페스트에 번호가 있는 글만.
-    아직 안 올린 글은 글자로 남고, 그 글이 올라가면 이 글의 렌더 결과가 바뀌어 다음 sync 가 다시 쓴다."""
+    """같은 폴더의 파일 순번으로 직전 공개 글을 고른다. 실습과 번외도 각각 한 편이다."""
+    if '<div class="obsv-series">' not in html:
+        return html
+    entry = manifest.get(rel(path))
+    if entry and entry.get("visibility") != "public":
+        # 기존 비공개 글은 저장 당시와 같을 때만 구형 목차를 유지한다.
+        # 새 글의 기본 저장 상태도 비공개이므로 공개 범위만 보고 이전 형식으로 되돌리면 안 된다.
+        legacy = _legacy_series(path, html, manifest)
+        if sha(add_lead(legacy)) == entry.get("sha256"):
+            return legacy
+
+    current = _current_label(path, html)
+    order = _series_order(path)
+    previous = [f for f in files if f.parent == path.parent
+                and manifest.get(rel(f), {}).get("visibility") == "public"
+                and _series_order(f) < order]
+    rows = []
+    for f in sorted(previous, key=_series_order)[-SERIES_LIMIT:]:
+        post_id = manifest[rel(f)]["id"]
+        label = _current_label(f, f.read_text(encoding="utf-8"))
+        rows.append(f'<a href="{BLOG}/{post_id}" style="color:inherit">{label}</a>')
+    rows.append(f'<b>{current}</b> &larr; 지금 이 글')
+    body = "\n  " + "<br>\n  ".join(rows)
+    return SERIES_BOX.sub(lambda m: m[1] + body + m[3], html, count=1)
+
+
+def _legacy_series(path, html, manifest):
+    """이전 목차의 해시를 복원할 때는 이름이 바뀌기 전의 파일 목록을 쓴다."""
+    files = [ROOT / key for key in manifest]
     def box(m):
         # 시리즈 이름 줄(<div class="obsv-st">)은 첫 편 줄과 <br> 없이 붙어 있으므로 먼저 떼어 낸다
         head = re.match(r'\s*<div class="obsv-st">.*?</div>', m.group(2), re.S)
@@ -586,7 +638,7 @@ def cmd_sync(a):
     if not rows:
         print("올릴 것 없음")
         return
-    failed, created = 0, False
+    failed, series_changed = 0, False
     files = post_files()
     with sync_playwright() as p:
         ctx = open_ctx(p)
@@ -603,19 +655,17 @@ def cmd_sync(a):
         page.on("response", on_response)
         ensure_login(page)
         def refill():
-            # 새 글이 생기면 같은 시리즈 다른 편의 목차에 그 글 링크가 생긴다. 이번 실행에서 같이 고친다
-            nonlocal created
-            if not created or a.limit:
+            # 시리즈 구성이나 확인한 공개 범위가 달라지면 뒤쪽 글의 목차도 다시 확인한다.
+            nonlocal series_changed
+            if not series_changed or a.limit:
                 return []
-            created = False
+            series_changed = False
             return [r for r in todo() if r[0] == "update"]
 
         for i, (act, f, title, _, prev) in enumerate(_drain(list(rows), refill)):
             if i:
                 time.sleep(a.interval)
             key, raw = rel(f), f.read_text(encoding="utf-8")
-            html = render(f, raw, manifest, files)
-            h = sha(html)  # 앞에서 올린 글 때문에 렌더 결과가 plan 때와 달라졌을 수 있다
             leak = header_leak(raw)
             if leak:
                 print(f"✗ 머리 주석 밖에 글자가 있다, 건너뜀: {key} → {leak!r}")
@@ -634,12 +684,18 @@ def cmd_sync(a):
                 if post_id:
                     act = "adopt"
             category = category_of(f, series)
-            tags = tags_of(f, series, html)
             # 기존 글은 블로그의 현재 공개 범위를 그대로 지킨다. 매니페스트 값을 쓰면 사람이 공개로
             # 바꾼 글을 다음 수정 때 비공개로 되돌리고, 검증도 그 값과 비교하니 통과해 버린다
             visibility = current_visibility(page, post_id) if post_id else a.visibility
             if post_id and not visibility:
                 sys.exit(f"/{post_id} 의 공개 범위를 읽지 못했다. 글이 있는지 확인할 것")
+            # 사람이 공개 범위를 바꾼 경우에도 현재 상태로 목차를 만들고 후속 글을 다시 계산한다.
+            render_manifest = manifest
+            if prev and (act == "rename" or prev[1].get("visibility") != visibility):
+                render_manifest = {**manifest, key: {**prev[1], "visibility": visibility}}
+            html = render(f, raw, render_manifest, files)
+            h = sha(html)
+            tags = tags_of(f, series, html)
             print(f"… {act} {title}" + (f" (/{post_id})" if post_id else ""))
             try:
                 got = write_post(page, html, title, category, post_id, visibility, tags)
@@ -649,7 +705,7 @@ def cmd_sync(a):
                     ctx.close()
                     sys.exit(EXIT_DAILY_LIMIT if "최대" in refused[-1] else 1)
                 raise
-            created |= not post_id
+            series_changed |= not prev or prev[1].get("visibility") != visibility or act == "rename"
             post_id = post_id or got or find_post_id(page, title, tries=5)
             if not post_id:
                 print("✗ 저장 후 글 번호를 못 찾았다. 중복을 막기 위해 여기서 멈춘다.")
