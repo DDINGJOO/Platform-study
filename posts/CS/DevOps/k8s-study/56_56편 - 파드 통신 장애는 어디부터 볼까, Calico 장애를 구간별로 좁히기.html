@@ -1,5 +1,5 @@
 <!-- tags: 파드 통신 장애, EndpointSlice, curl 7, blackhole, 네트워크 진단 -->
-<!-- lead: 파드 IP로는 되는데 Service로는 안 됐고, 원인이 다른데도 curl 오류는 똑같이 7이었어요. Calico 실습 클러스터에서 포트·selector·이름을 하나씩 틀리게 바꾸고 정책으로도 막아 가며 EndpointSlice와 라우팅 경로로 장애 구간을 좁혔어요. -->
+<!-- lead: 파드 IP로는 HTTP 200이 오는데 Service로 요청하면 curl이 종료 코드 7을 남겨요. 포트를 잘못 적었을 때와 요청을 받을 파드가 없을 때, 어디를 보면 둘을 구분할 수 있을까요? -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -81,36 +81,44 @@
   58편. 쿠버네티스 오브젝트 관계도는 어떻게 읽을까, 화살표마다 일하는 컨트롤러
 </div>
 
-<p>Service의 목적지 포트를 일부러 틀리게 바꿨더니 curl이 종료 코드 7로 끝났어요. 포트를 되돌려 놓고 이번에는 Service가 파드를 하나도 고르지 못하게 바꿨는데, 또 똑같이 7이 나왔어요. 두 번 다 파드 IP로 직접 보낸 요청은 HTTP 200이었고요.</p>
-<p>목적지 파드로 들어오는 통신을 정책으로 막았을 때는 또 달랐어요. 파드 IP로 보낸 요청도 Service로 보낸 요청도 타임아웃이 났어요. 이런 에러 한 줄만 보고 Calico나 BGP(노드끼리 경로 정보를 주고받는 프로토콜)가 원인이라고 단정할 수는 없어요. <span class="obsv-mark">실패하는 요청과 성공하는 요청을 나란히 놓고 비교해야 어느 구간을 조사할지 좁힐 수 있어요.</span></p>
-<p>51~55편에서 인터페이스와 터널, MTU, 정책, NAT를 하나씩 봤는데, 이번에는 그 내용을 장애 조사에 써 볼게요. 실험은 Lima VM 4대에 Kubernetes v1.37.2와 Calico v3.33.0을 올린 클러스터에서 했고, 다른 노드의 파드로 보내는 패킷은 IPIP로 감싸도록 설정돼 있어요(IPIP Always). 고장은 전용 네임스페이스 <code>calico-blog-56</code>에 새로 만든 자원에만 한 번에 하나씩 냈고, 원래 있던 경로와 노드 설정은 바꾸지 않았어요.</p>
+<p>웹 서버인 nginx를 쿠버네티스에 띄웠어요. 쿠버네티스에서는 컨테이너를 파드라는 단위로 묶어 실행하는데, 파드마다 IP가 있어요. nginx가 뜬 파드의 IP로 직접 요청하니 서버가 요청을 정상적으로 처리했다는 응답(HTTP 200)이 왔어요. 그런데 이 파드로 요청을 전달하도록 만든 Service를 거치니 연결에 실패하고 요청을 보낸 <code>curl</code>은 종료 코드 7로 끝났어요.</p>
+<p>이 결과를 두 번 봤는데 원인은 달랐어요. 한 번은 Service에 목적지 포트를 잘못 적었고, 다른 한 번은 포트를 원래대로 돌려놓고 Service가 파드를 하나도 고르지 못하게 했거든요. 반면에 정책으로 그 파드에 들어오는 통신을 막자 파드 IP로 직접 요청해도 제한 시간 안에 연결되지 않았어요.</p>
+<p><span class="obsv-mark">Service를 거치지 않고 보내면 응답이 올까요?</span> 파드 IP로는 응답이 오는데 Service를 거친 요청은 실패한다면 Service 설정부터 봐요. 노드끼리 경로 정보를 주고받는 BGP나 파드 네트워크를 맡는 Calico는 그다음에 살펴봐도 돼요.</p>
+<p>51~55편에서는 파드와 노드를 잇는 장치부터 노드 사이의 터널, 한 번에 보낼 수 있는 패킷의 최대 크기(MTU), 통신 정책을 살펴봤어요. <a href="https://dding-shark.tistory.com/779">55편에서는 주소를 바꾸는 NAT가 어디서 일어나는지</a>도 봤고요. 이번에는 요청이 어디까지 가는지 비교해 가며 장애 원인을 좁혀 볼게요.</p>
+<p>실습 당시에는 Lima로 가상 머신 4대를 띄워 Kubernetes v1.37.2와 Calico v3.33.0을 설치했어요. 다른 노드의 파드로 보낼 패킷에는 두 노드의 주소를 출발지와 목적지로 적은 IP 헤더를 바깥에 하나 더 붙이도록 설정했어요(IPIP Always). 클러스터 안에서 실습용 파드와 Service를 따로 관리하려고 네임스페이스 <code>calico-blog-56</code>을 만들었어요. 기존 경로와 노드 설정은 그대로 두고 이 안에 새로 만든 자원만 한 번에 하나씩 바꿨어요.</p>
 <p><b>이 글에서 다룰 것</b><br>
 &middot; 파드 IP로는 되는데 Service로는 안 되면 무엇을 볼까?<br>
 &middot; 똑같은 curl 7인데 원인이 다르면 어떻게 구분할까?<br>
 &middot; 타임아웃이 나면 정책 문제라고 봐도 될까?<br>
 &middot; 라우팅 표에 blackhole이 있으면 파드 통신이 막힌 걸까?</p>
 
-<h2>1. 고장을 내기 전에 정상일 때의 요청 네 가지부터 남긴다</h2>
-<p>client 파드는 worker1에 두고, nginx 서버는 worker1과 worker2에 하나씩 띄웠어요. Service <code>web</code>은 worker2의 서버 하나만 골라요. 같은 노드의 서버는 네트워크 전체가 멈춘 건 아닌지 확인할 비교 대상으로 뒀어요. 다만 두 서버는 서로 다른 파드라서, 둘의 결과만 보고 노드 사이의 경로가 문제라고 확정할 수는 없어요.</p>
+<h2>1. 정상일 때는 네 주소로 보낸 요청에 모두 200이 왔어요</h2>
+<p>요청을 보낼 <code>client</code> 파드와 nginx를 돌릴 <code>local</code> 파드를 worker1에 함께 띄웠어요. worker2에는 nginx를 돌릴 <code>remote</code> 파드를 뒀고요. Service <code>web</code>은 파드에 붙은 라벨을 보고 요청을 받을 파드를 골라요. 두 서버 중 <code>remote</code>에만 이 Service가 찾는 <code>app=web</code> 라벨을 붙였어요.</p>
+<p><code>client</code>에서 다른 노드의 <code>remote</code>에 연결하지 못할 때도 같은 노드의 서버에는 연결할 수 있을까요? 이때 비교하려고 <code>local</code>을 따로 띄웠어요. 두 파드에서 각각 nginx가 돌기 때문에 한쪽만 실패했다고 곧바로 노드 사이의 경로를 의심하기는 일러요.</p>
+<p>아래 주소 중 마지막 줄은 Service 이름이에요. 이 이름으로 요청하면 DNS 서버에서 이름에 해당하는 IP를 찾아요.</p>
 <div class="obsv-code">client(worker1)   10.244.194.80
 local(worker1)    10.244.194.84:80
 remote(worker2)   10.244.126.28:80
 web Service       10.104.230.204:80
 DNS               web.calico-blog-56.svc.cluster.local</div>
-<p>모두 개인 Lima 실습 환경에서 할당된 주소라, 따라 해 볼 때는 자기 파드와 Service의 주소로 바꿔야 해요. worker2의 nginx 파드 안에서 <code>netstat -lnt</code>를 실행해 80번 포트를 listen하는 걸 확인했고, localhost로 보낸 HTTP 요청도 성공했어요. 정상일 때 같은 노드와 다른 노드의 파드 IP, Service의 IP와 이름으로 하나씩 보낸 네 요청은 모두 HTTP 200이었어요.</p>
+<p>위 주소는 제 실습 환경에서 할당받은 값이에요. 실행 방법은 6절 끝의 ‘실습을 직접 재현하려면’에 정리해 뒀어요. <code>run.py</code>는 실습용 네임스페이스에 파드와 Service를 만들고 실험을 마치면 네임스페이스를 지워요. 실행이 끝났다면 <code>facts.json</code>에서 파드 주소(<code>ips</code>)와 Service 주소(<code>clusterIP</code>)를 확인하세요.</p>
+<p>주소를 직접 조회하려면 디버거로 스크립트를 실행하다가 Service의 목적지 포트를 바꾸기 직전에 멈춰 두세요. 스크립트는 그 전에 네 주소로 요청을 보내 정상 응답을 확인해요. 실습 클러스터에 연결한 다른 터미널에서 <code>kubectl -n calico-blog-56 get pods -o wide</code>로 파드 주소를 확인하고 <code>kubectl -n calico-blog-56 get svc web</code>으로 Service 주소를 확인하세요. 아래 예시 명령의 마지막 줄에 요청을 보낼 파드나 Service의 주소를 넣어 주세요.</p>
+<p>먼저 <code>client</code>에서 두 서버의 IP로 각각 요청을 보내고 이어서 Service의 IP와 이름으로도 한 번씩 요청했어요. 네 번 다 HTTP 200이 왔어요.</p>
+<p>그럼 worker2의 <code>remote</code> 파드 안에서는 어땠을까요? <code>netstat -lnt</code>로 보니 nginx가 80번 포트에서 연결을 기다리고 있었어요. 같은 파드 안에서 <code>localhost</code>로 보낸 HTTP 요청도 성공했고요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: listen</div>프로세스가 어떤 주소와 포트에서 새 연결을 받으려고 기다리는 상태예요. 파드가 Running이어도 요청한 포트에서 listen하는 서버가 없으면 연결에 실패할 수 있어요.</div>
-<p>같은 프로세스에서 연결을 재사용하면 앞 연결의 상태가 섞일 수 있어서 요청마다 curl을 새로 실행했어요. 프록시는 거치지 않게 하고, 제한 시간은 연결에 2초, 전체에 3초로 고정했어요. 이번 실험용으로 정한 값이라, 네트워크 장애를 판정하는 기준 시간으로 보면 안 돼요.</p>
+<p>아래 명령은 실습 클러스터에 접근할 수 있는 터미널에서 실행해요. <code>kubectl exec</code>를 쓰면 실제로 요청을 보내는 쪽은 <code>client</code> 파드예요. 마지막 줄의 주소만 바꿔 가며 매번 curl을 새로 실행해 앞서 맺은 연결을 다시 쓰지 않도록 했어요. 요청을 대신 전달하는 프록시 서버를 거치지 않도록 <code>--noproxy</code>를 썼어요. 이번 실습에서 curl은 HTTP 요청을 보내기 전에 서버와 TCP 연결을 맺어 데이터를 주고받을 준비를 해요. 이 연결을 맺는 데 최대 2초, 연결 시간을 포함해 요청 전체에 최대 3초를 줬어요. 이번 실험에 맞춰 정한 값이라 이 시간만으로 네트워크 장애를 판단할 수는 없어요.</p>
 <div class="obsv-code">kubectl -n calico-blog-56 exec client -- \
   curl --noproxy '*' --connect-timeout 2 --max-time 3 \
   -sS -o /dev/null \
   -w 'http=%{http_code} remote=%{remote_ip} connect=%{time_connect}\n' \
   http://10.244.126.28/</div>
-<p>본문에는 일반 kubectl 명령으로 적었지만 실제로는 실습 저장소의 <code>./lab kubectl</code> 래퍼로 실행했고, 실행 인자와 시각, 종료 코드, 출력 원문을 모두 남겨 뒀어요.</p>
+<p>저는 개인 실습 환경에서 <code>./lab kubectl</code>로 명령을 실행하고 인자와 시각, 종료 코드, 출력을 남겼어요. 아래 표와 비교할 때는 <code>http=200</code>이 찍혔는지와 명령이 종료 코드 0으로 끝났는지를 함께 보세요.</p>
 
-<h2>2. 요청 비교로는 어디부터 볼지를 정하고, 원인은 따로 확인한다</h2>
-<p>파드 IP로 보낸 요청이 성공했다면 Service를 거치지 않은 연결은 되는 거예요. ClusterIP로는 되는데 이름으로는 안 된다면 이름 해석부터 살펴볼 만하고요. 다만 요청이 여러 파드로 나뉘거나 재시도가 끼거나 보낸 시각이 다르면 비교하는 조건도 달라져요. 이번에는 Service 뒤에 파드를 하나만 두고 요청 조건도 똑같이 맞춰서 그 차이를 줄였어요.</p>
+<h2>2. 파드 IP로만 된다면 Service를, 이름으로만 안 된다면 이름 해석을 먼저 봐요</h2>
+<p>먼저 <code>remote</code>의 IP로 요청한 결과와 Service의 가상 IP(ClusterIP)로 요청한 결과를 비교해요. 파드에 직접 연결할 수 있는데 Service를 거치면 안 될 때는 Service가 요청을 어디로 보내는지부터 살펴봐요. ClusterIP로도 된다면 이번에는 이름으로 보내 봐요. 이때만 실패하면 이름을 IP로 바꾸는 과정에서 문제가 생겼는지 확인해요.</p>
+<p>Service 뒤에 파드가 여럿이면 요청마다 다른 파드가 응답할 수 있어요. 중간에 재시도해도 비교가 어려워져요. 그래서 이번에는 Service가 파드를 하나만 고르게 하고 curl 옵션을 똑같이 맞췄어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: ClusterIP</div>클러스터 안에서 Service를 부를 때 쓰는 가상 주소예요. 이번 실험에서는 이 주소의 80번 포트로 들어온 연결이 Service가 고른 nginx 파드로 전달돼요. 이때 쓰는 규칙과 연결 추적은 28·47편에서 자세히 봤어요.</div>
-<p>표에는 <b>curl 종료 코드 / HTTP 응답 코드</b>를 적었어요. HTTP 000은 서버가 보낸 코드가 아니라, 응답 코드를 받지 못했을 때 curl이 대신 찍는 값이에요. 칸마다 시간차를 두고 따로 보낸 요청이라 같은 순간의 결과는 아니에요.</p>
+<p>표에서 왼쪽 숫자는 <b>curl 종료 코드</b>, 오른쪽은 <b>HTTP 응답 코드</b>예요. <code>000</code>은 curl이 HTTP 응답 코드를 받지 못했을 때 찍는 값이에요. 설정을 바꾼 뒤에는 2초를 기다렸다가 요청을 하나씩 보냈어요. 같은 줄에서도 요청 시각은 조금씩 달라요. 설정이 반영되기까지 최대 몇 초가 걸리는지는 재지 않았어요.</p>
 <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:18px;">
 <thead><tr style="background:#fdf3dd;"><th style="padding:8px;text-align:left;">요청할 때의 상태</th><th>같은 노드 파드 IP</th><th>다른 노드 파드 IP</th><th>ClusterIP</th><th>Service 이름</th></tr></thead>
 <tbody>
@@ -122,7 +130,8 @@ DNS               web.calico-blog-56.svc.cluster.local</div>
 </tbody></table>
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-56/matrix.png" alt="curl 24회 가운데 주요 단계의 결과 비교. 포트가 틀렸을 때와 대상이 없을 때는 모두 종료 코드 7, 정책으로 막았을 때는 28이었다" style="max-width:100%;height:auto;">
 <p class="obsv-figcap">실행 자료 1. 저장해 둔 요청 기록에서 주요 단계의 종료 코드와 HTTP 코드만 추려 터미널 모양으로 그렸어요. 실행 중인 화면을 찍은 건 아니에요.</p>
-<p>포트가 틀린 줄과 Service 대상이 없는 줄은 네 칸이 똑같아요. 둘을 어떻게 구분했는지는 3절에서 볼게요. <a href="https://curl.se/libcurl/c/libcurl-errors.html">curl 공식 오류 목록</a>을 보면 6은 호스트 이름을 해석하지 못했을 때, 7은 연결에 실패했을 때, 28은 정해 둔 제한 시간이 다 됐을 때 나와요. <b>그러니 7이 나왔다고 해서 connection refused였다거나 RST 패킷이 왔다고까지 말할 수는 없어요.</b> 그걸 알려면 자세한 오류 메시지나 패킷 같은 근거가 더 있어야 해요.</p>
+<p>표에서 ‘목적지 포트가 틀림’과 ‘Service 대상 없음’ 두 행을 비교해 보세요. 어느 주소로 보냈든 두 행의 결과가 같아요. 두 경우를 구분하려면 3절에서처럼 Service가 고른 파드와 포트를 직접 확인해야 해요.</p>
+<p><a href="https://curl.se/libcurl/c/libcurl-errors.html">curl 공식 오류 목록</a>을 보면 6은 호스트 이름을 IP로 바꾸지 못했을 때, 7은 연결에 실패했을 때, 28은 제한 시간이 지났을 때 나와요. <b>7만 보고 상대가 연결을 거부했다거나 연결을 끊는 RST 패킷이 왔다고 단정할 수는 없어요.</b> 자세한 오류 메시지나 실제로 오간 패킷을 더 봐야 해요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 290" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="파드 IP, ClusterIP, Service 이름 순서로 요청을 보내면 거치는 단계가 하나씩 늘어나고, 처음 실패한 요청에서 새로 더해진 단계부터 조사해요">
@@ -168,35 +177,39 @@ DNS               web.calico-blog-56.svc.cluster.local</div>
 <g class="k8s56a-end"><g transform="translate(0 24)"><path d="M43 180 Q348 176 656 181 L658 248 Q349 252 42 247 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.1"/>
 <g font-family="'Nanum Pen Script',cursive" font-size="23" fill="#b3502f" text-anchor="middle"><text x="350" y="209">앞 요청은 되는데 다음 요청이 안 되면 <tspan fill="#a86b12">새로 더해진 단계</tspan>부터 봐요</text><text x="350" y="237">다만 어디서 실패했는지만으로 원인을 확정할 수는 없어요</text></g></g></g>
 </svg></div>
-<p class="obsv-figcap">그림 1. 목적지와 포트는 그대로 두고, 앞 요청이 성공하면 거치는 단계를 하나씩 늘려 가며 비교해요.</p>
+<p class="obsv-figcap">그림 1. 같은 서버에 파드 IP, Service IP, Service 이름 순으로 요청하면 어느 단계부터 실패하는지 비교할 수 있어요.</p>
 
-<h2>3. 똑같이 curl 7로 끝난 두 실패를 EndpointSlice로 구분했다</h2>
+<h2>3. curl 종료 코드가 둘 다 7이어도 EndpointSlice에서 포트가 틀렸는지 대상이 없는지 구분할 수 있어요</h2>
 <p>첫 실험에서는 Service의 <code>targetPort</code>만 80에서 8081로 바꿨어요. Service 주소의 포트도, nginx가 여는 포트도 그대로 80이에요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: targetPort</div>Service가 고른 파드의 몇 번 포트로 연결할지 정하는 값이에요. Service의 port가 80이어도 targetPort가 8081이면 파드의 8081로 보내도록 설정돼요.</div>
-<p>이때 다른 노드의 파드 IP에 80번 포트로 직접 보낸 요청은 HTTP 200이었는데, Service로 보낸 요청은 실패했어요. 그러니 파드가 정상인 것만 확인하고 끝내면 안 되고, Service가 <b>그 파드의 어느 포트</b>로 보내는지까지 봐야 해요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: EndpointSlice</div>Service가 요청을 보낼 파드의 주소와 포트, 상태를 적어 두는 쿠버네티스 객체예요. selector가 있는 Service라면 컨트롤러가 조건에 맞는 파드를 찾아 여기에 적어요.</div>
-<p>EndpointSlice를 조회해 보니 ready=true인 대상이 하나 있고 포트는 8081이었어요. 컨트롤러는 앱이 정말 그 포트를 listen하는지 검사하지 않아요. targetPort에 적은 숫자가 틀려도 고쳐 주지 않고요. readiness 검사는 nginx의 80번 포트를 보고 있었으니까, 파드가 준비됐다고 나와도 Service의 8081은 틀릴 수 있어요.</p>
-<p>포트를 되돌린 뒤 두 번째 실험에서는 selector를 <code>app=does-not-exist</code>로 바꿨어요. Service도 파드도 그대로 있었지만 EndpointSlice의 endpoints가 null이어서 요청을 보낼 대상이 하나도 없었어요. selector를 다시 app=web으로 돌리자 Service 요청도 200으로 돌아왔어요.</p>
+<p>다른 노드에 있는 파드의 IP와 80번 포트를 지정해 직접 요청하니 HTTP 200이 왔어요. 그런데 Service를 거치면 연결에 실패했어요. 이럴 때는 Service가 <b>그 파드의 어느 포트</b>로 요청을 보내는지까지 봐야 해요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: EndpointSlice</div>Service가 요청을 보낼 파드의 주소와 포트, 준비 상태를 기록한 쿠버네티스 객체예요. Service에 파드를 고르는 조건(selector)을 적어 두면 쿠버네티스 컨트롤러가 그 조건에 맞는 라벨을 단 파드를 찾아 EndpointSlice에 기록해요.</div>
+<p>EndpointSlice에 <code>ready=true</code>로 나온 파드는 하나였어요. 주소는 <code>10.244.126.28</code>로 1절에서 직접 요청한 <code>remote</code>의 IP와 같았는데 포트는 8081이었어요. 준비가 됐다는데 왜 연결이 안 됐을까요? 이 파드가 준비됐는지는 nginx의 80번 포트로 HTTP 요청을 보내 확인해요. 한편 컨트롤러는 <code>targetPort</code>에 적힌 8081을 그대로 옮길 뿐 그 포트에서도 nginx가 연결을 받는지는 검사하지 않아요.</p>
+<p><code>targetPort</code>를 80으로 돌리고 ClusterIP로 다시 요청하니 200이 왔어요. 이번에는 selector를 <code>app=does-not-exist</code>로 바꿨어요. Service도 파드도 그대로 있었지만 조건에 맞는 파드가 없어 EndpointSlice의 <code>endpoints</code>가 <code>null</code>로 나왔어요. selector를 <code>app=web</code>으로 되돌리자 ClusterIP로 보낸 요청도 다시 성공했어요.</p>
+<p>자동 실행을 마쳤다면 <code>commands.json</code>에서 <code>wrong-target-port-<wbr>endpointslices</code>와 <code>no-endpoint-<wbr>endpointslices</code>의 출력을 비교해 보세요. 각 단계에서 확인한 값만 추려 아래 명령 예시의 마지막 두 줄에 적었어요.</p>
+<p>직접 조회하려면 <code>run.py</code>에서 포트를 복구하는 <code>restore-target-port</code>와 selector를 복구하는 <code>restore-selector</code> 호출 직전에 각각 멈춰 두세요. 멈출 때마다 다른 터미널에서 아래 명령으로 Service의 selector와 파드 라벨이 맞는지 확인하세요. 그런 다음 <code>web</code>에 속한 EndpointSlice를 모두 조회해서 대상 수와 포트를 살펴보세요.</p>
 <div class="obsv-code">kubectl -n calico-blog-56 get svc web -o yaml
 kubectl -n calico-blog-56 get pods --show-labels
 kubectl -n calico-blog-56 get endpointslices \
   -l kubernetes.io/service-name=web -o yaml
 
-# 실제 수집 결과를 필요한 필드만 추린 비교
+# 실제 수집 결과에서 필요한 필드만 골라 비교
 목적지 포트 오류: 대상 1개, ready=true, port=8081
 selector 불일치: 대상 0개, endpoints=null</div>
-<p>똑같이 curl 7이었지만 첫 번째는 틀린 포트로 보내려 한 거였고, 두 번째는 보낼 대상이 아예 없었던 거예요. <a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">Kubernetes의 Service 진단 문서</a>에도 Service의 포트와 selector를 읽고, EndpointSlice를 확인하고, 파드에 직접 요청해서 비교해 보라고 나와요. 이렇게 하면 kube-proxy 규칙을 조사하기 전에 API 객체가 의도대로 되어 있는지부터 확인할 수 있어요.</p>
-<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는</div>EndpointSlice에 주소가 있는지만 보지 말고 포트와 ready·serving·terminating 조건도 같이 남겨 둬요. 의도한 대상이 맞는지 확인한 다음에 노드의 프록시 규칙과 연결 추적으로 넘어가요(28·47편). API 객체가 맞게 적혀 있어도 노드에 그대로 반영됐다는 보장은 없어요.</div>
+<p><a href="https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/">쿠버네티스의 Service 진단 문서</a>에서도 Service의 포트와 selector, EndpointSlice를 확인하고 파드로 직접 요청해 보라고 해요. 여기까지 맞는데도 Service로만 연결이 안 된다면 노드에서 Service 트래픽을 전달하는 kube-proxy의 규칙을 살펴볼 차례예요.</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 실무에서는</div>EndpointSlice를 저장할 때는 주소와 포트 외에 요청을 받을 준비가 됐는지(ready), 요청을 처리할 수 있는지(serving), 종료 중인지(terminating)도 남겨 둬요. 쿠버네티스에 저장된 설정과 노드에 실제로 적용된 규칙이 다를 수 있어요. 노드에서 어떤 규칙을 거치고 연결을 어떻게 추적하는지는 28·47편에서 다뤘어요.</div>
 
-<h2>4. 정책으로 막았을 때와 이름이 틀렸을 때는 실패하는 요청이 달랐다</h2>
-<p>다음에는 worker2의 <code>app=web</code> 파드로 들어오는 통신을 막는 정책을 만들었어요. 같은 노드의 서버는 정책 대상에 넣지 않았어요. 그랬더니 다른 노드의 파드 IP와 ClusterIP, 올바른 Service 이름으로 새로 연결한 요청이 모두 2초쯤 뒤에 curl 28로 끝났어요. 같은 노드의 서버는 그대로 200이었고요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: NetworkPolicy의 ingress 격리</div>정책이 고른 파드로 들어오는 연결을 허용 규칙에 따라 제한하는 상태예요(54편). 이번에는 고른 파드의 Ingress만 지정하고 허용 항목을 비워 뒀기 때문에 다른 파드에서 오는 요청이 막혔어요.</div>
-<p>정책을 지우자 네 요청 모두 200으로 돌아왔어요. 이 결과는 <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">NetworkPolicy 문서</a>의 설명과도 맞지만, 타임아웃만 보고 정책 문제라고 판단하면 안 돼요. 경로가 빠졌거나 방화벽에 막혔을 때도 비슷한 증상이 나올 수 있거든요. 여기서는 정책 하나만 넣었다 빼면서 비교했기 때문에 원인을 좁힐 수 있었어요.</p>
-<p>이름을 틀리게 적는 실험에서는 DNS 설정을 건드리지 않고 URL만 <code>web-typo.calico-blog-56.svc.cluster.local</code>로 바꿨어요. 그랬더니 curl 6이 나왔고, 이름을 web으로 되돌리자 200이었어요. 이름이 틀려서 해석하지 못한 것뿐이라, 이걸로 CoreDNS 장애를 재현했다고 볼 수는 없어요. 실제 장애라면 이름과 네임스페이스, search 목록이 맞는지, DNS 서버까지 통신이 되는지, 그 통신을 막는 정책은 없는지를 29·54편의 방법으로 나눠서 확인해요.</p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 주의: HTTP 코드를 받았다면 다른 곳을 봐요</div>HTTP 403이나 500이 나왔다면 HTTP 응답은 받은 거예요. TCP 연결 단계에서 난 타임아웃과는 다른 문제로 보고 앱이나 인증, 프록시를 조사해요. TLS 오류라면 인증서와 이름, 핸드셰이크를 따로 봐야 해요. 이번 실험에서는 TLS도, 정책을 바꿨을 때 이미 맺어 둔 keep-alive 연결이 어떻게 되는지(54편)도 확인하지 않았어요.</div>
+<h2>4. 정책으로 막으니 파드 IP로도 시간 초과가 났고, 이름을 잘못 적으니 curl 종료 코드가 6이었어요</h2>
+<p>다음에는 <code>app=web</code> 라벨이 붙은 파드로 들어오는 통신을 막았어요. 이 정책은 worker2의 <code>remote</code>에만 적용돼요. <code>remote</code>의 IP와 ClusterIP, 올바른 Service 이름으로 각각 새로 연결을 시도하니 세 번 모두 2초쯤 지나서 curl이 종료 코드 28로 끝났어요. 정책이 적용되지 않은 worker1의 <code>local</code>에 요청하니 여전히 HTTP 200이 왔고요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: NetworkPolicy의 ingress 격리</div>정책이 고른 파드로 들어오는 연결을 허용 규칙에 따라 제한하는 상태예요(54편). 같은 파드를 고른 수신 정책이 여럿이면 그중 하나라도 허용한 연결은 들어올 수 있어요. 이번에는 <code>Ingress</code>만 지정하고 허용 항목을 비워 뒀어요. 새 네임스페이스에 <code>client</code>의 요청을 허용하는 다른 수신 정책이 없어서 연결이 막혔어요.</div>
+<p>정책을 지우고 네 주소로 다시 요청을 보냈더니 모두 HTTP 200이 왔어요. 이 결과는 <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">NetworkPolicy 문서</a>의 설명과도 맞지만, 타임아웃만 보고 정책 문제라고 판단하면 안 돼요. 경로가 빠졌거나 방화벽에 막혔을 때도 비슷한 증상이 나올 수 있거든요. 여기서는 정책 하나만 넣었다 빼면서 비교했기 때문에 원인을 좁힐 수 있었어요.</p>
+<p>클러스터에서 이름을 IP로 바꿔 주는 CoreDNS 설정은 그대로 두고 요청할 주소에서 <code>web</code>만 <code>web-typo</code>로 바꿨어요. <code>web-typo.<wbr>calico-blog-56.<wbr>svc.<wbr>cluster.<wbr>local</code>로 요청하니 curl 종료 코드가 6이었고 이름을 고치자 다시 HTTP 200이 왔어요. 이번에 확인한 건 이름을 잘못 적었을 때의 오류예요. CoreDNS에 장애를 낸 건 아니에요.</p>
+<p>실제 장애라면 29·54편에서처럼 Service 이름과 네임스페이스부터 맞춰 봐요. 짧은 이름 뒤에 붙여서 조회할 도메인 목록(<code>search</code>)도 확인해요. 그다음 DNS 서버까지 통신이 되는지, 그 통신을 막는 정책이 있는지 살펴봐요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ HTTP 403이나 500을 받았다면</div>HTTP 응답을 받았다면 TCP 연결은 이미 맺어진 거예요. 연결을 맺기 전에 제한 시간이 지난 경우와 구분해서 앱이나 인증, 프록시를 살펴봐요. 통신을 암호화하는 TLS 단계에서 오류가 나면 인증서와 이름, 연결을 맺을 때 양쪽이 주고받은 내용도 확인해요. 이번에는 TLS를 쓰지 않았고 정책을 바꾼 뒤에도 기존 연결을 재사용할 수 있는지(54편)는 확인하지 않았어요.</div>
 
-<h2>5. blackhole이 보인다고 정상 파드로 가는 패킷까지 버려지지는 않는다</h2>
-<p>정책을 지운 뒤 worker2의 라우팅 표를 읽었더니 여러 경로 가운데 아래 두 줄이 함께 있었어요(둘째 줄 끝의 metric 1024는 빼고 옮겼어요). blackhole은 이 경로에 걸린 패킷을 버리라는 뜻이에요. 하지만 첫 줄만 보고 파드 대역이 다 막혔다고 생각하면 그 아래에 있는 실제 파드 경로를 놓치게 돼요.</p>
+<h2>5. 같은 대역에 blackhole이 있어도 파드 IP에는 더 구체적인 경로가 있었어요</h2>
+<p>정책을 지운 뒤 목적지 파드가 있는 worker2에서 <code>ip -4 route show</code>로 라우팅 표를 봤어요. 첫 줄의 <code>blackhole</code>은 이 경로를 선택하면 패킷을 버리라는 뜻이에요. 그런데 바로 그 주소 범위 안에 있는 <code>10.244.126.28</code>로 보낸 HTTP 요청은 성공했어요.</p>
+<p>그래서 같은 노드에서 <code>ip -4 route get</code>으로 커널이 목적지마다 어떤 경로를 고르는지 비교했어요. 아래 첫 두 줄은 라우팅 표에서 옮겼고 둘째 줄 끝의 <code>metric 1024</code>는 생략했어요.</p>
 <div class="obsv-code">blackhole 10.244.126.0/26 proto 80
 10.244.126.28 dev cali98721e3d585 scope link
 
@@ -206,8 +219,8 @@ $ ip -4 route get 10.244.126.28
 
 $ ip -4 route get 10.244.126.62
 RTNETLINK answers: Invalid argument</div>
-<p>둘째 줄은 주소 하나만 가리키는 /32 경로예요. .28은 /26에도 들어가지만 커널은 더 구체적인 /32를 골랐어요. 반면 .62는 조회할 때 따로 잡힌 호스트 경로가 없었고, 명령이 exit 2와 Invalid argument로 끝났어요. 이 주소가 Calico IPAM에서 할당되지 않은 상태인지까지는 확인하지 않았어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 용어: 최장 접두사 일치</div>목적지에 맞는 경로가 여러 개일 때 주소 범위를 더 좁게 지정한 경로를 고르는 원칙이에요. 여기서는 앞 26비트가 맞는 경로보다 32비트가 다 맞는 파드 경로가 먼저예요. 다만 라우팅 표 하나를 조회할 때 통하는 원칙이라, 정책 라우팅 규칙이 따로 있는지는 더 살펴봐야 해요.</div>
+<p>끝자리가 .28인 파드 주소는 첫 줄의 /26 범위에 들어가요. 그런데 둘째 줄에 이 주소 하나만 가리키는 /32 경로가 따로 있어서 커널은 파드로 이어지는 <code>cali98721e3d585</code> 장치를 골랐어요. 같은 대역에서 별도 경로가 없던 .62를 조회하니 <code>Invalid argument</code>가 나오고 명령이 종료 코드 2로 끝났어요. Calico에서 파드 IP 할당을 관리하는 IPAM이 .62를 할당했는지는 확인하지 않았어요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 최장 접두사 일치</div>목적지에 맞는 경로가 여러 개일 때 주소 범위를 더 좁게 지정한 경로를 고르는 원칙이에요. 여기서는 앞 26비트가 맞는 경로보다 32비트가 다 맞는 파드 경로가 먼저예요. 이 원칙은 라우팅 표 하나 안에서 적용돼요. 출발지 주소 같은 조건에 따라 어느 표를 조회할지 정하는 정책 라우팅 규칙이 있는지도 따로 살펴봐야 해요.</div>
 <div class="obsv-fig">
 <svg class="fm" viewBox="0 -62 700 338" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="/26 blackhole 경로 안에서도 /32 경로가 있는 .28은 cali 장치로 가고, /32 경로가 없는 .62는 blackhole에 걸려 Invalid argument가 나와요">
 <defs><marker id="c56-a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1.5 Q5 3 8.5 5 Q5 7 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.5"/></marker></defs>
@@ -215,30 +228,38 @@ RTNETLINK answers: Invalid argument</div>
 <text x="350" y="60" text-anchor="middle" font-family="Menlo,monospace" font-size="17" fill="#b3502f">blackhole 10.244.126.0/26</text>
 <path d="M58 86 Q191 83 325 87 L327 194 Q192 197 59 192 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.2"/>
 <g font-family="'Nanum Pen Script',cursive" text-anchor="middle"><text x="192" y="120" font-size="25" fill="#3d6591">.28에는 /32 경로가 있어요</text><text x="499" y="120" font-size="25" fill="#3d3a34">.62에는 /32 경로가 없어요</text></g>
-<g class="fm-1"><text x="192" y="-36" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#3d3a34">ip route get 10.244.126.28</text><path d="M192 -24 Q190 26 192 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#c56-a2)"/></g>
+<g class="fm-1"><text x="192" y="-36" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#3d3a34">ip -4 route get 10.244.126.28</text><path d="M192 -24 Q190 26 192 80" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#c56-a2)"/></g>
 <g class="fm-3"><path d="M54 82 Q192 79 329 83 L331 198 Q192 201 55 196 Z" fill="none" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/><text x="192" y="154" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="22" fill="#2e6b41">cali 장치를 골랐어요</text></g>
-<text class="fm-4" x="192" y="181" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="19" fill="#8a8272">따로 보낸 HTTP 요청도 200</text>
-<g class="fm-5"><text x="499" y="-36" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#3d3a34">ip route get 10.244.126.62</text><path d="M499 -24 Q501 26 499 74" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#c56-a2)"/></g>
-<g class="fm-7"><path d="M492 79 Q498 85 506 92 M506 79 Q500 86 492 92" fill="none" stroke="#b3502f" stroke-width="2.8" stroke-linecap="round"/><text x="499" y="154" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="22" fill="#b3502f">blackhole에 걸렸어요</text><text x="499" y="181" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#b3502f">Invalid argument</text></g>
+<text class="fm-4" x="192" y="181" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="19" fill="#8a8272">별도 요청에 HTTP 200 응답</text>
+<g class="fm-5"><text x="499" y="-36" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#3d3a34">ip -4 route get 10.244.126.62</text><path d="M499 -24 Q501 26 499 74" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#c56-a2)"/></g>
+<g class="fm-7"><path d="M492 79 Q498 85 506 92 M506 79 Q500 86 492 92" fill="none" stroke="#b3502f" stroke-width="2.8" stroke-linecap="round"/><text x="499" y="154" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="22" fill="#b3502f">경로 조회에 실패했어요</text><text x="499" y="181" text-anchor="middle" font-family="Menlo,monospace" font-size="14" fill="#b3502f">Invalid argument</text></g>
 <text class="fm-8" x="350" y="262" text-anchor="middle" font-family="'Nanum Pen Script',cursive" font-size="22" fill="#3d3a34">.28은 /26에도 들어가지만 커널은 더 구체적인 /32를 골라요</text>
 <circle class="fm-mo k8s56b-dot1" cx="192" cy="-22" r="6.5" fill="#4a7fb5"/>
 <circle class="fm-mo k8s56b-dot2" cx="499" cy="-22" r="6.5" fill="#b3502f"/>
 </svg></div>
 <p class="obsv-figcap">그림 2. /26 전체를 가리키는 blackhole 경로와 실제 파드의 /32 경로는 함께 있을 수 있어요.</p>
-<p><a href="https://man7.org/linux/man-pages/man8/ip-route.8.html">ip-route 매뉴얼</a>을 보면 blackhole에 걸린 패킷은 조용히 버려지고, 같은 노드에서 보낸 쪽은 EINVAL 오류를 받아요. .62를 조회했을 때 나온 Invalid argument가 이 오류예요. 다만 <code>ip route get</code>은 경로만 조회하는 명령이라 패킷이 실제로 전달됐는지는 알 수 없어요. 그래서 .28 파드에 따로 보낸 HTTP 요청이 성공한 것도 함께 봤어요.</p>
-<p>경로에 붙은 <code>proto 80</code>은 경로를 누가 넣었는지 구분하는 번호라서 HTTP가 쓰는 TCP 80번 포트와는 상관없어요. 실제로 누가 넣는지는 버전과 설정까지 맞춰 본 30편에 있어요.</p>
+<p><a href="https://man7.org/linux/man-pages/man8/ip-route.8.html">ip-route 매뉴얼</a>에 따르면 커널은 blackhole 경로로 들어온 패킷을 버리고 오류 응답을 보내지 않아요. 다만 그 노드에서 직접 패킷을 보낸 프로세스에는 EINVAL 오류를 돌려줘요. .62를 조회했을 때 나온 Invalid argument가 이 오류예요. <code>ip route get</code>으로는 경로만 조회할 수 있어서 패킷이 실제로 전달됐는지는 알 수 없어요. 그래서 .28 파드에 따로 보낸 HTTP 요청이 성공한 것도 함께 봤어요.</p>
+<p>경로에 붙은 <code>proto 80</code>은 경로를 누가 넣었는지 구분하는 번호라서 HTTP가 쓰는 TCP 80번 포트와는 상관없어요. 30편에서는 Calico 버전과 설정을 대조해 어떤 구성 요소가 이 경로를 추가하는지 확인했어요.</p>
 
-<h2>6. 고치기 전 상태를 남겨 두고, 고친 뒤 같은 요청으로 확인한다</h2>
+<h2>6. 설정을 되돌린 뒤에는 실패했던 주소로 새 연결을 맺어 봐요</h2>
 <p>조사를 시작할 때는 출발 파드와 노드, 목적지의 IP·이름·포트, 프로토콜, 시각, 새 연결인지 아닌지부터 적어요. 그다음에 볼 곳은 어느 요청이 실패하는지에 따라 달라요.</p>
 <ul>
-<li><b>같은 노드와 다른 노드의 결과가 다르면</b> 양쪽 앱의 상태를 비교한 뒤 veth, 호스트 경로, 터널, 정책을 살펴봐요.</li>
-<li><b>파드 IP는 되고 Service만 실패하면</b> 대상과 포트, 규칙부터 봐요.</li>
-<li><b>IP는 되고 이름만 실패하면</b> DNS부터 조사해요.</li>
+<li><b>같은 노드와 다른 노드의 결과가 다르면</b> 양쪽 앱이 요청을 받을 수 있는지 확인하고 두 서버의 라벨과 적용된 정책을 비교해요. 4절에서도 <code>remote</code>만 정책 대상이었어요. 노드 사이의 경로가 의심되면 <code>remote</code>가 있는 worker2에서 요청을 보낼 파드를 하나 고르고 worker1에서도 하나 골라요. 각 파드의 송신 정책과 <code>remote</code>의 수신 정책이 두 요청을 모두 허용하는지 확인하세요. 두 파드에서 각각 요청을 보낼 때는 목적지를 <code>remote</code>의 IP와 80번 포트로 똑같이 맞추세요. 이번 실습에서는 출발 노드를 바꿔 가며 결과를 비교하지 않았어요. 노드를 건널 때만 실패하면 파드와 노드를 잇는 가상 장치(veth), 노드의 경로와 터널을 살펴봐요.</li>
+<li><b>파드 IP로는 되는데 Service로 안 되면</b> EndpointSlice의 대상과 포트를 실제 파드와 대조한 뒤 노드의 전달 규칙을 봐요.</li>
+<li><b>ClusterIP로는 되는데 이름으로 안 되면</b> 이름을 제대로 적었는지 보고 DNS 서버까지 통신이 되는지 확인해요.</li>
 </ul>
-<p>이대로 본다고 원인이 바로 드러나지는 않아요. 어디부터 근거를 모을지 정해 둔 순서라고 생각하면 돼요.</p>
-<p>고치기 전에는 파드의 배치·라벨·상태, Service 설정 전체, 관련 EndpointSlice, 출발지와 목적지의 정책, 경로 조회 결과, curl 출력을 저장해 둬요. 필요하면 52편처럼 범위를 좁힌 tcpdump나 53편처럼 크기를 바꿔 보내는 검사를 더해요. 라우팅 경로를 지우거나 터널을 고장 내는 실험은 하지 않아서, 그런 장애의 복구는 이 글에서 다루지 않아요.</p>
-<p>client에서 curl로 요청을 모두 24번 보냈고, 바꿔 둔 것을 하나씩 되돌릴 때마다 새 요청이 성공하는지 확인했어요. 마지막에 정책을 지운 뒤에는 네 요청이 모두 200이었고, 틀린 이름을 고친 뒤에도 200이었어요. 그다음 실험용 네임스페이스만 지웠고, API로 조회해 보니 네임스페이스는 사라지고 노드 네 대는 Ready였어요. 오래 유지되던 기존 연결이나 TLS 연결도 다시 정상으로 돌아오는지, 원인이 여러 개 겹친 장애도 복구되는지는 확인하지 않았어요.</p>
-<p>재현 스크립트와 매니페스트, 명령 원문, 결과 표는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/calico-51-56/56">56편 실험 자료</a>에 있어요. <code>run.py</code>는 같은 이름의 네임스페이스가 이미 있으면 시작하지 않고, 끝날 때는 자기가 만든 네임스페이스만 지워요. 미리 받아 둘 이미지와 필요한 도구는 README에 적어 뒀어요.</p>
-<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>Service의 목적지 포트가 틀렸을 때도 보낼 대상이 없을 때도 똑같이 curl 7이 나왔지만, EndpointSlice에 적힌 포트와 대상 수는 서로 달랐어요. 정책에 막혔을 때와 이름이 틀렸을 때도 어떤 요청이 성공하는지, 객체 상태는 어떤지, 되돌리면 어떻게 되는지를 함께 보고 구분했어요. <b>통신 장애를 만나면 에러 한 줄로 원인을 단정하지 말고, 같은 조건으로 보낸 요청끼리 비교하고 실제 상태도 확인하면서 좁혀 가요.</b></div>
+
+<p>설정을 바꾸기 전에 파드가 어느 노드에 있는지, 라벨과 상태는 어떤지 기록해 둬요. Service 설정 전체와 관련 EndpointSlice, 양쪽 파드에 적용한 정책, 경로 조회 결과와 curl 출력도 함께 저장해요. 필요하면 52편처럼 <code>tcpdump</code>로 의심되는 구간에서 오가는 패킷을 보거나 53편처럼 보내는 데이터의 크기를 바꿔 봐요.</p>
+<p>이번 실습에서 <code>client</code>는 curl로 요청을 모두 24번 보냈어요. 표에 담은 단계 외에도 포트와 selector를 각각 되돌린 직후에 ClusterIP로 한 번씩 요청했어요. 두 번 다 200이 왔고 정책을 지운 뒤에는 네 요청에 모두 200이 왔어요. 마지막 두 번은 Service 이름만 바꿔 가며 보낸 요청이에요. 일부러 이름을 틀리게 적어 한 번 요청한 뒤 이름을 바로잡고 다시 요청하니 HTTP 200이 왔어요.</p>
+<p>실습용 네임스페이스를 지운 뒤 다시 조회하니 결과가 비어 있었고 노드 네 대는 모두 Ready였어요. 설정을 하나씩 되돌릴 때마다 새로 연결을 맺어 보낸 HTTP 요청이 성공하는지만 확인했어요. 기존 연결이나 TLS 연결, 원인이 여럿인 장애는 확인하지 않았어요. 경로를 지우거나 터널을 고장 내는 실험도 하지 않았고요.</p>
+<h3>실습을 직접 재현하려면</h3>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/calico-51-56/56">56편 실험 자료</a>에서 <code>run.py</code>를 새 폴더로 복사해 주세요. 스크립트를 실행하면 같은 폴더에 있던 결과 파일을 덮어쓰거든요. Mac에서 Lima 실습 클러스터를 켜고 파드를 배치할 노드 이름을 환경에 맞춰 바꿔 주세요. 실습 클러스터에서 kubectl을 실행할 권한이 있어야 하고 목적지 노드인 worker2에는 경로를 조회할 수 있도록 <code>iproute2</code>가 설치돼 있어야 해요.</p>
+<p><code>LAB</code>은 제가 쓰던 명령 실행 스크립트의 경로예요. 이 스크립트는 56편 폴더에 들어 있지 않아요. 같은 방식으로 실행하려면 <code>LAB kubectl …</code>은 실습 클러스터에서 kubectl을 실행하고 <code>LAB ssh worker2 -- ip …</code>는 worker2 가상 머신에서 <code>ip</code>를 실행하도록 설정해야 해요.</p>
+<p>별도 스크립트가 없다면 <code>run.py</code>의 <code>run()</code>에서 실행할 명령을 바꿔 주세요. <code>args</code>가 <code>kubectl</code>로 시작하면 그대로 로컬에서 실행하고, <code>ssh worker2 --</code>로 시작하면 이 부분을 목적지 가상 머신에 접속하는 명령으로 바꿔요. <code>subprocess.run()</code>과 실행 기록을 남기는 <code>shlex.join()</code>에 같은 인자 목록을 넘겨 주세요.</p>
+<p>5절의 경로 비교까지 실행하려면 worker2의 라우팅 표에 <code>remote</code>의 IP를 포함하는 <code>blackhole</code> 대역이 있어야 해요. 그 안에 실습 파드가 쓰지 않고 별도 호스트 경로도 없는 주소가 있어야 비교할 수 있어요. 둘 중 하나라도 찾지 못하면 스크립트가 그 단계에서 멈춰요.</p>
+<p>파드를 띄울 때 이미지를 내려받지 않도록 <code>imagePullPolicy</code>를 <code>Never</code>로 뒀어요. README에 적힌 nginx 이미지는 worker1과 worker2에, curl 이미지는 worker1에 미리 받아 둬야 해요. 복사한 폴더에서 <code>python3 run.py</code>를 실행하면 같은 이름의 네임스페이스가 있는지 먼저 확인해요. 이미 있으면 중단하고, 새로 만든 경우에는 실험이 끝날 때 그 네임스페이스만 지워요.</p>
+<p>실습이 끝나면 <code>matrix.json</code>에 기록된 요청별 결과를 위 표와 대조해 보세요. 설정을 바꿔 연결을 막아 둔 동안에도 <code>local</code>로 보낸 요청은 성공했어요. 표에서 실패한 요청만 골라 종료 코드가 0이 아닌지 확인하세요. <code>commands.json</code>에서는 설정을 되돌린 뒤의 응답과 네임스페이스 삭제 후 조회 결과까지 확인할 수 있어요.</p>
+<p>다음 <a href="https://dding-shark.tistory.com/781">57편에서는 파드 하나를 배포하고 애플리케이션이 요청을 받기까지</a> 어떤 일이 일어나는지 살펴봐요.</p>
+<div class="obsv-summary"><div class="obsv-st2">✍️ 오늘의 요약</div>파드 IP로는 200이 오는데 Service로는 curl 7이 나온 두 경우를 어떻게 구분했을까요? <b>EndpointSlice에 어떤 파드와 포트가 적혀 있는지</b> 확인했어요. 한 번은 파드가 있어도 포트가 틀렸고 다른 한 번은 Service가 고른 파드가 하나도 없었어요. 정책으로 막으니 파드 IP로도 시간 초과가 났고 이름에 오타를 내니 이름을 IP로 바꾸는 데서 막혔어요. 설정을 되돌릴 때마다 실패했던 주소로 새로 연결해 봤어요. 이름을 잘못 적었을 때는 올바른 이름으로 다시 요청해 200이 오는지 확인했고요.</div>
 
 </div>
