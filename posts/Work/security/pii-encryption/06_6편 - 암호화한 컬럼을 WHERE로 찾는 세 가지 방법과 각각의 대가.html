@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
 ============================================================ -->
 <!-- tags: AttributeConverter, 블라인드 인덱스, 결정적 암호화, 암호화 컬럼 검색 -->
-<!-- lead: 랜덤 IV로 암호화한 컬럼은 JPA AttributeConverter를 거친 조회 인자가 저장된 암호문과 달라져 0행을 반환했어요. 결정적 암호화, 복호화 후 앱 필터, 블라인드 인덱스를 조회 시간·빈도 노출·키 회전으로 비교했어요. -->
+<!-- lead: 같은 번호로 저장한 5행을 왜 JPA로 검색하면 0행만 나올까요? 암호문으로 찾을 때와 앱에서 복호화할 때, 검색용 값을 따로 둘 때 조회 시간과 키 교체 도중의 결과가 어떻게 달라지는지 비교했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -33,40 +33,48 @@
   <b>6편. JPA 암호화 컬럼 검색: 결정적 암호화·복호화 필터·블라인드 인덱스 비교</b> &larr; 지금 이 글
 </div>
 
-<p>가짜 주민번호 컬럼에 <code>AttributeConverter</code>를 붙여 AES-GCM으로 암호화한 실습에서는 저장과 읽기가 모두 됐어요. 그런데 <code>repo.findBySsn("000000-0002500")</code>은 예외 없이 빈 목록을 돌려줬어요. 해당 값으로 저장한 행이 다섯 개 있는데도 조회 결과는 0행이었어요.</p>
+<p>테스트용 주민번호를 암호화해서 저장하고 다시 읽어 보니 원래 번호가 그대로 나왔어요. 그런데 그 번호를 <code>repo.findBySsnGcm("000000-0002500")</code>에 넘기면 어떻게 될까요? 5만 행 중 같은 번호가 다섯 번 나오는데도 조회 결과는 0행이에요. 예외도 없었어요.</p>
 
-<p>JPA는 조회 인자도 컨버터에 전달해요. 랜덤 IV를 쓰면 같은 평문 인자를 다시 암호화해도 저장된 암호문과 달라져서 일치하는 행을 찾지 못해요. 이를 해결할 세 방식으로 결정적 암호화, 랜덤 IV를 유지한 채 복호화 후 앱에서 비교하기, 블라인드 인덱스를 같은 테이블에서 비교했어요. 등치 조회와 인덱스 사용 여부, 키 없이 보이는 정보, 키를 바꾸는 동안의 조회 결과를 확인했어요.</p>
+<p>자바 객체와 DB 테이블을 연결하는 JPA에서는 저장할 때뿐 아니라 검색할 때도 값을 바꿀 수 있어요. 이번 실습에선 번호를 암호화하고 변조 여부도 확인할 수 있는 AES-GCM을 썼어요. 암호화할 때마다 초기화 벡터(IV)라는 값을 새로 뽑는데, 검색할 번호를 암호화할 때도 새 난수를 써요. 그래서 같은 번호를 입력해도 검색할 때 만든 암호문은 DB에 저장해 둔 암호문과 달라요.</p>
+
+<p><code>WHERE</code>에서 값이 같은 행을 찾는 등치 조회를 계속 쓰려면 무엇을 비교해야 할까요? 같은 번호에서 같은 암호문이 나오게 하는 결정적 암호화와 검색용 값을 따로 저장하는 블라인드 인덱스를 써 봤어요. 앱에서 직접 암호문을 풀어 원래 번호끼리 비교할 때와도 견줘 봤고요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
-  &bull; <code>findByXxx</code> 는 왜 예외 없이 0행을 반환하나요? LIKE는 어떻게 처리되나요?<br>
-  &bull; 결정적 암호화로 바꾸면 등치 조회가 어떻게 달라지나요? 키 없이 보이는 정보와 GCM의 IV 고정 문제도 확인해요<br>
+  &bull; <code>findByXxx</code>로 찾으면 왜 0행이 나올까요? 앞자리가 같은 번호를 <code>LIKE</code>로 찾을 수 있을까요?<br>
+  &bull; 결정적 암호화를 쓰면 키 없이도 어떤 정보가 보일까요? GCM으로 암호화한 값은 어떻게 조회할까요?<br>
   &bull; 전부 복호화해서 앱에서 거르면 1만, 5만, 10만 행에서 얼마나 걸리나요?<br>
   &bull; 블라인드 인덱스는 결정적 암호화와 어떻게 다른가요? 빈도는 얼마나 드러나나요?<br>
-  &bull; 키를 바꾸는 도중에 검색 결과가 누락되는 방식은 무엇인가요?
+  &bull; 키를 바꾸는 동안 새 키로만 조회하면 어떤 방식에서 일부 행이 빠질까요?
 </div>
 
-<h2>1. findBy 가 빈 목록인 이유: 인자도 암호화된다</h2>
+<h2>1. findBy에 넘긴 번호도 새 IV로 암호화하니 일치하는 행이 없어요</h2>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: AttributeConverter</div>
-  엔티티 필드 값과 컬럼 값을 서로 바꿔 주는 JPA 인터페이스예요. 저장할 때 <code>convertToDatabaseColumn</code>, 읽을 때 <code>convertToEntityAttribute</code>가 호출돼요. 컬럼 암호화를 엔티티 필드의 <code>@Convert</code>로 적용할 수 있어요.
+  DB의 한 행을 자바 객체로 옮긴 걸 엔티티라고 해요. 엔티티의 필드와 DB 컬럼 사이에서 값을 바꿔 주는 JPA 인터페이스가 <code>AttributeConverter</code>예요. 필드에 <code>@Convert</code>로 컨버터를 지정하면 저장할 때는 <code>convertToDatabaseColumn</code>으로 암호화하고 읽을 때는 <code>convertToEntityAttribute</code>로 복호화할 수 있어요.
 </div>
 
-<p>Jakarta Persistence 명세는 이 동작을 정해 두었어요. 3.2 판 3.9절(Type Conversion of Basic Attributes)은 변환이 걸린 속성을 질의에서 리터럴이나 파라미터와 비교하면, 비교 대상인 그 리터럴이나 파라미터 값도 변환해야 한다고 설명해요(<a href="https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html">Jakarta Persistence 3.2</a>). Spring Data 의 <code>findBySsn</code> 은 결국 JPQL 비교라서, Hibernate 가 인자를 컨버터에 넣고 나온 값을 바인딩해요. 실습에서 Hibernate 의 바인딩 로그를 켜고 돌린 화면이에요.</p>
+<p>그런데 조회할 때는 아직 행을 읽기도 전인데 왜 컨버터를 거칠까요? <a href="https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html">Jakarta Persistence 3.2 명세 3.9절(Type Conversion of Basic Attributes)</a>을 보면 컨버터가 붙은 필드와 비교할 값도 같은 방식으로 바꾸도록 정해 놨어요. 쿼리에 직접 쓴 값과 파라미터로 넘긴 값 모두 해당해요.</p>
+
+<p>실습에서 쓴 Spring Data JPA는 <code>findBySsnGcm</code> 같은 메서드 이름을 보고 조회 조건을 만들어요. 이 조건에 맞춰 SQL을 만들고 실행하는 건 JPA를 구현한 Hibernate예요. Hibernate가 SQL의 <code>?</code> 자리에 어떤 값을 넣었는지 바인딩 로그에서 확인했어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/security/pii-encryption/images/lab-06/findby-bind.png" alt="java -jar lookup.jar demo 를 Hibernate SQL·바인딩 로그와 함께 실행한 화면. 5만 행에서 findBySsnDet 5행, findBySsnGcm 0행, findAll 후 앱 필터 5행(310ms), findBySsnBidx 5행, findBySsnDetStartingWith 0행(평문 기준 707행)" style="max-width:100%">
 </div>
-<div class="obsv-figcap">그림 1. 실습의 GCM 조회 인자는 새 IV로 암호화돼 저장된 값과 일치하지 않았어요</div>
+<div class="obsv-figcap">그림 1. GCM으로 조회할 때는 검색할 번호를 새 IV로 암호화해서 저장된 암호문과 일치하지 않았어요</div>
 
-<p>5만 행에 정답이 5행인 사람을 찾았어요. 결정적 컬럼(<code>ssn_det</code>)은 바인딩된 값이 저장된 암호문과 같아서 5행이 나왔어요. GCM 컬럼(<code>ssn_gcm</code>)도 인자가 암호화되어 넘어갔지만, 매번 새 IV 를 쓰니 저장된 어느 행과도 같지 않아 0행이었어요. 부분 검색도 기대한 결과를 찾지 못했어요. <code>StartingWith</code> 는 Spring Data 가 인자 뒤에 <code>%</code> 를 붙이는데, Hibernate 가 그 <code>"000000-00025%"</code> 전체를 컨버터에 넣어 암호화했어요. <code>%</code> 가 암호문 안으로 들어가 버려서 평문 기준 707행이어야 할 결과가 0행이 됐어요. 이 실행에서 예외는 발생하지 않았어요.</p>
+<p>5만 행을 저장한 테이블에서 결정적 암호화 컬럼(<code>ssn_det</code>)으로 그 번호를 찾으니 5행이 나왔어요. 검색할 번호를 암호화해 보니 저장할 때와 똑같은 암호문이 나왔거든요. 반면 GCM 컬럼(<code>ssn_gcm</code>)에선 새 IV로 만든 암호문과 일치하는 행이 없어 0행이었어요.</p>
 
-<p>조회에 필요한 값의 비교를 어디서 할지 정해야 해요. DB에서 암호문이나 별도 인덱스를 비교할 수도 있고, 앱에서 복호화한 평문을 비교할 수도 있어요. 이 선택에 따라 DB에 드러나는 정보와 조회 비용이 달라져요.</p>
+<p>그럼 결정적 암호화로 5행이 나온 그 번호도 앞자리만 넣으면 검색될까요? <code>findBySsnDetStartingWith</code>를 호출하자 Spring Data가 검색어 뒤에 ‘이후 어떤 문자가 와도 된다’는 <code>%</code>를 붙였어요. 그런데 Hibernate가 <code>"000000-00025%"</code> 전체를 컨버터에 넘기면서 <code>%</code>까지 암호화됐어요. 암호화하기 전의 번호를 평문이라고 해요. 평문에서 같은 앞자리로 찾으면 707행이 나와요. 암호문에 <code>LIKE</code>를 쓰니 예외는 나지 않았지만 한 행도 찾지 못했어요.</p>
 
-<h2>2. 실습: 같은 가짜 주민번호를 세 방식으로 한 행에</h2>
+<p>이제 비교할 곳을 정해야 해요. DB에서 암호문이나 검색용 값으로 찾으면 원래 번호를 몰라도 같은 번호가 몇 번 나왔는지 알 수 있을까요? 앱에서 복호화한 뒤 비교한다면 몇 행을 읽어야 할까요?</p>
 
-<p>MySQL 8.4 컨테이너 하나와 Spring Boot 앱 하나로 돌렸어요. 테이블 하나에 같은 값을 네 형태로 넣고 컬럼마다 인덱스를 걸었어요. 비교하려고 한 테이블에 모은 것이고, 실제 설계에서는 필요한 방식만 두면 돼요. 예를 들어 ①은 암호문 한 컬럼, ③은 암호문과 인덱스 두 컬럼을 사용해요.</p>
+<h2>2. 결정적 암호문으로는 평문과 같은 수의 행을 찾았고 GCM 등치 조회는 0행이었어요</h2>
+
+<p>MySQL 8.4 컨테이너 하나와 Spring Boot 앱 하나로 실습했어요. 블라인드 인덱스(③)는 검색용 값을 그대로 쓸 때와 짧게 잘라 쓸 때로 나눠 봤어요. 그래서 같은 번호를 네 가지 형태로 한 행에 저장하고 컬럼마다 인덱스를 걸었어요. 인덱스가 있으면 DB가 테이블을 처음부터 끝까지 읽지 않고도 해당 값이 있는 행을 찾을 수 있어요. 실제로 결정적 암호화(①)를 쓴다면 암호문 한 컬럼이면 되고, ③은 원본을 암호화한 컬럼과 검색용 컬럼이 필요해요.</p>
+
+<p>입력값을 일정한 길이의 값으로 바꿔 주는 해시 함수에 비밀 키를 함께 써서 HMAC을 계산해요. 같은 키와 같은 입력으로 계산하면 결과도 같아서 검색에 쓸 수 있어요. 실습에선 하이픈과 앞뒤 공백을 없애 입력 형식을 통일했어요.</p>
 
 <div class="obsv-code">컬럼          방식                                                    인덱스
 ssn_det       ① 결정적 암호화 (Tink AES256_SIV), 컨버터                idx_det
@@ -78,7 +86,9 @@ ssn_bidx12    ③' 같은 HMAC 의 앞 12비트만 (일부러 충돌을 낸다) 
         일부 사람이 아주 자주 나오게 치우친 분포 (5만 행에서 1등이 719행)
         주민번호는 생년월일 자리가 000000 인 가짜</div>
 
-<p>Spring Boot 4.1.1(Hibernate ORM 7.4.5, Spring Data JPA 4.1.1), MySQL Connector/J 9.7.0, Tink 1.23.0, Java 25, Docker 29.5.3 의 Docker Desktop, Apple M5 Pro 에서 돌렸어요. 전체를 세 실행 돌렸고 숫자는 전부 이 세 실행에서 나왔어요. 키는 실습용으로 실행마다 새로 만들어요.</p>
+<p>위 표에서 ‘사람 수’는 번호를 뽑을 때 쓴 후보 수예요. 5만 행이면 후보는 5,000개인데 그중 실제로 나온 번호는 4,996개였어요.</p>
+
+<p>당시 실습 환경은 따로 적어 뒀어요. Apple M5 Pro에서 Docker Desktop(Docker 29.5.3)과 Java 25를 썼어요. 앱은 Spring Boot 4.1.1(Hibernate ORM 7.4.5, Spring Data JPA 4.1.1)에 MySQL Connector/J 9.7.0과 Tink 1.23.0을 붙였어요. 세 번 돌리는 동안 실습용 키는 매번 새로 만들었어요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/security/pii-06-encrypted-lookup
@@ -86,15 +96,17 @@ cd Platform-study/labs/security/pii-06-encrypted-lookup
 ./scripts/run_all.sh        # MySQL(127.0.0.1:38060) + 세 바퀴, 약 3분
 docker compose down -v</div>
 
-<p>코드는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/security/pii-06-encrypted-lookup">labs/security/pii-06-encrypted-lookup</a>, 세 실행 요약은 <code>results/summary.txt</code> 에 있어요. 같은 평문이 두 행에 있을 때 DB 에 무엇이 남는지부터 그림으로 보면 아래와 같아요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/security/pii-06-encrypted-lookup">암호화 컬럼 조회 실습 코드</a>에서 위 순서로 실행하면 <code>out/</code>에 결과가 남아요. 당시 세 번의 기록은 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/security/pii-06-encrypted-lookup/results/summary.txt">실습 결과 요약</a>에 모아 뒀어요. <code>bench</code> 결과의 <code>truth</code>는 모든 행을 복호화한 뒤 찾는 번호와 일치하는 행이 몇 개인지 센 값이에요. 당시 적어 둔 정답은 1만 행에서 4행, 5만 행과 10만 행에서 각각 5행이에요. 이 중 키 전환 기록에서 직접 확인할 수 있는 건 5만 행의 <code>truth=5</code>예요. 1절에서 실패한 <code>findBySsnGcm</code>은 세 규모에서 모두 0행이었어요.</p>
+
+<p>인덱스로 찾을 때는 20번 예열한 뒤 조회 시간을 200번 쟀어요. 전부 읽을 때는 5번 예열하고 5번 쟀어요. 조회 시간을 짧은 순으로 정렬하고 가운데 값을 p50으로 썼어요. 측정 횟수가 짝수일 때는 가운데 두 값 중 큰 쪽을 골랐어요. 표에는 세 번의 실습에서 나온 p50 중 최솟값과 최댓값을 밀리초(ms)로 적었어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 375" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">같은 평문 000000-0002500 이 두 행에 있을 때 DB 가 보는 것</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">같은 번호 000000-0002500을 저장한 두 행의 예</text>
   <path d="M28 56 C 120 53, 200 57, 222 55 C 225 140, 223 230, 224 300 C 150 303, 80 299, 30 301 C 27 220, 29 140, 28 56 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M248 56 C 330 53, 410 57, 452 55 C 455 140, 453 230, 454 300 C 380 303, 300 299, 250 301 C 247 220, 249 140, 248 56 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M478 56 C 560 53, 640 57, 672 55 C 675 140, 673 230, 674 300 C 600 303, 520 299, 480 301 C 477 220, 479 140, 478 56 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="125" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">① 결정적</text>
+  <text x="125" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">① 결정적 암호화</text>
   <text x="350" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#4a7fb5">② 랜덤 IV</text>
   <text x="576" y="86" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#c07f18">③ 블라인드 인덱스</text>
   <text x="125" y="118" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">ssn_det</text>
@@ -109,31 +121,31 @@ docker compose down -v</div>
   <path d="M60 172 C 100 174, 150 171, 190 173" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="1 6" stroke-linecap="round"/>
   <path d="M285 172 C 330 174, 370 171, 415 173" fill="none" stroke="#4a7fb5" stroke-width="2" stroke-dasharray="1 6" stroke-linecap="round"/>
   <path d="M590 172 C 610 174, 630 171, 655 173" fill="none" stroke="#e5a33c" stroke-width="2" stroke-dasharray="1 6" stroke-linecap="round"/>
-  <text x="125" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">두 행이 같다</text>
-  <text x="350" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">두 행이 다르다</text>
-  <text x="576" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">암호문은 다르고 인덱스는 같다</text>
-  <text x="125" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">WHERE 된다, 인덱스 탄다</text>
-  <text x="350" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">WHERE 0행, 앱에서 비교</text>
-  <text x="576" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">인덱스 컬럼으로 WHERE</text>
-  <text x="125" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">같은 값 빈도 노출</text>
-  <text x="350" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">암호문으로 반복 구분 어려움</text>
-  <text x="576" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">인덱스에 빈도 노출</text>
-  <text x="350" y="324" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">값은 실습 demo 출력(같은 평문을 두 번 넣은 결과)의 앞부분, ③ 의 ssn_gcm 은 ② 와 같은 랜덤 IV</text>
-  <text x="350" y="358" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">= ①은 암호문, ③은 인덱스에서 동일성이 드러난다</text>
+  <text x="125" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">두 암호문이 같다</text>
+  <text x="350" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">두 암호문이 다르다</text>
+  <text x="576" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">두 HMAC은 같다</text>
+  <text x="125" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">암호문으로 5행 조회</text>
+  <text x="350" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">암호문으로 0행 조회</text>
+  <text x="576" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">HMAC으로 5행 조회</text>
+  <text x="125" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">번호별 빈도가 보인다</text>
+  <text x="350" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">반복을 알기 어렵다</text>
+  <text x="576" y="262" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">번호별 빈도가 보인다</text>
+  <text x="350" y="324" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">실습 출력에서 각 값의 앞부분만 보였다. ③의 ssn_gcm도 ②처럼 암호화할 때마다 새 IV를 쓴다.</text>
+  <text x="350" y="358" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">5만 행에서 찾은 결과다. ②도 앱에서 복호화하면 5행을 찾는다</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 결정적 암호문과 블라인드 인덱스는 DB에서 같은 값을 비교할 수 있어요</div>
 
-<h2>3. ① 결정적 암호화: 등치 조회와 빈도 노출</h2>
+<h2>3. ① 결정적 암호문으로 찾으면 같은 번호가 몇 번 나왔는지도 보여요</h2>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 결정적 암호화 (deterministic encryption)</div>
-  같은 키, 같은 입력이면 항상 같은 암호문이 나오는 암호화예요. 암호문끼리 비교할 수 있어서 WHERE 와 인덱스가 그대로 동작해요. 대신 키가 없는 사람도 두 행이 같은 값인지는 알 수 있어요.
+  같은 키, 같은 입력이면 항상 같은 암호문이 나오는 암호화예요. 암호문끼리 비교할 수 있어서 같은 값을 찾는 <code>WHERE</code> 조건과 인덱스를 그대로 쓸 수 있어요. 대신 키가 없는 사람도 두 행에 같은 번호가 들어 있는지는 알 수 있어요.
 </div>
 
-<p>컨버터의 암호화 구현을 결정적 방식으로 바꾸면 조회 호출부는 유지할 수 있어요. 1장의 화면처럼 <code>findBySsnDet</code> 가 5행을 찾았고, EXPLAIN 은 세 실행 내내 <code>type=ref key=idx_det</code> 였어요. 측정한 범위에서는 조회 시간도 비슷했어요. p50은 조회 시간의 중앙값이에요. 1만 행에서 p50 0.77~0.87ms, 10만 행에서 0.69~0.76ms 였어요.</p>
+<p>컨버터에서 결정적 암호화를 쓰면 조회 코드는 그대로 둘 수 있어요. <code>findBySsnDet</code>로 5행을 찾았을 때 MySQL이 어떻게 조회했는지 실행 계획(<code>EXPLAIN</code>)을 봤어요. 세 번 다 <code>type=ref key=idx_det</code>로, 같은 암호문을 찾는 데 <code>idx_det</code> 인덱스를 썼어요. p50도 1만 행에서 0.77~0.87ms, 10만 행에서 0.69~0.76ms로 비슷했어요.</p>
 
-<p>대신 복호화 키 없이도 같은 값의 반복 횟수가 보여요. DB 계정을 가진 사람, 백업 파일을 손에 넣은 사람이 그 예예요. 5만 행에서 평문 기준 빈도와, 키 없이 <code>GROUP BY</code> 만 돌린 결과를 나란히 놓았어요.</p>
+<p>그런데 DB나 백업을 볼 수 있으면 복호화 키가 없어도 같은 암호문이 몇 번 나오는지 셀 수 있어요. SQL에서 <code>GROUP BY</code>로 암호문이 같은 행끼리 묶고 그룹마다 몇 행인지 세어 봤어요. 그런 다음 5만 행을 복호화해서 원래 번호별로 센 결과와 비교했어요.</p>
 
 <div class="obsv-code">(results/freq-r1.txt, 5만 행)
                           서로 다른 값   가장 많은 다섯 값의 행 수
@@ -141,35 +153,24 @@ docker compose down -v</div>
 ssn_det  (키 없이 SQL 만)    4,996        719  297  214  183  150
 ssn_gcm  (키 없이 SQL 만)   50,000          1    1    1    1    1</div>
 
-<p>결정적 컬럼의 빈도 분포가 평문과 같았어요. 키를 실행마다 새로 만들었지만 세 실행의 분포는 같았어요. "719행을 가진 사람이 한 명 있다"는 사실은 암호를 풀지 않아도 보여요. 외부 정보와 결합하면 값이 드러날 수 있어요. 예를 들어 그 사람의 평문과 암호문 한 쌍을 알면, 같은 암호문을 가진 719행이 전부 그 사람이에요. Google Tink 의 문서도 결정적 AEAD 에 대해 "평문에 대해서는 길이와 반복되는 평문의 동일성 말고는 아무것도 알려지지 않는다"고 적고, 같은 메시지를 두 번 보내면 공격자가 같다는 걸 알아챌 수 있으니 그게 의도가 아니면 일반 AEAD 를 권해요(<a href="https://developers.google.com/tink/deterministic-aead">Tink, Deterministic AEAD</a>).</p>
+<p>가장 흔한 번호가 들어 있는 719개 행은 암호문으로 묶어도 한 그룹에 모였어요. 매번 키를 바꿔 가며 세 번 실행했는데 평문과 암호문의 빈도 분포는 세 번 다 같았어요. 그럼 GCM으로 암호화한 값은 어땠을까요? 5만 행에 저장한 암호문이 모두 달랐어요.</p>
 
-<p>값의 종류가 많고 반복이 적은 컬럼에서는 빈도로 추론할 수 있는 정보가 상대적으로 적어요. 사람마다 한 행인 회원 테이블과 같은 사람이 수백 번 나오는 접수 테이블의 차이예요. 성별이나 은행 코드처럼 값의 종류가 적은 컬럼은 빈도와 외부 정보를 결합해 값을 추론할 위험을 더 신중하게 봐야 해요. 반복이 적다는 이유만으로 안전하다고 판단할 수는 없어요.</p>
+<p><a href="https://developers.google.com/tink/deterministic-aead">Google Tink의 결정적 인증 암호화 안내</a>에서도 암호화한 값의 길이와 같은 값의 반복 여부가 드러난다고 설명해요. 암호문끼리 비교해서 두 평문이 같은지 알아낼 필요가 없다면 일반 인증 암호화(AEAD)를 권해요.</p>
 
-<h3>GCM 의 IV 를 고정하면 결정적이 되지 않나요</h3>
+<p>값의 종류가 많고 반복이 적은 컬럼에서는 빈도로 추론할 수 있는 정보가 상대적으로 적어요. 사람마다 한 행인 회원 테이블과 같은 사람이 수백 번 나오는 접수 테이블의 차이예요. 성별이나 은행 코드처럼 값의 종류가 적은 컬럼이라면 누군가 빈도와 외부 정보를 조합해 원래 값을 알아낼 수 있는지 더 꼼꼼히 따져 봐야 해요. 반복이 적다는 이유만으로 안전하다고 판단할 수는 없어요.</p>
 
-<p>GCM의 IV를 고정해서 결정적 암호화를 구현하면 안 돼요. AES-GCM 에 매번 같은 IV 를 넣으면 같은 평문에서 같은 암호문이 나와요. 그런데 GCM 의 암호문은 평문에 키와 IV 로 만든 키스트림을 XOR 한 것이라, IV 가 같으면 다른 평문 두 개도 같은 키스트림으로 XOR돼요. 실습에서 IV 를 0 으로 고정하고 서로 다른 두 값을 암호화해 봤어요.</p>
+<h3>GCM을 쓸 때는 같은 키로 암호화할 때마다 서로 다른 IV를 써요</h3>
 
-<div class="obsv-code">(results/ivreuse.txt)
-GCM, 키와 IV 고정, 평문 둘: 000000-0000001 / 000000-0735218
-  암호문1 XOR 암호문2 = 00 00 00 00 00 00 00 00 07 03 05 02 01 09
-  평문1   XOR 평문2   = 00 00 00 00 00 00 00 00 07 03 05 02 01 09
-  평문1을 아는 사람이 키 없이 복원한 평문2 = 000000-0735218</div>
+<p>같은 번호를 찾으려고 IV를 고정하면 안 돼요. 같은 키로 암호화할 때 IV가 겹치지 않도록 검증된 라이브러리의 사용 지침을 따라야 해요. 조회가 필요하다면 앱에서 비교할 후보를 먼저 좁히거나, 암호문과 별도로 검색용 값을 관리하는 방법을 검토해요.</p>
 
-<p>암호문 두 개를 XOR 하면 평문 두 개를 XOR 한 값이 그대로 나와요. 평문 하나를 알면 다른 하나가 키 없이 복원돼요. 앞 8바이트가 00 인 것도 누출이에요. 앞부분이 같은 평문이면 암호문 앞부분도 같아서, 키 없이 "앞자리가 같다"까지 보여요. AES-SIV에서 드러나는 동일성과 달리 고정 IV GCM은 서로 다른 평문 사이의 관계도 노출해요. NIST SP 800-38D 는 8절에서 같은 키로 IV 가 한 번이라도 반복되면 위조 공격에 취약해질 수 있고 이 요구가 실무에서 키의 비밀 유지와 거의 같은 정도로 중요하다고 적고, 부록 A 에서 IV 가 반복되면 공격자가 해시 부분키를 알아내 인증이 사실상 사라진다고 설명해요(<a href="https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf">NIST SP 800-38D</a>). 결정적 암호화가 필요하면 처음부터 그렇게 설계된 방식을 사용해야 해요. RFC 5297 의 SIV 는 쓰는 방식에 따라 결정적 인증 암호화가 되도록 만든 모드이고(<a href="https://www.rfc-editor.org/rfc/rfc5297">RFC 5297</a>), Tink 는 그 AES-SIV 를 <code>AES256_SIV</code> 로 권해요. 실습의 ① 도 이것을 썼어요. 같은 두 평문을 AES-SIV 로 암호화하면 앞서 본 XOR 일치가 나타나지 않았어요.</p>
-
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: AES-SIV</div>
-  평문과 연관 데이터로 IV를 계산하는 암호화 모드예요(Synthetic IV). 이 실습처럼 결정적으로 사용하면 같은 입력에서 같은 암호문이 나와요. 고정 IV GCM과 다른 방식으로 설계됐어요.
-</div>
-
-<h2>4. ② 랜덤 IV + 앱 필터: 후보 행 수에 따른 복호화 비용</h2>
+<h2>4. ② 앱에서 복호화하면 비교할 행이 많을수록 오래 걸려요</h2>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 랜덤 IV</div>
   암호화할 때마다 새 난수 IV를 사용하는 방식이에요. 같은 평문에서도 다른 암호문이 나오므로 암호문을 단순 비교해서 평문이 같은지 판단하기 어려워요. AES-GCM은 같은 키에서 IV가 중복되지 않도록 관리해야 해요.
 </div>
 
-<p>②는 랜덤 IV를 유지한 채 앱에서 값을 비교하는 방식이에요. 후보 행을 전부 읽어 복호화한 뒤 앱에서 비교해요. 코드는 <code>repo.findAll().stream().filter(...)</code> 로 구현할 수 있고, 실습에서도 정답을 찾았어요. 다만 복호화할 후보 행 수에 따라 시간이 더 걸려요.</p>
+<p>번호를 검색할 때만 앱에서 평문끼리 비교하면 랜덤 IV를 그대로 쓸 수 있어요. <code>repo.findAll().stream().filter(...)</code>로 전부 읽어서 걸러 보니 찾던 행이 다 나왔어요. 그럼 읽어야 할 행이 늘어날 때 시간은 얼마나 더 걸릴까요?</p>
 
 <div class="obsv-code">조회 한 번의 p50 (ms, 세 바퀴 최소~최대)
                           1만 행          5만 행           10만 행
@@ -179,7 +180,9 @@ GCM, 키와 IV 고정, 평문 둘: 000000-0000001 / 000000-0735218
 ② JDBC 한 컬럼 + 복호화    10.99~11.68     53.44~55.38      111.26~115.49
 ③ findBySsnBidx           0.44~0.47       0.45             0.45~0.75</div>
 
-<p>전 행을 복호화하는 조회는 행 수와 함께 시간이 늘었어요. 1만 행에서 28ms 였던 조회가 10만 행에서 270ms 안팎이 됐어요. 엔티티를 만들지 않고 JDBC 로 암호문 한 컬럼만 읽어 복호화한 경우에도 1만 행 11ms 에서 10만 행 113ms 안팎으로 행 수와 함께 시간이 늘었어요. 엔티티 생성을 제외하면 시간은 줄었지만 행 수에 따라 비용이 늘어나는 경향은 같았어요. DB와 앱을 같은 노트북에서 실행한 수치이므로 실제 네트워크의 전송 비용까지 측정한 결과는 아니에요. 조회가 동시에 여러 개 들어오면 그만큼 DB 와 앱의 메모리, CPU를 함께 사용해요.</p>
+<p><code>findAll</code>로 전부 읽고 앱에서 번호를 비교하니 조회 시간의 p50이 1만 행에서 약 28ms, 10만 행에서 약 270ms였어요. 자바에서 SQL을 직접 실행하는 JDBC로 암호문 한 컬럼만 읽을 때는 각각 약 11ms와 약 113ms로 적어 뒀어요. 이때는 읽는 컬럼 수도 줄고 엔티티도 만들지 않아서 시간 차이가 어디서 얼마나 났는지는 알 수 없어요.</p>
+
+<p>DB와 앱을 같은 노트북에서 돌려서 운영 환경의 네트워크 전송 비용은 이 숫자로 알 수 없어요. 여러 요청이 동시에 들어오면 DB와 앱 양쪽에서 메모리와 CPU를 얼마나 쓰는지도 살펴봐야 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 380" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -198,26 +201,28 @@ GCM, 키와 IV 고정, 평문 둘: 000000-0000001 / 000000-0735218
   <path d="M145 277 C 220 251, 290 222, 365 196 C 450 160, 550 120, 640 80" fill="none" stroke="#e5533c" stroke-width="2.8" stroke-linecap="round"/>
   <path d="M145 291 C 220 280, 290 268, 365 257 C 450 241, 550 225, 640 210" fill="none" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round"/>
   <path d="M145 299 C 250 300, 450 298, 640 299" fill="none" stroke="#5a9e6f" stroke-width="2.8" stroke-linecap="round"/>
-  <text x="110" y="78" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">② findAll + 앱 filter (약 28 → 130 → 270ms)</text>
-  <text x="110" y="104" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">② JDBC 한 컬럼 + 복호화 (약 11 → 54 → 113ms)</text>
-  <text x="110" y="130" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">① ③ 인덱스 조회 (실습에서 1ms 미만)</text>
-  <text x="350" y="364" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">= 전 행 복호화 비용은 행 수와 함께 늘었다</text>
+  <text x="110" y="78" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">② findAll 후 앱에서 비교 (p50 약 28 → 130 → 270ms)</text>
+  <text x="110" y="104" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#c07f18">② JDBC 한 컬럼 복호화 (본문 표의 근삿값)</text>
+  <text x="110" y="130" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">①·③ 인덱스 조회 (실습 p50은 1ms 미만)</text>
+  <text x="350" y="364" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">모든 행을 복호화할 때는 행이 많을수록 조회 시간이 길어졌다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 실습에서 전 행 복호화 비용은 행 수와 함께 늘었어요</div>
+<div class="obsv-figcap">그림 3. 모든 행을 복호화할 때는 행이 많을수록 조회 시간이 길어졌어요</div>
 
-<p>실행 계획만으로는 결과의 정확성을 확인할 수 없었어요. <code>findBySsnGcm</code> 이 실제로 보내는 <code>WHERE ssn_gcm = ?</code> 의 EXPLAIN 은 <code>type=ref key=idx_gcm rows=1</code> 이었어요. 인덱스를 잘 타는 빠른 쿼리로 보이고, 실제로 0.5ms 안팎으로 끝났어요. 다만 결과가 항상 0행이었어요. 조회가 빨리 끝나고 인덱스를 사용해도 기대한 행을 찾는지 따로 확인해야 해요. <span class="obsv-mark">랜덤 IV 컬럼에 걸린 <code>findBy</code> 는 기대한 행을 찾지 못했고, <code>findAll</code> 후 필터는 정답을 찾는 대신 더 오래 걸렸어요.</span> 느린 쪽은 테스트 데이터 몇 행으로는 드러나지 않고, 틀린 쪽은 찾은 행 수를 정답과 맞춰 보는 테스트가 있어야 드러나요.</p>
+<p>시간만 보면 <code>findBySsnGcm</code>도 0.5ms 안팎이라 꽤 빨라요. 같은 조건인 <code>WHERE ssn_gcm = ?</code>를 <code>EXPLAIN</code>으로 확인해도 <code>type=ref key=idx_gcm rows=1</code>이 나와요. 여기서 <code>rows=1</code>은 MySQL이 읽을 행 수를 추정한 값이에요. <span class="obsv-mark">인덱스를 쓴 이 조회는 매번 0행이었고, 오래 걸린 <code>findAll</code> 쪽이 찾던 행을 다 돌려줬어요.</span></p>
 
-<p>그래도 이 방식이 맞는 자리가 있어요. 그 컬럼을 조건으로 찾는 일이 관리자 화면의 드문 검색처럼 가끔이고, 대상 행을 다른 조건(날짜, 지점)으로 먼저 수백 행까지 줄일 수 있다면 복호화 비용은 그 수백 행에만 들어요. 기준은 "전체 행 수"가 아니라 "복호화해야 하는 후보 행 수 × 조회 빈도"예요.</p>
+<p>테스트 데이터가 몇 행뿐이면 전부 읽어도 금방 끝나요. 이때 실행 계획이나 조회 시간만 보면 왜 결과가 0행이었는지 놓치기 쉬워요. 데이터 규모별로 먼저 평문으로 센 행 수와 맞는지 확인하고 시간을 비교해 보세요.</p>
 
-<h2>5. ③ 블라인드 인덱스: 검색 키 분리와 빈도 노출</h2>
+<p>관리자 화면에서 가끔 조회하고 날짜나 지점으로 먼저 수백 행까지 좁힐 수 있다면 어떨까요? 앱에서 복호화할 대상도 그 수백 행으로 줄어요. 이럴 때는 테이블 전체 크기보다 ‘한 번에 복호화할 후보 행 수 × 조회 빈도’를 기준으로 판단할 수 있어요.</p>
+
+<h2>5. ③ 블라인드 인덱스로 검색 키를 분리해도 같은 번호의 빈도는 보여요</h2>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 블라인드 인덱스 (blind index)</div>
-  평문의 키 있는 해시(HMAC)를 암호문과 별도 컬럼에 저장해 두고, 찾을 때는 그 해시로 찾는 방식이에요. 원래 값은 랜덤 IV 로 암호화해 저장해요. Paragon 의 글은 이 인덱스 키를 암호화 키와 다르게, DB 서버가 모르게 두라고 적어요.
+  번호는 매번 새 IV로 암호화하고, 검색할 때 쓸 HMAC은 옆 컬럼에 따로 저장해요. 같은 번호로 같은 HMAC을 계산할 수 있으니 이 컬럼을 조건으로 행을 찾을 수 있어요.
 </div>
 
-<p>Paragon Initiative 의 글이 이 방식을 정리했어요. 평문의 키 있는 해시를 별도 컬럼에 저장하는 것이 기본 생각이고, 인덱스 키는 암호화 키와 달라야 하며 DB 서버가 몰라야 한다고 설명해요(<a href="https://paragonie.com/blog/2017/05/building-searchable-encrypted-databases-with-php-and-sql">Building Searchable Encrypted Databases with PHP and SQL</a>). JPA 로 옮기면 다음과 같이 구성할 수 있어요.</p>
+<p><a href="https://paragonie.com/blog/2017/05/building-searchable-encrypted-databases-with-php-and-sql">Paragon Initiative의 검색 가능한 DB 설계 글</a>에서는 검색용 키를 암호화 키와 분리하고 DB 서버에 두지 말라고 권해요. JPA에서 두 컬럼을 다루는 예를 볼게요.</p>
 
 <div class="obsv-code">@Convert(converter = GcmConverter.class)       // 원래 값: 랜덤 IV 그대로
 @Column(name = "ssn_gcm")
@@ -235,24 +240,28 @@ public void setSsn(String ssn) {
 List&lt;Claim&gt; findBySsnBidx(String bidx);
 repo.findBySsnBidx(Crypto.bidx(ssn));</div>
 
-<p>인덱스 컬럼에는 컨버터를 붙이지 않고, 호출부에서 HMAC을 계산해 전달해요. 그러면 검색 인자가 다시 암호화되지 않아요. HMAC을 계산하기 전에는 값을 정규화해야 해요. 실습 코드는 하이픈과 앞뒤 공백을 제거해서 같은 값으로 처리했어요. 이 규칙이 없으면 하이픈 유무나 뒤 공백에 따라 다른 인덱스가 나와요. DB 비교 규칙 때문에 뒤 공백을 구분하지 못했던 사례는 <a href="https://dding-shark.tistory.com/570">3편</a>에 적었어요. 블라인드 인덱스를 쓸 때는 어떤 입력을 같은 값으로 볼지 코드에서 명시해야 해요.</p>
+<p>저장할 때와 조회할 때 모두 앱에서 <code>Crypto.bidx(ssn)</code>을 호출해요. 검색용 컬럼에는 컨버터를 붙이지 않아서 계산한 HMAC이 그대로 쿼리에 들어가요.</p>
 
-<p><code>findBySsnBidx</code>는 5행을 찾았고 EXPLAIN은 <code>type=ref key=idx_bidx</code>였어요. p50은 측정한 행 수 범위에서 0.44~0.75ms로 결정적 방식과 비슷했어요. 빈도 분포도 결정적 방식과 같았어요.</p>
+<p>여기서 먼저 정할 게 있어요. 같은 번호에 하이픈이 들어가거나 끝에 공백이 붙으면 같은 값으로 볼까요? <a href="https://dding-shark.tistory.com/570">3편</a>에선 DB의 비교 규칙 때문에 문자열 끝에 공백이 있는 경우와 없는 경우를 구분하지 못했어요. 이번엔 HMAC을 계산하기 전에 코드에서 하이픈과 앞뒤 공백을 없앴어요. 이렇게 입력을 정규화해야 표기가 달라도 같은 번호를 찾을 수 있어요.</p>
+
+<p><code>findBySsnBidx</code>로 5행을 찾았을 때 실행 계획은 <code>type=ref key=idx_bidx</code>였어요. 1만~10만 행에서 p50은 0.44~0.75ms로 결정적 암호화와 비슷했어요. 그럼 검색용 컬럼에서 같은 값끼리 묶으면 어떻게 될까요?</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/security/pii-encryption/images/lab-06/explain-freq.png" alt="java -jar lookup.jar bench 200 과 freq 를 5만 행에서 실행한 화면. EXPLAIN 은 det·bidx 가 ref, gcm 등치는 ref 인데 0행, 전 행은 ALL. p50 은 findBySsnDet 0.77ms, findAll+filter 129.02ms, findBySsnBidx 0.45ms. 빈도는 ssn_det 와 ssn_bidx 의 top5 가 평문과 같은 719 297 214 183 150" style="max-width:100%">
 </div>
 <div class="obsv-figcap">그림 4. 실습의 블라인드 인덱스와 결정적 암호문은 같은 빈도 분포를 보였어요</div>
 
-<p><code>ssn_bidx</code> 의 서로 다른 값 4,996개, 상위 다섯 값의 행 수 719, 297, 214, 183, 150 이 결정적 컬럼과 평문과 전부 같았어요. Paragon 의 글도 DB 서버가 침해된 경우 공격자가 알 수 있는 건 여러 행이 같은 값을 공유하는지라고 설명해요. <span class="obsv-mark">이 실습의 블라인드 인덱스는 암호문 대신 인덱스 컬럼에서 동일성과 빈도를 드러냈어요.</span></p>
+<p>서로 다른 <code>ssn_bidx</code> 값은 4,996개였어요. 가장 자주 나온 다섯 값이 각각 몇 행에 있는지 세어 보니 719행, 297행, 214행, 183행, 150행이었어요. 평문과 결정적 암호문으로 묶어도 행 수는 같았어요. <span class="obsv-mark">③에선 암호문이 매번 달라도 검색용 컬럼을 보면 같은 번호가 몇 번 나왔는지 알 수 있어요.</span></p>
 
-<p>③에서는 원래 값을 랜덤 IV로 암호화하므로 그 암호문만으로 평문의 반복 여부를 비교하기 어려워요. 또 검색용 키와 복호화 키를 분리해 각각의 권한을 관리할 수 있어요. 다만 인덱스가 함께 노출되면 앞서 본 빈도가 드러나고, 검색용 키도 암호화 키와 같은 수준으로 보호해야 해요. 짧은 인덱스를 쓸 때의 저장 공간과 조회 비용도 따로 확인했어요.</p>
+<p>③은 검색용 키와 복호화 키를 따로 관리할 수 있어요. 다만 위 예제에서는 <code>findBySsnBidx</code>가 <code>Claim</code> 엔티티를 반환할 때 <code>GcmConverter</code>가 번호를 복호화해요. 권한을 나누려면 검색 권한만 있는 쪽에서는 행 ID처럼 필요한 값만 가져오게 해요. 원문은 복호화 권한이 있는 쪽에서만 읽도록 하고요. 검색용 키도 암호화 키만큼 잘 보호해야 해요.</p>
 
-<p>인덱스 키를 가진 사람은 후보 값을 HMAC으로 계산해 저장된 인덱스와 비교할 수 있어요. 주민번호처럼 후보를 열거할 수 있는 값은 이 방법으로 원래 값이 드러날 수 있어요. Paragon의 글은 민감한 정보에 PBKDF2-SHA256, scrypt, Argon2 같은 키 스트레칭 알고리즘을 적용해 열거 시도를 늦추는 방안도 안내해요. 적용하면 쓰기와 조회 때 인덱스를 계산하는 비용도 늘어나므로 함께 검토해야 해요.</p>
+<p>주민번호처럼 가능한 값이 한정돼 있으면 검색용 키가 노출됐을 때 원래 번호까지 드러날 위험이 있어요. Paragon에서는 검색용 인덱스 값을 계산하는 데 더 오래 걸리도록 PBKDF2-SHA256, scrypt, Argon2 같은 키 스트레칭 알고리즘을 쓰는 방안도 소개해요. 이때는 서비스에서 값을 저장하고 조회할 때도 계산 비용이 늘어요.</p>
 
-<h3>짧은 인덱스의 충돌과 빈도 노출</h3>
+<h3>인덱스를 12비트로 줄이니 서로 다른 번호가 한 그룹에 모였어요</h3>
 
-<p>Paragon의 글은 블라인드 인덱스를 16, 32, 64비트 정도로 줄여 저장 공간을 아끼는 방안을 제안해요. 비트 수를 줄이면 서로 다른 평문이 같은 인덱스에 대응하는 충돌이 생겨요. 조회 결과를 후보로 받아 앱에서 복호화해 확인해야 하는 이유예요. 실습에서는 충돌이 잘 드러나도록 12비트(4,096개 인덱스 값)를 사용했어요. 5만 행의 서로 다른 평문 4,996개가 4,096개 인덱스 값 중 하나에 대응하도록 만든 구성이에요.</p>
+<p>Paragon에서는 저장 공간을 아끼려고 인덱스를 16, 32, 64비트 정도로 줄이는 방법도 소개해요. 짧게 자르면 서로 다른 번호에 같은 인덱스 값이 붙을 수 있어요. 이렇게 값이 겹치는 걸 충돌이라고 해요. 그래서 DB가 돌려준 행은 아직 후보예요. 앱에서 복호화한 번호와 검색어를 다시 비교할 때도 HMAC을 계산할 때처럼 양쪽에서 하이픈과 앞뒤 공백을 없애야 해요. 그래야 표기만 다른 번호를 놓치지 않아요.</p>
+
+<p>실습에선 충돌이 잘 보이도록 앞 12비트만 남겼어요. 만들 수 있는 인덱스 값이 4,096개인데 5만 행에 서로 다른 번호가 4,996개나 있으니 일부는 겹칠 수밖에 없어요.</p>
 
 <div class="obsv-code">(5만 행, 세 바퀴. 인덱스 키가 바퀴마다 달라 충돌도 달라진다)
                      r1        r2        r3
@@ -261,19 +270,25 @@ repo.findBySsnBidx(Crypto.bidx(ssn));</div>
 조회 후보 / 진짜       37 / 5    14 / 5    22 / 5
 조회 p50 (복호화 확인 포함)  0.47ms   0.40ms   0.43ms</div>
 
-<p>서로 다른 인덱스 값 수는 평문의 절반 남짓으로 줄었어요. 후보 14~37행을 복호화해 확인한 조회 시간은 0.5ms 안쪽이었어요. 하지만 가장 많은 인덱스 값의 행 수는 727, 730, 719로, 가장 흔한 평문 719행에 다른 값 몇 행이 합쳐진 정도였어요. 드문 값 사이에 충돌이 생겨도 자주 나오는 값의 빈도까지 충분히 감춰지지는 않았어요. 5만 행에서 인덱스 값 하나에 평균 719행 정도가 대응하려면 가능한 인덱스 값을 대략 70개까지 줄여야 해요. 이는 단순 평균 계산이며, 해당 구성의 검색 성능을 측정한 결과는 아니에요. 후보가 수백 행으로 늘면 복호화 확인 비용도 커지므로 인덱스 단축으로 빈도 노출을 없애기는 어려워요.</p>
+<p>서로 다른 인덱스 값의 개수는 원래 번호 가짓수의 절반을 조금 넘었어요. 세 번의 실습에서 가장 큰 그룹에는 각각 727행, 730행, 719행이 모였어요. 평문에서 가장 흔한 번호가 나온 횟수는 719번이었어요. 충돌로 여러 번호가 한 그룹에 섞여도 이번 실습에선 가장 큰 그룹의 행 수가 719행과 큰 차이가 없었어요.</p>
 
-<h2>6. 키 회전 중 옛 키와 새 키의 검색 값을 함께 조회하기</h2>
+<p>같은 번호가 든 5행을 찾는데도 DB에서 받은 후보는 실행마다 37행, 14행, 22행으로 달랐어요. 당시 표에 적어 둔 조회 시간의 p50은 후보를 복호화해 다시 비교하는 시간까지 합쳐 세 번 다 0.5ms 미만이었어요.</p>
 
-<p>키를 바꿀 때 비용은 두 가지예요. 전 행을 다시 쓰는 시간, 그리고 다시 쓰는 동안 조회가 맞는 답을 내는지예요. 5만 행을 1,000행씩 커밋하며 다시 쓰고, 절반을 옮긴 시점에 정답 5행인 사람을 찾아봤어요.</p>
+<h2>6. 전체 행의 절반을 새 키로 옮긴 뒤 새 키로만 찾으니 5행 중 2행이 빠졌어요</h2>
+
+<p>기존 데이터를 새 키로 다시 암호화하는 동안에도 조회는 계속 들어올 수 있어요. 실습에선 5만 행을 옮기면서 1,000행씩 DB에 변경 내용을 확정했어요. 이걸 커밋이라고 해요. 절반을 옮긴 시점에 잠시 멈추고 같은 번호를 찾아봤어요. 전환 전과 똑같이 5행이 나오는지 확인했어요.</p>
 
 <div class="obsv-code">(results/rotate-r1~r3.txt, 5만 행)
                                전부 다시 쓰기 (r1 / r2 / r3)    절반 옮긴 시점의 조회
 ① 결정적 키 회전                 1.6s / 2.0s / 1.8s            새 키로 3행, 옛 키로 2행, IN(새, 옛) 5행
-② GCM 키 회전                   1.7s / 2.0s / 1.8s            전 행 복호화 성공, 조회와 무관
+② GCM 키 회전                   1.7s / 2.0s / 1.8s            행별 키 번호에 맞춰 옛 키와 새 키로 5만 행 복호화
 ③ 블라인드 인덱스 키 회전         1.9s / 2.2s / 2.0s            새 키 HMAC 3행, 옛 키 HMAC 2행</div>
 
-<p>다시 쓰는 시간은 셋 다 비슷했어요. 다만 갱신 외에 포함된 확인 시간이 달라 순수 갱신 시간끼리의 비교는 아니에요. ②의 숫자에는 추가 전 행 조회와, 정답 행을 찾으려고 각 행을 복호화·비교한 시간이 포함돼요. 별도로 복호화 뒤 행 수를 세는 스트림은 자바가 변환 연산을 생략할 수 있어, 그 개수 출력만으로 전 행 복호화를 확인했다고 볼 수는 없어요. 오른쪽의 복호화·조회 결과는 별도의 전 행 복호화·비교 경로를 기준으로 읽어야 해요. 차이는 오른쪽 칸이에요. ① 에서 컨버터가 새 키로 인자를 암호화하자 아직 옛 키로 남은 2행을 못 찾았어요. 세 실행 모두 3행이었어요. 회전하는 동안은 키마다 암호문을 만들어 컨버터를 거치지 않는 네이티브 쿼리나 JDBC 로 <code>IN (새 키 암호문, 옛 키 암호문)</code> 을 써서 찾아야 5행이 다 나왔고, 이건 <code>findBy</code> 한 줄이 아니라 직접 쓴 쿼리가 필요해요. 이때 컨버터가 걸린 필드에 JPQL <code>IN :list</code> 를 쓰면 안 돼요. 미리 만든 암호문을 전달해도 목록의 각 원소가 다시 컨버터를 거치므로, 컨버터를 우회하는 조회와 같지 않아요. 실습도 컨버터를 거치지 않는 JDBC 쿼리로 찾았어요. ③ 도 인덱스 키를 바꾸면 똑같이 3행이었어요.</p>
+<p>①에선 세 번 모두 새 키로 3행만 찾았어요. 아직 옛 키로 암호화돼 있는 2행이 빠진 거예요. 두 키로 각각 암호문을 만든 다음 JDBC로 <code>IN (새 키 암호문, 옛 키 암호문)</code>을 조회하니 5행이 다 나왔어요. 다 옮긴 뒤에는 <code>findBySsnDet</code>만으로도 다시 5행을 찾았어요.</p>
+
+<p>이때 미리 만든 암호문을 JPA의 객체 조회 언어인 JPQL에서 <code>IN :list</code>에 넣으면 컨버터가 비교할 값을 다시 변환할 수 있어요. 실습에서 JDBC로 직접 SQL을 실행한 이유예요. ③은 검색용 키를 바꾸는 중에 새 키로 계산한 HMAC과 옛 키로 계산한 HMAC을 따로 조회했어요. 각각 3행과 2행이 나왔어요.</p>
+
+<p>③은 검색용 키만 바꿔도 행마다 <code>ssn_gcm</code>을 복호화해서 HMAC을 다시 계산했어요. ②는 절반을 옮겼을 때 5만 행을 모두 복호화해 5행을 찾았어요. 표에서 중간 조회 시간을 뺀 건 ①뿐이에요. ②는 전체 행을 읽어 확인한 시간까지, ③은 새 키와 옛 키로 각각 조회한 시간까지 들어가서 어느 쪽이 더 빨리 데이터를 다시 썼는지는 이 표로 알 수 없어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -282,59 +297,70 @@ repo.findBySsnBidx(Crypto.bidx(ssn));</div>
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">키 회전을 절반 진행한 테이블 (정답 5행)</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">5만 행 중 절반을 새 키로 옮겼을 때 같은 번호가 든 5행의 위치</text>
   <path d="M40 60 C 150 57, 250 61, 330 59 C 333 110, 331 160, 332 205 C 250 208, 150 204, 42 206 C 39 160, 41 110, 40 60 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M370 60 C 480 57, 580 61, 660 59 C 663 110, 661 160, 662 205 C 580 208, 480 204, 372 206 C 369 160, 371 110, 370 60 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="186" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2e6b41">id 1~25,000: 새 키로 다시 씀</text>
   <text x="516" y="88" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#c07f18">id 25,001~50,000: 아직 옛 키</text>
-  <text x="186" y="122" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">그 사람의 행 3개</text>
-  <text x="516" y="122" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">그 사람의 행 2개</text>
+  <text x="186" y="122" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">찾는 번호가 든 3행</text>
+  <text x="516" y="122" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">찾는 번호가 든 2행</text>
   <text x="186" y="150" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">ssn_det = E_new(평문)</text>
   <text x="516" y="150" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">ssn_det = E_old(평문)</text>
   <text x="186" y="178" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">ssn_gcm = [키 2][IV][...]</text>
   <text x="516" y="178" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">ssn_gcm = [키 1][IV][...]</text>
   <path d="M120 250 C 140 236, 160 224, 180 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr61)"/>
-  <text x="40" y="270" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">① findBy(새 키 암호문) = 3행</text>
+  <text x="40" y="270" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">① 평문 입력 → 새 키로 암호화 → 3행</text>
   <path d="M420 250 C 360 236, 300 226, 250 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-dasharray="8 8" stroke-linecap="round" marker-end="url(#arr61)"/>
   <path d="M470 250 C 480 238, 495 226, 505 212" fill="none" stroke="#3d3a34" stroke-width="2" stroke-dasharray="8 8" stroke-linecap="round" marker-end="url(#arr61)"/>
-  <text x="380" y="270" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">① IN(새, 옛) = 5행</text>
-  <text x="350" y="314" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">= ②는 키 번호로 복호화, ① ③은 두 키로 조회</text>
+  <text x="380" y="270" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41">① JDBC IN(두 암호문) → 5행</text>
+  <text x="350" y="314" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">②는 키 번호에 맞춰 복호화하고, ①과 ③은 두 키로 조회한다</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 5. 결정적 암호화와 인덱스 키 회전 중에는 두 키의 검색 값을 함께 조회해야 해요</div>
+<div class="obsv-figcap">그림 5. 결정적 암호화 키나 블라인드 인덱스 키를 바꿀 때는 옛 키와 새 키로 만든 값을 모두 찾아야 해요</div>
 
-<p>②는 암호문 맨 앞 1바이트에 키 번호를 넣고 그 번호로 복호화 키를 골랐어요. 옛 키와 새 키를 모두 보유한 상태에서는 절반을 옮긴 시점에도 5만 행을 복호화했고, 정답 5행을 찾았어요. 이 구현은 행을 읽거나 고칠 때 순차적으로 전환할 수도 있지만, 전환이 끝날 때까지 옛 키가 필요해요. 실제 회전 일정은 키 교체 사유와 정책에 맞춰 정해야 해요. ③은 암호화 키와 인덱스 키를 따로 바꿀 수 있어요. 암호화 키만 바꾸고 인덱스를 유지하면 검색 값은 그대로지만, 인덱스 키를 바꿀 때는 전환 중인 두 인덱스 값을 함께 조회해야 해요. ①도 옛 키와 새 키로 만든 검색 값을 함께 다뤄야 누락을 막을 수 있어요.</p>
+<p>②에선 암호문 맨 앞 1바이트에 적어 둔 키 번호로 행마다 맞는 복호화 키를 골랐어요. 다만 로그에 5만 행이라고 찍힌 것만으로는 모두 복호화했는지 알 수 없어요. <a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/stream/Stream.html#count()">Java 25의 Stream.count() 설명</a>을 보면 행 수를 미리 알 때는 중간에 넣은 복호화 작업을 건너뛸 수 있어요. 그래서 여기서는 <code>truthCount</code>가 각 행을 복호화해 번호를 비교한 결과를 봤어요.</p>
 
-<h2>7. 조회 빈도와 후보 행 수로 비교하기</h2>
+<p>②는 읽거나 수정할 때마다 조금씩 옮기는 방법도 있지만 마지막 행을 옮길 때까지 옛 키가 필요해요. 키를 바꾸는 이유와 보관 정책을 보고 전환 일정을 잡아야 해요.</p>
 
-<p>앞서 다룬 레거시 테이블에서는 등치 조회가 필요한 컬럼에 결정적 방식을, 그런 조회가 없는 컬럼에 랜덤 IV를 선택했어요(<a href="https://dding-shark.tistory.com/570">3편</a>). 당시 선택의 배경은 남아 있는 조회의 차이였어요. 이번 실습 결과를 적용할 때도 값으로 검색해야 하는지, 얼마나 자주 조회하는지, 후보가 몇 행인지부터 확인하고 빈도 노출과 키 관리 요구를 함께 비교해야 해요.</p>
+<p>③에선 번호를 암호화하는 키만 바꾸면 검색용 값은 그대로예요. 검색용 키까지 바꿀 때는 ①에서처럼 두 키로 만든 값을 함께 찾아야 누락을 막을 수 있어요.</p>
 
-<div class="obsv-code">                       ① 결정적          ② 랜덤 IV + 앱 필터      ③ 랜덤 IV + 블라인드 인덱스
-등치 조회 (findBy)      그대로 된다        0행 (조용히 틀림)        인덱스 값으로 된다
-인덱스                  탄다 (ref)         못 쓴다 (전 행 ALL)      탄다 (ref)
-p50, 10만 행            0.7ms 안팎         270ms 안팎 (JPA)         0.5ms 안팎
-키 없이 보이는 빈도      평문과 같다        없다                     평문과 같다 (자르면 꼬리만 흐림)
-키 회전 중 조회          IN(새, 옛) 필요    영향 없음                인덱스 키 회전 때만 IN 필요
-LIKE / 부분 검색        안 된다 (0행)      앱에서만                 안 된다
-코드 변경               컨버터만           조회마다 필터            컬럼 하나 + 호출부 HMAC</div>
+<h2>7. 자주 찾는 값인지, 먼저 후보를 줄일 수 있는지부터 살펴봐요</h2>
 
-<p>실습의 세 구성은 암호문에 SQL LIKE를 적용해 평문 부분 검색을 할 수 없어요. 뒷자리 네 개로 찾아야 한다면 해당 부분값에 대한 블라인드 인덱스를 따로 두는 방법을 검토할 수 있어요. 대신 뒷자리가 같은 행이 드러나므로 추가 노출을 평가해야 해요. 여러 길이의 접두어를 검색하려면 각 부분값의 인덱스가 필요해 저장 공간과 관리 비용도 늘어요. 다른 조건으로 후보를 줄인 뒤 ②로 비교하는 방법과 함께 검토할 수 있어요.</p>
+<p><a href="https://dding-shark.tistory.com/570">3편</a>에서 다룬 기존 테이블에선 값이 같은 행을 찾아야 하는 컬럼에 결정적 암호화를 쓰고 나머지에는 랜덤 IV를 썼어요. 당시엔 기존 조회를 유지해야 했어요.</p>
+
+<p>이번 실습처럼 여러 방식을 비교할 수 있다면 날짜나 지점으로 범위를 좁힌 뒤 몇 행이나 남는지부터 세어 보세요. 가끔 수백 행을 비교한다면 ②를 검토할 수 있어요. 번호로 자주 찾아야 한다면 ①과 ③에서 같은 값의 반복이 드러나도 괜찮은지, 검색과 복호화 권한을 나눠야 하는지도 살펴봐야 해요.</p>
+
+<div class="obsv-code">10만 행에서 조회한 결과 · 실습 3회의 p50 범위
+조회 방식                         실행 계획    결과             p50
+① findBySsnDet                    ref          일치한 행        0.69~0.76ms
+② findBySsnGcm                    ref          0행              0.45~0.59ms
+② findAll 후 앱에서 비교           ALL          일치한 행        266.86~290.77ms
+③ findBySsnBidx                   ref          일치한 행        0.45~0.75ms
+
+5만 행 중 절반을 옮겼을 때의 조회 조건
+① 두 버전의 암호문으로 조회. JDBC에서 IN으로 5행 확인
+② 두 키를 모두 유지하고 행에 적힌 키 번호로 복호화
+③ 검색 키 두 버전으로 조회. 새 값으로 3행, 옛 값으로 2행 확인</div>
+
+<p>위 표의 ②는 두 조회를 구분해서 봐야 해요. <code>findBySsnGcm</code>은 인덱스를 썼지만(<code>ref</code>) 0행이 나왔어요. 반면 <code>findAll</code>로 10만 행을 조건 없이 모두 읽고(<code>ALL</code>) 앱에서 번호를 비교해 5행을 찾는 데는 약 270ms가 걸렸어요.</p>
+
+<p>세 방식 모두 암호문에 <code>LIKE</code>를 걸어 평문의 일부를 찾을 수는 없어요. 뒷자리 네 개로 검색해야 한다면 그 네 자리에만 블라인드 인덱스를 따로 둘 수 있어요. 그러면 어느 행끼리 뒷자리가 같은지도 드러나요. 앞자리를 여러 길이로 검색하려면 길이마다 인덱스를 만들어 관리해야 하니 저장 공간도 더 들어요. 다른 조건으로 후보를 좁혀서 앱에서 비교할 때와 비용을 견줘 보세요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 적용 전에 확인할 것</div>
   &bull; 암호화 컨버터가 붙은 필드를 쓰는 <code>findBy</code>, <code>@Query</code>, <code>StartingWith</code>/<code>Containing</code>을 먼저 확인해요. 실습과 같은 랜덤 IV 등치 조회에서는 기대한 행을 찾지 못할 수 있어요<br>
-  &bull; 테스트에서 조회 행 수를 정답과 비교해요. 예외 발생 여부와 EXPLAIN만으로는 결과의 정확성을 확인할 수 없어요<br>
-  &bull; ③을 검토한다면 인덱스 키를 암호화 키와 분리해 보호하고, HMAC 전에 정규화 규칙을 정해요. 인덱스 컬럼에는 컨버터를 붙이지 않아요. 후보를 열거할 수 있는 값은 키 스트레칭의 비용도 비교해요<br>
+  &bull; 실습에서는 조회한 행 수를 대조했어요. 한 행이 빠지고 다른 행이 섞이면 건수는 같을 수 있어요. 운영 전에는 같은 시점의 데이터를 기준으로 평문으로 찾은 행과 실제 조회한 행의 ID 집합까지 비교해 보세요<br>
+  &bull; ③을 검토한다면 인덱스 키를 암호화 키와 분리해 보호하고, HMAC 전에 정규화 규칙을 정해요. 인덱스 컬럼에는 컨버터를 붙이지 않아요. 가능한 값을 하나씩 나열할 수 있다면 키 스트레칭을 쓸 때와 쓰지 않을 때의 계산 비용도 비교해요<br>
   &bull; ①에는 AES-SIV처럼 결정적 암호화를 제공하는 방식을 사용해요. GCM의 IV를 고정하면 안 돼요. 같은 값의 반복 정도는 <code>GROUP BY</code>로 확인해요<br>
   &bull; ②는 복호화할 후보 행 수와 조회 빈도를 함께 살펴봐요. 다른 조건으로 후보를 줄일 수 있는지도 확인해요<br>
-  &bull; ①과 ③의 인덱스 키를 회전할 때는 옛 키와 새 키의 검색 값을 함께 조회할 계획을 세워요. ①은 컨버터가 인자를 다시 변환하지 않도록 조회 경로도 확인해야 해요
+  &bull; ①의 암호화 키나 ③의 검색용 키를 바꿀 때는 전환 도중에도 두 키로 조회한 결과에 빠진 행이 없는지 확인해요. ①에선 미리 만든 암호문이 컨버터를 다시 거치는지도 살펴봐요
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 조회 방식별 확인 결과</div>
-  JPA는 변환이 걸린 속성과 비교하는 인자도 컨버터에 전달해요. 실습의 랜덤 IV 컬럼은 <code>findBy</code>가 0행을 반환했고, LIKE도 <code>%</code>까지 암호화돼 기대한 행을 찾지 못했어요.<br><br>
-  결정적 암호화와 블라인드 인덱스는 빠른 등치 조회가 가능했지만 빈도 분포가 드러났어요. 전 행을 복호화해 비교하면 정답을 찾는 대신 조회 시간이 1만 행 28ms에서 10만 행 270ms 안팎으로 늘었어요. 인덱스를 12비트로 줄여도 가장 흔한 값의 빈도는 충분히 감춰지지 않았어요.<br><br>
-  결정적 키나 인덱스 키를 회전하는 동안에는 두 키의 검색 값을 함께 조회해야 누락을 막을 수 있었어요. 이 수치는 가짜 데이터와 실습 환경에서 측정한 결과이며, 실제 선택에는 후보 행 수·조회 빈도와 함께 빈도 노출 및 키 관리 요구를 반영해야 해요.
+  5행이 있어도 <code>findBySsnGcm</code>은 0행을 돌려줬어요. 검색할 번호까지 새 IV로 암호화했거든요. 결정적 암호문으로는 5행을 찾았지만 앞자리로 검색하자 <code>%</code>까지 암호화돼 707행 중 한 행도 찾지 못했어요.<br><br>
+  결정적 암호화와 블라인드 인덱스는 같은 번호를 빨리 찾을 수 있는 대신 몇 번 나왔는지도 드러나요. 인덱스를 12비트로 줄이면 서로 다른 번호가 섞여서 후보를 복호화한 뒤 다시 비교해야 해요. 앱에서 전부 복호화해 비교하니 조회 시간은 1만 행에서 약 28ms, 10만 행에서 약 270ms였어요.<br><br>
+  실습에서 ①과 ③은 전체 행의 절반을 새 키로 옮긴 뒤 새 키로만 조회하니 5행 중 3행이 나왔어요. ①의 암호화 키나 ③의 검색용 키를 바꾸기 전, 바꾸는 도중, 다 바꾼 뒤에 각각 기존 데이터까지 빠짐없이 찾는지 확인해 보세요.<br><br>다음 <a href="https://dding-shark.tistory.com/671">7편</a>에서는 개인정보가 로그에 남는 다섯 경로와 경로별로 어디까지 가릴 수 있는지 살펴봐요.
 </div>
 
 </div>
