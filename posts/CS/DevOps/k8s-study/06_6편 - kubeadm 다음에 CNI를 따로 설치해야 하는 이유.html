@@ -3,7 +3,7 @@
   tistory-sketch-post 스타일 · 단일 HTML
   스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
 ============================================================ -->
-<!-- lead: kubeadm init은 성공했는데 출력에는 파드 네트워크를 직접 설치하라는 안내가 남아 있었어요. CNI로 왜 Calico를 골랐는지, NIC가 둘인 VM 노드에서 설정 두 곳을 왜 바꿨는지 적고, NetworkPolicy로 요청이 정말 막히는지도 확인했어요. -->
+<!-- lead: kubeadm init이 성공했는데 왜 파드 네트워크를 또 설치하라고 할까요? 가상 머신 네 대에 Calico를 설치하고, 서로 다른 노드에 있는 파드끼리 어느 주소로 통신하는지 확인했어요. -->
 <!-- tags: Calico, CNI 플러그인, NetworkPolicy, IP_AUTODETECTION_METHOD, IPIP -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -85,9 +85,10 @@
   8편. 쿠버네티스에서 관측성(옵저버빌리티)이 필요한 이유
 </div>
 
-<p>kubeadm init의 출력을 따라 내려가다 보니 기다리던 대로 컨트롤 플레인이 다 떴다는 문장이 나왔어요(<code style="font-family:Menlo,monospace;font-size:14px;">Your Kubernetes control-plane has initialized successfully!</code>). 그런데 열두 줄을 더 내려가니 이제 클러스터에 파드 네트워크를 배포하라는 안내가 있었어요(<code style="font-family:Menlo,monospace;font-size:14px;">You should now deploy a pod network to the cluster.</code>).</p>
-<p>성공했다는 메시지가 나왔는데도 할 일이 하나 남아 있었던 거예요. kubeadm이 API 서버와 etcd, 인증서까지는 만들어 주지만 파드에 IP를 주거나 다른 노드의 파드까지 가는 경로를 만들지는 않아요. 그 일을 맡을 프로그램은 클러스터를 만드는 사람이 골라서 따로 설치해야 하는데, 저는 Calico v3.33.0을 골랐어요.</p>
-<p>실습 클러스터는 Mac에서 Lima로 VM 4대(마스터 1대, 워커 3대)를 띄우고 kubeadm으로 묶어서 만들었어요. 그런데 VM 네트워크가 Calico 설치 파일에 예시로 적힌 파드 IP 대역 안에 들어가는 데다 VM마다 NIC(네트워크 인터페이스)도 둘이라서, 그대로 두면 문제가 될 수 있는 설정이 두 곳 있었어요. 이 글에서는 Calico를 왜 골랐고 그 두 곳을 어떻게 바꿨는지 먼저 이야기하고, 그 결과를 패킷 경로와 정책 실험으로 확인해 볼게요.</p>
+<p><a href="https://dding-shark.tistory.com/711">5편</a>에서 클러스터를 관리할 컴퓨터(마스터 노드)에 접속해 <code>kubeadm init</code>을 실행했어요. 출력을 보면 CoreDNS와 kube-proxy를 차례로 등록한 뒤 성공 메시지가 나와요. CoreDNS는 클러스터 안에서 서비스 이름을 IP 주소로 바꿔 주는 프로그램이에요. 그런데 성공 메시지에서 열두 줄을 더 내려가면 파드 네트워크를 설치하라는 안내가 나와요. 쿠버네티스에서는 컨테이너를 하나 이상 묶어 파드라는 단위로 실행해요. 아직 CoreDNS 파드도 뜰 수 없는데, 무엇에 성공했다는 걸까요?</p>
+<p>성공 메시지는 kubeadm이 클러스터를 관리하는 컨트롤 플레인을 초기화했다는 뜻이에요. kubeadm은 인증서를 만들고 <a href="https://kubernetes.io/docs/concepts/architecture/">API 서버와 etcd</a>를 띄워요. 파드를 만들거나 목록을 조회할 때 요청을 받는 곳이 API 서버예요. API 서버는 클러스터 상태를 etcd에 저장해요.</p>
+<p>파드에 IP를 나눠 주고 서로 다른 노드의 파드끼리 통신할 수 있게 해 주는 일은 네트워크 플러그인이 맡아요. 어떤 플러그인을 쓸지는 클러스터를 만드는 사람이 직접 정해요. 컨테이너 런타임은 파드를 만들 때 이 플러그인을 불러요. 이때 런타임과 플러그인이 어떤 정보를 어떻게 주고받을지 정한 규격을 CNI(Container Network Interface)라고 해요.</p>
+<p>저는 Mac에서 Lima로 가상 머신(VM) 4대를 띄워 마스터 1대와 워커 3대로 썼어요. 쿠버네티스 v1.37.2에 CNI 플러그인으로 Calico v3.33.0을 설치했는데, VM마다 네트워크 인터페이스(NIC)가 둘이었어요. 두 주소 중 하나로만 VM끼리 통신할 수 있어서 Calico가 어느 주소로 패킷을 보낼지가 중요했어요.</p>
 <p><b>이 글에서 다룰 것</b><br>
 &middot; 파드 네트워크가 없으면 클러스터에서 무엇이 안 될까?<br>
 &middot; 강의 실습용으로 Flannel·Calico·Cilium 중에서 왜 Calico를 골랐을까?<br>
@@ -106,26 +107,26 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
   https://kubernetes.io/docs/concepts/cluster-administration/addons/</div>
 <p>&rarr; 컨트롤 플레인 초기화는 성공했고, 파드 네트워크는 안내된 목록에서 하나를 골라 kubectl apply로 직접 설치하라고 나와요.</p>
 
-<p>파드 네트워크가 없으면 무엇이 안 되는지부터 볼게요. kubeadm 문서에는 파드끼리 통신하려면 CNI 기반 파드 네트워크 애드온을 반드시 배포해야 한다고 나와요. <span class="obsv-mark">네트워크를 설치하기 전에는 클러스터 DNS(CoreDNS)도 뜨지 않는다</span>고 하고요. CoreDNS는 서비스 이름을 IP로 바꿔 주는 프로그램이라서 이게 없으면 서비스 이름으로 다른 파드를 찾는 일부터 막혀요. 문서대로라면 1편에서 본 coredns 파드 두 개도 Calico를 설치한 뒤에야 뜰 수 있었던 거예요.</p>
+<p><a href="https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/#pod-network">kubeadm 설치 안내</a>를 보면 <span class="obsv-mark">파드 네트워크를 설치해야 CoreDNS 파드도 실행돼요.</span> API 서버와 etcd도 각각 파드로 뜨는데 어떻게 먼저 실행됐을까요? <a href="https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/#generate-static-pod-manifests-for-control-plane-components">kubeadm 구현 문서</a>를 보면 kubeadm은 컨트롤 플레인의 정적 파드에 <code>hostNetwork: true</code>를 설정해요. 노드마다 파드의 컨테이너를 실행하고 상태를 살피는 kubelet이 있어요. kubelet은 kubeadm이 노드에 남긴 설정 파일을 읽고 이 파드들을 직접 띄워요. 이때 노드의 네트워크를 그대로 쓰니까 파드 네트워크가 없어도 돼요. 반면 CoreDNS는 kubeadm이 등록해 둬도 플러그인이 파드에 별도로 네트워크를 연결해 줘야 해요. 1편에서 coredns 파드 두 개를 확인한 건 Calico를 설치한 뒤였어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: CNI (Container Network Interface)</div>
   파드를 만들 때 네트워크를 어떻게 붙일지 정해 둔 규격이에요. 컨테이너를 실행하는 컨테이너 런타임(이 클러스터에서는 containerd)은 파드에 IP를 주고 경로를 잡을 때 이 규격을 따르는 플러그인을 불러 써요. Calico·Flannel·Cilium이 모두 이 규격에 맞춰 만든 프로그램이라 "CNI 플러그인"이라고 불러요. 4편에서 containerd 설정에 CNI 플러그인 경로를 넣어 둔 것도 그래서예요.
 </div>
-<p>파드 네트워크가 지켜야 할 조건도 문서에 정해져 있어요. 쿠버네티스 네트워크 모델에서는 모든 파드가 클러스터 전체에서 겹치지 않는 IP를 하나씩 받고, 같은 노드에 있든 다른 노드에 있든 프록시나 주소 변환(NAT) 없이 서로 직접 통신할 수 있어야 해요. 그런데 이 모델에서 쿠버네티스가 직접 구현하는 건 일부뿐이에요. 문서를 보면 파드 네트워크는 "파드 네트워크 구현체"가 맡고, 리눅스에서는 컨테이너 런타임 대부분이 CNI를 거쳐 그 구현체를 쓴다고 해요.</p>
-<p>그래서 이 클러스터에서는 CNI 플러그인에 세 가지 일을 맡겼어요. 파드에 IP를 주고, 다른 노드에 있는 파드까지 가는 경로를 만들고, NetworkPolicy를 집행하는 일이에요. 앞의 두 가지는 네트워크 모델에 정해져 있으니 어떤 CNI 플러그인이든 해야 하지만 NetworkPolicy는 달라요. kubeadm 문서에는 CNI로 파드 네트워크를 만들어 주는 외부 프로젝트가 여럿 있고 그중 일부가 NetworkPolicy도 지원한다고 나와요. CNI 플러그인이라고 해서 다 정책을 집행해 주지는 않아요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/services-networking/">쿠버네티스 네트워크 모델</a>에서 파드는 클러스터 안에서 서로 겹치지 않는 IP를 받아요. 통신을 막는 정책이 없다면 노드가 달라도 중간에 프록시를 거치거나 주소를 바꾸지 않고(NAT 없이) 상대 파드의 IP로 직접 통신할 수 있어야 해요.</p>
+<p>그렇다면 파드끼리 통신할 수 있게 해 주는 플러그인을 설치하면 특정 파드로 가는 요청을 막을 수도 있을까요? 그건 플러그인마다 달라요. 저는 파드에 IP를 나눠 주고 경로를 잡는 일과 함께, 어떤 연결을 허용할지 정한 NetworkPolicy를 적용하는 일도 Calico에 맡겼어요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: NetworkPolicy</div>
-  파드로 들어오거나(Ingress) 파드에서 나가는(Egress) 트래픽 중에 무엇을 허용할지 라벨을 기준으로 적어 두는 쿠버네티스 오브젝트예요. 네임스페이스에 정책이 하나도 없으면 모든 트래픽이 허용돼요. 적어 둔 규칙을 실제로 집행하는 건 쿠버네티스가 아니라 네트워크 플러그인이에요.
+  파드에 붙인 라벨로 정책을 적용할 대상을 고른 뒤, 들어오는 연결(Ingress)과 나가는 연결(Egress) 중 어떤 연결을 허용할지 정해요. 클러스터 안에서 파드나 서비스 같은 자원을 나눠 관리하는 단위를 네임스페이스라고 해요. 네임스페이스에 NetworkPolicy가 없으면 그 안의 파드는 이 정책의 제약 없이 통신할 수 있어요. 정책을 만들어도 실제로 연결을 막으려면 <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">쿠버네티스의 NetworkPolicy 문서</a>에 나온 대로 정책을 지원하는 플러그인이 필요해요.
 </div>
-<p>kubeadm이 CNI 플러그인을 알아서 골라 주지 않는 이유도 문서에 있어요. kubeadm은 특정 CNI에 묶이지 않도록 만들어졌고, 한 클러스터에는 파드 네트워크를 하나만 설치할 수 있어요. 그래서 설치 스크립트를 짤 때도 마스터에서 할 일을 두 단계로 나눴어요. 먼저 kubeadm init으로 컨트롤 플레인을 만들고, 이어서 Calico 매니페스트(만들 오브젝트를 적어 둔 YAML 파일)를 내려받아 설정 두 곳을 고친 뒤 kubectl apply로 적용해요.</p>
-<p>워커는 그다음에 조인해요. Calico가 노드마다 띄우는 파드가 calico-node인데, DaemonSet(노드마다 파드를 하나씩 띄우는 리소스)으로 설치되기 때문에 나중에 조인한 워커에도 저절로 하나씩 떠요. <span class="obsv-mark">1편의 kube-system 목록에 calico-node가 노드 수와 똑같이 4개 있었던 것도 이 때문이에요.</span></p>
+<p>kubeadm은 특정 플러그인을 전제로 삼지 않아요. 클러스터에 쓸 파드 네트워크를 하나 골라 설치하면 돼요. 마스터에서 제 설치 스크립트를 실행하면 <code>kubeadm init</code>을 마치고 kubectl로 클러스터에 접속할 수 있게 설정한 뒤 Calico 매니페스트를 받아요. 매니페스트는 클러스터에 무엇을 만들지 적어 둔 YAML 파일이에요. 이 파일에서 3절의 두 설정을 고친 뒤 클러스터에 적용해요.</p>
+<p>그다음에 워커를 클러스터에 추가해요. 노드마다 파드를 하나씩 띄우는 DaemonSet으로 calico-node를 설치해 뒀으니 워커가 합류할 때마다 그 노드에도 파드가 떠요. <span class="obsv-mark">1편의 kube-system 목록에 calico-node가 노드 수와 같은 4개였던 이유예요.</span></p>
 
-<h2>2. Flannel·Calico·Cilium 중 Calico를 고른 이유</h2>
+<h2>2. 정책은 Calico에 맡기고 서비스는 kube-proxy로 처리한다</h2>
 
-<p>후보는 Flannel, Calico, Cilium 세 개였어요. 셋 다 CNI 플러그인이라 파드에 IP를 주고 노드 사이 경로를 만드는 일은 똑같이 해 줘요. 차이는 NetworkPolicy를 집행하는지, 서비스 트래픽까지 맡는지에서 나요. 각 프로젝트의 공식 문서에서 이 글에 필요한 부분만 찾아봤어요.</p>
-<p><b>Flannel</b>은 README 첫 문장에 쿠버네티스용 L3 네트워크를 간단하고 쉽게 구성하는 방법이라고 소개돼 있어요. 설치할 때는 릴리스에 첨부된 매니페스트 하나를 kubectl apply로 적용하면 돼요. 다만 README를 보면 flanneld 바이너리가 NetworkPolicy를 직접 집행하지는 않아요. 정책이 필요하면 두 가지 방법이 있다고 해요. Helm 차트의 <code style="font-family:Menlo,monospace;font-size:14px;">netpol.enabled</code> 옵션으로 쿠버네티스 SIG의 network policy 컨트롤러를 함께 띄우거나, 연결은 Flannel에 맡기고 정책은 Calico 같은 다른 프로젝트에 맡기면 돼요.</p>
-<p><b>Calico</b>는 NetworkPolicy를 집행하는 네트워크 플러그인이에요. 노드 사이로 트래픽을 보낼 때는 파드 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내거나(캡슐화) 감싸지 않고 그대로 보낼 수 있어요. 감싸는 방식은 IPIP와 VXLAN 두 가지이고, 감싸지 않은 채 노드끼리 BGP라는 프로토콜로 경로 정보를 주고받게 할 수도 있어요. 문서에서는 일반적으로 캡슐화 없이 쓰기를 권하지만, 노드 네트워크에 파드 IP를 알려 주기 어려운 환경이라면 캡슐화가 도움이 된다고 해요. 설치는 매니페스트 하나를 받아서 apply하는 방법으로도 할 수 있어요.</p>
-<p><b>Cilium</b>은 리눅스 커널 기술인 eBPF를 바탕으로 만들어졌어요. NetworkPolicy를 L3(IP 계층)부터 L7(HTTP 같은 애플리케이션 계층)까지 집행하고, Hubble이라는 네트워크·보안 관측 플랫폼도 있어요. 쿠버네티스 기본 구성에서는 서비스 트래픽을 노드마다 떠 있는 kube-proxy가 처리하는데, Cilium에는 kube-proxy를 완전히 대체하는 설정이 있어서 이 일까지 직접 맡을 수 있어요. 문서를 보면 Helm 기본값(<code style="font-family:Menlo,monospace;font-size:14px;">kubeProxyReplacement=false</code>)에서도 클러스터 안에서 ClusterIP(서비스에 붙는 내부 주소)로 보낸 트래픽은 Cilium이 패킷 단위로 분산한다고 해요.</p>
+<p>강의에 NetworkPolicy 실습이 나와도 프로그램을 더 설치하지 않고 따라 하고 싶었어요. 또 서비스로 들어온 요청을 어느 파드에 보낼지 kube-proxy가 정하는 과정도 그대로 보고 싶었어요. 매니페스트 하나로 설치할 수 있는지도 봤어요. 이 세 가지를 기준으로 Flannel, Calico, Cilium의 문서를 비교했어요.</p>
+<p><b>Flannel</b>은 배포 파일 하나로 노드 사이에 IP 패킷을 주고받을 수 있게 해 줘요. 다만 <a href="https://github.com/flannel-io/flannel#readme">Flannel 설치 안내</a>를 보면 flanneld 자체는 NetworkPolicy를 적용하지 않아요. 설치 도구인 Helm에서 <code>netpol.enabled</code>를 켜서 정책을 처리하는 컨트롤러를 함께 띄우거나, 정책은 Calico 같은 다른 프로그램에 맡겨야 해요.</p>
+<p><b>Calico</b>는 매니페스트 하나로 설치할 수 있고 NetworkPolicy도 지원해요. <a href="https://docs.tigera.io/calico/latest/networking/configuring/vxlan-ipip">노드 사이에 패킷을 보내는 방법</a>도 고를 수 있어요. 노드가 BGP라는 프로토콜로 경로를 주고받고 파드 패킷을 그대로 보내도 돼요. 노드 사이의 네트워크 장비에 파드 IP로 가는 경로를 설정하기 어렵다면 IPIP나 VXLAN을 쓸 수 있어요. 이때는 파드 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내요. 이걸 캡슐화라고 해요.</p>
+<p><b>Cilium</b>은 리눅스 커널에서 패킷을 처리하는 eBPF를 써요. IP 주소를 보는 L3부터 HTTP 요청을 보는 L7까지 정책을 정할 수 있고, Hubble로 트래픽을 살펴볼 수도 있어요. 여기서 눈여겨본 건 <a href="https://docs.cilium.io/en/stable/network/kubernetes/kubeproxy-free/">kube-proxy 대체 설정</a>이에요. kube-proxy를 완전히 대체하지 않는 Helm 기본 설정(<code style="overflow-wrap:anywhere">kubeProxyReplacement=false</code>)에서도 서비스의 클러스터 내부 주소(ClusterIP)로 보낸 요청은 Cilium이 클러스터 안에서 패킷 단위로 분산해요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: eBPF</div>
   보안·관측·네트워크 제어 로직을 리눅스 커널에 동적으로 넣어 쓰는 기술이에요(Cilium 문서의 설명). Cilium은 이 기술을 써서 kube-proxy가 iptables(리눅스의 패킷 처리 규칙)로 하던 서비스 처리까지 대신할 수 있어요.
@@ -157,7 +158,7 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 <text x="405" y="173" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">집행해요</text>
 <text x="405" y="197" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">플러그인 하나로</text>
 <text x="595" y="173" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">집행해요</text>
-<text x="595" y="197" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">L3부터 L7까지</text>
+<text x="595" y="197" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">L7은 Cilium 전용 정책</text>
 </g>
 <g class="fm-3">
 <text x="350" y="381" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">초록 칸: 이번 실습에서 바라던 조건에 맞는 칸</text>
@@ -185,28 +186,25 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 <g class="k8s06a-end">
 <path d="M318 96 C 375 93, 440 97, 493 95 C 496 170, 492 270, 494 351 C 440 353, 375 350, 317 352 C 316 270, 319 170, 318 96 Z" fill="none" stroke="#4a7fb5" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="443" y="127" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#4a7fb5" text-anchor="middle">✔</text>
-<text x="350" y="409" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= 둘 다 맞는 건 Calico: 정책도 집행하고, 서비스 처리는 기본 구성 그대로</text>
+<text x="350" y="409" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= Calico로 정책을 적용하고 서비스 처리는 kube-proxy에 맡겼어요</text>
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 1. 파드 IP와 노드 간 경로는 셋 다 만들어 주고, 정책 집행과 서비스 처리에서 차이가 나요.</div>
+<div class="obsv-figcap">그림 1. 세 플러그인 모두 파드에 IP를 할당하고 노드 사이에 경로를 만들어요. 네트워크 정책을 적용하고 서비스 요청을 처리하는 방식은 서로 달라요.</div>
 
-<p>제가 Calico를 고른 이유는 세 가지예요. 모두 강의를 따라 하는 실습 클러스터라서 중요했던 점이고, 다른 두 플러그인이 모자라서 뺀 건 아니에요.</p>
-<p>첫째, 강의에 NetworkPolicy 실습이 나와도 클러스터에 뭘 더 붙이지 않고 그대로 따라 할 수 있었으면 했어요. Flannel로 똑같이 하려면 README에 나온 대로 정책 컨트롤러나 다른 프로젝트를 함께 붙여야 하는데, 실습 클러스터에는 구성 요소를 하나라도 적게 두고 싶었어요.</p>
-<p>둘째, kube-proxy와 iptables가 서비스를 처리하는 기본 구성을 그대로 보고 싶었어요. 2편에서 Service를 하나 만들었더니 worker3의 iptables에 그 서비스의 규칙이 생겼고, kube-proxy 로그에는 <code style="font-family:Menlo,monospace;font-size:14px;">"Using iptables Proxier"</code>가 찍혀 있었어요. Cilium은 이 일을 eBPF로 옮겨서 처리하는데, 저는 쿠버네티스의 기본 동작부터 익히려던 참이라 그 방식은 다음 단계로 미뤘어요.</p>
-<p>셋째, 매니페스트 하나로 설치할 수 있어요. 이건 Flannel도 마찬가지라 Calico만의 장점은 아니에요. 다만 Calico는 앞의 두 조건을 만족하면서 설치 스크립트에도 curl 한 줄과 sed 몇 줄로 넣을 수 있었어요. <span class="obsv-mark">정책 집행은 플러그인 하나로 끝내고 서비스 처리는 쿠버네티스 기본 그대로 두고 싶었으니 이 실습에는 Calico가 맞았어요.</span></p>
+<p><span class="obsv-mark">저는 정책을 처리할 프로그램을 따로 설치할 필요가 없고 kube-proxy가 서비스를 처리하는 과정도 그대로 볼 수 있어서 Calico를 골랐어요.</span> <a href="https://dding-shark.tistory.com/708">2편</a>에서 Service를 하나 만들었더니 worker3의 iptables에 그 서비스의 규칙이 생겼고, kube-proxy 로그에는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">"Using iptables Proxier"</code>가 찍혀 있었어요. 저는 이 규칙을 먼저 익히고 eBPF로 처리하는 방식은 나중에 보기로 했어요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: Calico 문서에서는 새 클러스터에 operator를 권해요</div>
-  이 글에서는 매니페스트로 설치했지만 운영 클러스터를 만든다면 operator 쪽 문서부터 보는 게 맞아요. Calico 설치 문서에서도 새 클러스터에는 operator를 권하는데, operator를 쓰면 클러스터 규모에 맞게 설정을 잡아 줘요. 매니페스트 방식은 업그레이드 호환을 위해 유지한다고 적혀 있고, 제가 쓴 calico.yaml은 그중 노드 50대 이하용이에요. 이 실습에서는 노드가 4대인 데다 파일 하나로 설치를 끝내고 싶어서 매니페스트 방식을 골랐어요.
+  <div class="obsv-ct">💡 Calico 문서에서는 새 클러스터에 오퍼레이터로 설치하길 권해요</div>
+  <a href="https://docs.tigera.io/calico/latest/getting-started/kubernetes/self-managed-onprem/onpremises">Calico 설치 문서</a>를 보면 오퍼레이터(operator)가 클러스터 규모에 맞게 설정을 관리해 줘요. 기존 설치를 업그레이드할 수 있도록 매니페스트 방식도 남겨 뒀어요. 저는 노드 4대에 파일 하나로 설치하려고 50대 이하용 calico.yaml을 썼어요. 설치 스크립트에 curl 한 줄과 sed 몇 줄을 넣어 파일을 내려받고 설정을 바꿀 수 있었어요.
 </div>
 
-<h2>3. 기본값을 그대로 두면 문제가 될 수 있는 두 곳</h2>
+<h2>3. 파드 대역은 kubeadm과 맞추고 노드 IP는 eth0 주소를 쓴다</h2>
 
-<p>매니페스트를 받은 그대로 apply하지 않고 두 곳을 고쳤어요. 하나는 파드에 나눠 줄 IP 대역이고, 다른 하나는 노드 IP를 감지하는 방법이에요. 둘 다 그대로 두면 이 클러스터의 노드 네트워크와 맞지 않을 수 있었어요.</p>
+<p>파드에 나눠 줄 주소는 노드가 쓰는 주소와 겹치면 안 돼요. 반면 다른 노드로 패킷을 보낼 때는 그 노드에 실제로 닿는 주소가 필요해요. 그래서 매니페스트에서 파드 대역과 노드 IP를 고르는 방법을 따로 확인했어요.</p>
 <p>3편에서 만든 노드에는 NIC가 둘 있는데 어디까지 통하는지가 서로 달라요. eth0은 Lima user-v2 네트워크(192.168.104.0/24)에 붙어 있어서 VM끼리 통해요. lima1은 vzNAT 네트워크(192.168.64.0/24)에 붙어 있어서 Mac에서는 닿지만 VM끼리는 통하지 않아요.</p>
 
 <h3>파드 대역: 192.168.0.0/16 안에 VM 네트워크가 통째로 들어간다</h3>
-<p>v3.33.0 매니페스트를 열어 보면 파드 대역 설정은 주석 처리돼 있고 예시 값으로 192.168.0.0/16이 적혀 있어요. Calico 설치 문서에서도 이 단계는 "파드 CIDR로 192.168.0.0/16을 쓴다면 다음 단계로 넘어가라"는 문장으로 시작해요.</p>
+<p><a href="https://github.com/projectcalico/calico/blob/v3.33.0/manifests/calico.yaml">Calico v3.33.0 매니페스트</a>에 적힌 192.168.0.0/16은 주석 안에 있어요. 파드에 나눠 줄 주소 범위(파드 CIDR)를 어떻게 적는지 보여 주는 예시예요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 파드 CIDR (podSubnet)</div>
   CIDR은 주소 범위를 "시작 주소/고정 비트 수"로 적는 방법이에요. 10.244.0.0/16이라고 쓰면 앞 16비트(10.244)가 고정이니까 10.244로 시작하는 주소 65,536개를 가리켜요. 파드에 나눠 줄 IP 범위를 이렇게 적은 게 파드 CIDR이고, 이 클러스터에서는 kubeadm 설정의 podSubnet에 10.244.0.0/16을 넣었어요(5편).
@@ -222,19 +220,19 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 # no effect. This should fall within `--cluster-cidr`.
 # - name: CALICO_IPV4POOL_CIDR
 #   value: "192.168.0.0/16"</div>
-<p>&rarr; 노드 IP는 자동으로 감지하게 되어 있어요. 파드에 IP를 나눠 줄 풀(파드용 IP 대역)은 처음 시작할 때 하나도 없으면 만드는데, 설치한 뒤에는 대역을 바꿔도 효과가 없다고 해요. 마지막 두 줄은 주석이라 이대로는 적용되지 않아요.</p>
+<p>&rarr; 노드 IP는 자동으로 감지하게 되어 있어요. calico-node는 처음 실행될 때 파드에 나눠 줄 IP 풀(주소 대역)이 하나도 없으면 새로 만들어요. 주석을 보면 설치한 뒤에 이 설정값을 바꿔도 기존 풀은 그대로예요. 마지막 두 줄은 주석이라 이대로는 적용되지 않아요.</p>
 <p>192.168.0.0/16은 192.168로 시작하는 주소 전부라서 노드가 쓰는 두 네트워크 192.168.104.0/24와 192.168.64.0/24가 통째로 들어가요. kubeadm 문서에는 파드 네트워크가 호스트 네트워크와 겹치면 문제가 생기기 쉽다는 경고가 있어요. 겹친다면 다른 대역을 골라서 kubeadm init과 네트워크 플러그인 YAML 양쪽에 넣으라고 하고요. 그래서 주석을 풀고 값을 kubeadm의 podSubnet과 같은 10.244.0.0/16으로 바꿨어요.</p>
-<p>그런데 이 글을 쓰면서 Calico 문서를 다시 읽어 보니 제가 고친 이유는 절반만 맞았어요. 설치 스크립트에는 "기본값 192.168.0.0/16 은 VM 네트워크와 겹친다"고 적어 뒀는데, 이 변수를 비워 둔다고 꼭 192.168.0.0/16이 되는 건 아니었어요. calico-node 설정 문서를 보면 kubeadm이 클러스터 설정을 저장해 두는 kubeadm-config ConfigMap에 podSubnet이 있을 때는 그 값을 먼저 써요. 설치 문서에도 kubeadm으로 다른 파드 CIDR을 쓰고 있다면 Calico가 알아서 찾으니 고칠 게 없다고 나와요. 그러니까 이 클러스터에서는 매니페스트를 고치지 않아도 10.244.0.0/16이 잡혔을 가능성이 커요. 다만 고치지 않은 채로 설치해 보지는 않았어요.</p>
-<p>그래도 직접 적은 값은 그대로 뒀어요. <span class="obsv-mark">처음 설치할 때 한 번에 맞게 들어가야 하는 값이라서 감지에 맡기지 않고 kubeadm 설정과 똑같이 적어 두는 쪽을 골랐어요.</span> 파드 대역이 노드 네트워크와 실제로 겹치는 건 매니페스트의 주석만 풀고 예시 값을 그대로 뒀거나, 설치 문서에서 전제하는 대로 kubeadm의 파드 대역을 192.168.0.0/16으로 정했을 때예요.</p>
+<p>설치 스크립트에는 제가 “기본값 192.168.0.0/16 은 VM 네트워크와 겹친다”고 적어 뒀어요. 주소가 겹친다는 얘기는 맞지만 예시를 기본값으로 본 건 잘못이었어요. <a href="https://docs.tigera.io/calico/latest/reference/configure-calico-node">calico-node 설정 문서</a>를 다시 보니 이 변수를 비워 두면 calico-node가 먼저 kubeadm 설정에서 IPv4용 podSubnet을 찾아 써요. 쿠버네티스에서는 설정값을 이름과 짝지어 <a href="https://kubernetes.io/docs/concepts/configuration/configmap/">ConfigMap</a>에 저장할 수 있어요. kubeadm이 클러스터 설정을 저장해 둔 ConfigMap의 이름이 <code>kubeadm-config</code>예요.</p>
+<p>이 클러스터에서는 주석을 그대로 둬도 10.244.0.0/16을 썼을 가능성이 커요. 고치기 전에 설치해 보지는 않았어요. 반대로 주석만 풀고 예시 값을 그대로 쓰거나 kubeadm의 <code>podSubnet</code>을 192.168.0.0/16으로 잡으면 파드 대역이 두 VM 네트워크와 겹쳐요. <span class="obsv-mark">저는 처음 만들 때 쓸 대역을 분명히 해 두려고 kubeadm에 적은 값을 매니페스트에도 그대로 넣었어요.</span></p>
 <div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 주의: 파드 대역은 설치한 뒤에 고쳐도 바뀌지 않아요</div>
-  매니페스트 주석에 적힌 대로 calico-node는 IP 풀이 하나도 없을 때만 이 값으로 풀을 만들어요. 노드 네트워크와 겹치는 대역으로 한 번 설치했다면 매니페스트 값만 고쳐서 다시 apply해도 이미 만들어진 풀은 그대로 남아요. 그러니 설치하기 전에 kubeadm의 podSubnet, Calico의 풀 대역, 노드 네트워크 세 가지를 나란히 놓고 확인하세요. 앞의 둘은 같은 대역으로 맞추되 노드 네트워크와는 겹치지 않게 잡아야 해요.
+  <div class="obsv-ct">⚠️ 매니페스트만 고쳐서는 이미 만든 IP 풀이 바뀌지 않아요</div>
+  매니페스트 주석에 적힌 대로 calico-node는 IP 풀이 하나도 없을 때만 이 값으로 풀을 만들어요. 노드 네트워크와 겹치는 대역으로 한 번 설치했다면 매니페스트 값만 고쳐서 다시 apply해도 이미 만들어진 풀은 그대로 남아요. 그러니 설치하기 전에 kubeadm의 podSubnet, Calico의 풀 대역, 노드 네트워크 세 가지를 나란히 놓고 확인하세요. Calico의 풀은 kubeadm에서 정한 파드 대역 안에 두고 노드 네트워크와 겹치지 않게 잡아요.
 </div>
 
 <h3>노드 IP: NIC가 둘이면 Calico가 고르는 주소가 달라질 수 있다</h3>
-<p>두 번째는 Calico가 어떤 주소를 노드 IP로 볼지 정하는 값이에요. calico-node가 노드마다 자기 IP를 하나 정하면 다른 노드는 그 IP로 파드 트래픽을 보내요. 위 매니페스트에는 <code style="font-family:Menlo,monospace;font-size:14px;">IP</code>가 <code style="font-family:Menlo,monospace;font-size:14px;">autodetect</code>로 되어 있을 뿐, 어떻게 감지할지 정하는 <code style="font-family:Menlo,monospace;font-size:14px;">IP_AUTODETECTION_METHOD</code>는 적혀 있지 않아요. 이럴 때는 기본 방법인 <code style="font-family:Menlo,monospace;font-size:14px;">first-found</code>를 쓰는데, 문서를 보면 docker 브리지 같은 로컬 인터페이스는 빼고 첫 번째 인터페이스에서 처음 나오는 유효한 IP 주소를 고른다고 해요.</p>
-<p>이 노드에서는 eth0에도 lima1에도 유효한 IP가 있어요. 둘 중 어느 쪽이 "첫 번째"가 될지는 문서에도 시스템에 따라 다르다고만 나와 있고, 저도 기본값으로 설치해서 확인하지는 않았어요. 만약 lima1의 192.168.64.x가 노드 IP로 잡히면 다른 노드는 그 주소로 파드 트래픽을 보내게 돼요. 그런데 3편에서 봤듯이 master에서 worker1의 lima1 주소(192.168.64.3)로 보낸 ping은 100% 손실이었어요. 그러니 같은 주소로 보내는 파드 트래픽도 도착하지 못할 거예요.</p>
-<p>그래서 감지 방법을 <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-internal-ip</code>로 지정했어요. 이렇게 하면 쿠버네티스 Node 오브젝트의 <code style="font-family:Menlo,monospace;font-size:14px;">Status.Addresses</code>에 있는 첫 번째 내부 IP(InternalIP)를 써요. InternalIP는 kubelet이 노드를 등록하면서 올리는 값인데, 4편에서 kubelet에 <code style="font-family:Menlo,monospace;font-size:14px;">--node-ip=&lt;eth0 IP&gt;</code>를 넣어 eth0 주소로 고정해 뒀어요. 3편에서 클러스터를 처음 만들고 출력한 노드 목록에서도 INTERNAL-IP는 네 노드 모두 192.168.104.x였어요. <span class="obsv-mark">이제 노드 IP는 kubelet 한 곳에서 정하고 Calico는 그 값을 그대로 따라 써요.</span></p>
+<p>두 번째는 Calico가 어떤 주소를 노드 IP로 볼지 정하는 값이에요. calico-node가 노드마다 자기 IP를 하나 정하면 다른 노드는 그 IP로 파드 트래픽을 보내요. 위 매니페스트에는 <code style="font-family:Menlo,monospace;font-size:14px;">IP</code>가 <code style="font-family:Menlo,monospace;font-size:14px;">autodetect</code>로 되어 있을 뿐, 어떻게 감지할지 정하는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">IP_AUTODETECTION_METHOD</code>는 적혀 있지 않아요. 이럴 때는 기본 방법인 <code style="font-family:Menlo,monospace;font-size:14px;">first-found</code>를 쓰는데, <a href="https://docs.tigera.io/calico/latest/networking/ipam/ip-autodetection">Calico의 IP 자동 감지 문서</a>를 보면 docker 브리지 같은 로컬 인터페이스는 빼고 첫 번째 인터페이스에서 처음 나오는 유효한 IP 주소를 고른다고 해요.</p>
+<p>이 노드에서는 eth0에도 lima1에도 유효한 IP가 있어요. 문서에는 인터페이스 순서가 시스템마다 다르다고만 나와요. 저는 기본값으로 설치해 보지 않아서 어느 쪽이 먼저 잡힐지는 몰라요. 만약 lima1의 192.168.64.x가 노드 IP로 잡히면 다른 노드는 그 주소로 파드 트래픽을 보내게 돼요. 그런데 3편의 기록을 보면 master에서 worker1의 lima1 주소(192.168.64.3)로 ping을 보냈을 때는 응답이 한 번도 오지 않았어요(패킷 손실률 100%). 그래서 노드 사이에 파드 트래픽을 보낼 때도 이 주소를 피했어요.</p>
+<p>감지 방법은 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes-internal-ip</code>로 지정했어요. 이렇게 하면 쿠버네티스 Node 오브젝트의 <code style="font-family:Menlo,monospace;font-size:14px;">Status.Addresses</code>에 있는 첫 번째 내부 IP(InternalIP)를 써요. InternalIP는 kubelet이 노드를 등록하면서 올리는 값인데, 4편에서 kubelet에 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">--node-ip=&lt;eth0 IP&gt;</code>를 넣어 eth0 주소로 고정해 뒀어요. 3편에서 클러스터를 처음 만들고 출력한 노드 목록에서도 INTERNAL-IP는 네 노드 모두 192.168.104.x였어요. <span class="obsv-mark">이제 kubelet에서만 노드 IP를 정하면 Calico도 그 주소를 그대로 써요.</span></p>
 
 <div class="obsv-fig">
 <svg class="fm" viewBox="0 0 700 390" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="노드 IP가 lima1 주소로 잡히면 다른 노드가 보낸 파드 트래픽이 중간에서 막히고, eth0 주소로 잡히면 도착한다. Calico는 kubelet이 등록한 InternalIP인 eth0 주소를 따른다">
@@ -268,7 +266,7 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 <g class="fm-4">
 <path d="M342 198 C 347 203, 352 208, 358 214" fill="none" stroke="#b3502f" stroke-width="3.4" stroke-linecap="round"/>
 <path d="M358 198 C 353 203, 347 209, 342 214" fill="none" stroke="#b3502f" stroke-width="3.4" stroke-linecap="round"/>
-<text x="350" y="186" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">lima1 주소면 VM끼리 안 통해요</text>
+<text x="350" y="186" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">lima1 경로는 쓰지 않았어요</text>
 <text x="350" y="234" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">3편: master에서 worker1의 lima1로</text>
 <text x="350" y="253" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">보낸 ping은 100% 손실</text>
 </g>
@@ -283,13 +281,15 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 <circle class="fm-mo k8s06b-stop" r="7" fill="#b3502f"/>
 <circle class="fm-mo k8s06b-go" r="7" fill="#5a9e6f"/>
 <g class="k8s06b-end">
-<text x="350" y="377" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= 노드 IP는 kubelet 한 곳에서 정하고, Calico는 그 값을 그대로 따라 써요</text>
+<text x="350" y="377" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= Calico도 kubelet이 노드에 등록한 eth0 주소를 써요</text>
 </g>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 노드 IP가 lima1 주소로 잡히면 파드 트래픽이 VM끼리 통하지 않는 네트워크로 가게 돼요.</div>
 
-<p>고친 값이 들어갔는지는 실행 중인 calico-node DaemonSet에서 확인했어요.</p>
+<p>이 실습과 같은 파드 대역을 쓴다면 마스터에서 위에 링크한 매니페스트를 <code>calico.yaml</code>로 저장하세요. 파일을 열고 calico-node의 환경 변수 목록(<code>env</code>)을 찾으세요. <code>CALICO_IPV4POOL_CIDR</code> 두 줄의 주석을 풀고 값을 <code>10.244.0.0/16</code>으로 바꿔요. <code>IP</code>는 <code>autodetect</code>로 두고 같은 목록에 <code style="overflow-wrap:anywhere">name: IP_AUTODETECTION_METHOD</code>와 <code style="overflow-wrap:anywhere">value: kubernetes-internal-ip</code>를 한 항목으로 추가해요. 파일을 저장한 디렉터리에서 <code style="overflow-wrap:anywhere">kubectl apply -f calico.yaml</code>을 실행하세요.</p>
+<p>워커가 합류하면 마스터에서 <code style="overflow-wrap:anywhere">kubectl -n kube-system get pods -o wide</code>로 확인해요. <code>NODE</code> 열을 보고 노드마다 calico-node가 하나씩 떴는지 살펴보세요. calico-node와 coredns 파드 모두 <code>STATUS</code>가 Running이고 <code>READY</code>의 두 숫자가 같으면 모든 컨테이너가 준비된 거예요.</p>
+<p>저는 마스터에서 아래 명령으로 calico-node DaemonSet의 환경 변수를 조회해 두 설정이 바뀌었는지 확인했어요. 여기서는 설정값을 보고, 실제로 어느 노드 주소를 쓰는지는 4절의 라우팅 표에서 확인할게요.</p>
 <div class="obsv-code">master$ kubectl -n kube-system get ds calico-node -o yaml | grep -A1 -E 'name: (CALICO_IPV4POOL_CIDR|IP_AUTODETECTION_METHOD|CALICO_IPV4POOL_IPIP)$'
         - name: IP_AUTODETECTION_METHOD
           value: kubernetes-internal-ip
@@ -298,18 +298,18 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 --
         - name: CALICO_IPV4POOL_CIDR
           value: 10.244.0.0/16</div>
-<p>&rarr; 노드 IP는 kubelet이 등록한 InternalIP로, 파드 대역은 10.244.0.0/16으로 들어가 있어요. <code style="font-family:Menlo,monospace;font-size:14px;">CALICO_IPV4POOL_IPIP=Always</code>는 노드 사이 파드 트래픽을 항상 IPIP로 감싸서 보내는 설정인데, 이건 제가 고친 값이 아니에요. calico-node 설정 문서를 보면 기본값은 Never지만 매니페스트에는 처음부터 Always로 적혀 있었어요.</p>
+<p>&rarr; 노드 IP는 kubelet이 등록한 InternalIP로, 파드 대역은 10.244.0.0/16으로 들어가 있어요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">CALICO_IPV4POOL_IPIP=Always</code>는 노드 사이 파드 트래픽을 항상 IPIP로 감싸서 보내는 설정인데, 이건 제가 고친 값이 아니에요. calico-node 설정 문서를 보면 기본값은 Never지만 매니페스트에는 처음부터 Always로 적혀 있었어요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">💡 실무에서는: sed로 고친 매니페스트는 정말 고쳐졌는지 확인해요</div>
-  고친 설정은 둘이지만 파일에서 손대는 자리는 세 군데라 설치 스크립트에는 sed 식이 세 개 있어요. 파드 대역의 주석 두 줄을 각각 풀어서 값을 넣고, <code style="font-family:Menlo,monospace;font-size:14px;">value: "autodetect"</code> 바로 아래에 감지 방법 두 줄을 끼워 넣어요. 그런데 Calico 버전이 바뀌어서 주석 형식이 달라지면 sed는 아무것도 바꾸지 못하고도 성공으로 끝나요. 그대로 apply하면 고치지 않은 매니페스트가 설치되는 거예요. 그래서 apply하기 전에 바뀐 줄이 실제로 들어갔는지 grep으로 세 번 확인하고, 하나라도 없으면 스크립트를 멈추게 했어요. 이미 설치한 뒤라면 Calico 문서에 나온 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl set env daemonset/calico-node -n kube-system IP_AUTODETECTION_METHOD=...</code>로 감지 방법을 바꿀 수도 있어요.
+  <div class="obsv-ct">💡 sed를 실행한 뒤에는 매니페스트에 원하는 설정이 들어갔는지 확인해요</div>
+  고친 설정은 둘이지만 파일에서 손대는 자리는 세 군데라 설치 스크립트에는 sed 식이 세 개 있어요. 파드 대역의 주석 두 줄을 각각 풀어서 값을 넣고, <code style="font-family:Menlo,monospace;font-size:14px;">value: "autodetect"</code> 바로 아래에 감지 방법 두 줄을 끼워 넣어요. 그런데 Calico 버전이 바뀌어서 주석 형식이 달라지면 sed는 아무것도 바꾸지 못하고도 성공으로 끝나요. 이 상태에서 kubectl apply를 실행하면 원래 설정대로 Calico가 설치돼요. 그래서 apply하기 전에 바뀐 줄이 실제로 들어갔는지 grep으로 세 번 확인하고, 하나라도 없으면 스크립트를 멈추게 했어요. 이미 설치한 뒤라면 Calico 문서에 나온 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl set env daemonset/calico-node -n kube-system IP_AUTODETECTION_METHOD=...</code>로 감지 방법을 바꿀 수도 있어요.
 </div>
 
-<h2>4. 노드마다 /26 블록을 받고, 다른 노드의 파드로 가는 패킷은 tunl0으로 나간다</h2>
+<h2>4. worker1에서 다른 노드의 /26 블록으로 가는 경로는 모두 tunl0을 쓴다</h2>
 
-<p>설치를 마치고 Calico가 파드 IP를 어떻게 나눴는지 봤어요. 파드 대역이 /16이라고 해서 노드 하나가 그 대역을 통째로 쓰지는 않아요. Calico가 대역을 작은 블록으로 잘라서 노드마다 할당하고, 어느 블록이 어느 노드 것인지는 BlockAffinity라는 리소스로 남겨요.</p>
+<p>Calico는 파드 대역을 작은 단위로 나눠 노드에 할당해요. 이 단위를 블록이라고 해요. 이번 실습에서는 블록 네 개를 worker1의 라우팅 표와 대조했어요. 목적지 IP가 어느 블록에 속하는지 보면 먼저 어느 노드를 살펴볼지 짐작할 수 있어요. 실제로 패킷이 어디로 가는지는 파드가 뜬 노드와 그 IP로 가는 경로를 함께 확인해야 해요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: IPAM 블록과 BlockAffinity</div>
-  어떤 파드에 어떤 IP를 줄지 정하는 일을 IPAM(IP 주소 관리)이라고 해요. Calico는 기본적으로 주소를 64개(/26)씩 블록으로 묶어서 다루고, 블록이 어느 노드에 연결돼 있는지를 BlockAffinity에 적어요. kubectl에서는 <code style="font-family:Menlo,monospace;font-size:14px;">blockaffinities</code>로 조회할 수 있어요. Calico IPAM이 알아서 만들고 관리하니까 보통은 손댈 일이 없어요(Calico 문서).
+  어떤 파드에 어떤 IP를 줄지 정하는 일을 IPAM(IP 주소 관리)이라고 해요. Calico는 IPv4 주소를 기본적으로 64개(/26)씩 블록으로 묶어서 다루고, 블록이 어느 노드에 연결돼 있는지를 BlockAffinity에 적어요. kubectl에서는 <code style="font-family:Menlo,monospace;font-size:14px;">blockaffinities</code>로 조회할 수 있어요. Calico IPAM이 알아서 만들고 관리하니까 보통은 손댈 일이 없어요.
 </div>
 
 <div class="obsv-fig">
@@ -317,7 +317,7 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 </div>
 <div class="obsv-figcap">그림 3. 노드마다 /26 블록을 하나씩 받았고, 다른 노드의 블록으로 가는 경로는 모두 eth0 주소를 거쳐요.</div>
 
-<p>노드 네 대가 /26 블록을 하나씩 받았고, worker1의 라우팅 표에는 나머지 세 노드의 블록으로 가는 경로가 한 줄씩 있어요. 두 출력을 노드별로 합치면 아래 표처럼 돼요. 다음 홉은 패킷을 넘겨줄 다음 주소이고, blackhole은 이 절 끝에서 설명할게요.</p>
+<p>마스터에서 <code style="overflow-wrap:anywhere">kubectl get blockaffinities.crd.projectcalico.org -o custom-columns=NODE:.spec.node,CIDR:.spec.cidr</code>로 노드별 블록을 조회했어요. 그런 다음 worker1에 들어가 <code style="overflow-wrap:anywhere">ip -4 route | grep -E 'tunl0|blackhole'</code>로 터널을 쓰거나 패킷을 버리는 경로를 골랐어요. 두 출력에서 같은 /26 대역을 찾아 나란히 놓으면 패킷을 다음에 어느 주소로 넘기는지(다음 홉)가 보여요.</p>
 <div style="overflow-x:auto;margin:0 0 18px;">
 <table style="width:100%;border-collapse:collapse;font-size:15px;">
 <thead><tr><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">노드</th><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">노드가 받은 파드 IP 블록</th><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">worker1에서 그 블록으로 갈 때 다음 홉</th><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">패킷이 나가는 장치</th></tr></thead>
@@ -329,12 +329,12 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 </tbody>
 </table>
 </div>
-<p><span class="obsv-mark">다음 홉은 전부 eth0 쪽 192.168.104.x이고 lima1의 192.168.64.x는 한 줄도 없어요.</span> 3절에서 노드 IP를 InternalIP로 지정한 결과가 경로에 그대로 나온 거예요. 다른 노드의 블록으로 가는 세 줄은 장치가 모두 tunl0인데, 2절에서 말한 캡슐화를 여기서 해요.</p>
+<p><span class="obsv-mark">다음 홉은 전부 eth0 쪽 192.168.104.x이고 lima1의 192.168.64.x는 한 줄도 없어요.</span> 3절에서 노드 IP를 InternalIP로 지정한 결과가 경로에 그대로 나온 거예요. 다른 노드의 블록으로 가는 세 경로는 모두 tunl0을 거쳐요. 이 터널 장치가 2절에서 말한 캡슐화를 맡아요.</p>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: IPIP (IP-in-IP) 캡슐화</div>
   출발지와 목적지가 파드 IP인 원래 패킷 앞에 IP 헤더를 하나 더 붙이고, 그 바깥 헤더에 노드 IP를 적어 보내는 방식이에요. 노드 사이 네트워크에 10.244.x 같은 파드 주소로 가는 경로가 없어도 192.168.104.x 같은 노드 주소로는 패킷을 보낼 수 있어요. 그래서 파드 패킷을 노드끼리 주고받는 패킷 안에 넣어 보내요. 리눅스에서는 tunl0이라는 터널 장치가 이 일을 맡아요.
 </div>
-<p>경로 끝에 붙은 <code style="font-family:Menlo,monospace;font-size:14px;">mtu 1480</code>도 이 방식 때문에 나온 숫자예요. MTU는 한 번에 보낼 수 있는 패킷의 최대 크기인데, 바깥에 헤더를 하나 더 붙이면 그만큼 안쪽 패킷이 쓸 수 있는 크기가 줄어요. Calico의 MTU 문서를 보면 IPIP 헤더가 20바이트라서, 네트워크 MTU가 1500일 때 IPIP를 쓰면 MTU를 1480으로 잡으라고 나와요. 같은 줄의 <code style="font-family:Menlo,monospace;font-size:14px;">onlink</code>는 다음 홉 주소가 그 장치에 바로 연결돼 있다고 보라는 표시예요(ip-route 매뉴얼).</p>
+<p>경로 끝에 붙은 <code style="font-family:Menlo,monospace;font-size:14px;">mtu 1480</code>도 이 방식 때문에 나온 숫자예요. MTU는 한 번에 보낼 수 있는 패킷의 최대 크기인데, 바깥에 헤더를 하나 더 붙이면 그만큼 안쪽 패킷이 쓸 수 있는 크기가 줄어요. <a href="https://docs.tigera.io/calico/latest/networking/configuring/mtu">Calico의 MTU 문서</a>를 보면 IPIP 헤더가 20바이트라서, 네트워크 MTU가 1500일 때 IPIP를 쓰면 MTU를 1480으로 잡으라고 나와요. 같은 줄의 <code style="font-family:Menlo,monospace;font-size:14px;">onlink</code>는 다음 홉 주소가 그 장치에 바로 연결돼 있다고 보라는 표시예요(ip-route 매뉴얼).</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 432" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="worker1의 client 파드가 보낸 패킷에 tunl0이 노드 주소가 적힌 바깥 헤더를 붙이고, eth0을 지나 worker3에 도착하면 헤더를 벗겨 hello 파드로 넘긴다">
@@ -381,7 +381,7 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 <text x="634" y="310" font-family="Menlo, monospace" font-size="12.5" fill="#4a7fb5" text-anchor="end">10.244.194.68 → 10.244.100.193</text>
 <text x="66" y="333" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">client 파드(worker1)에서 hello 파드(worker3)로</text>
 <g class="fm-7">
-<text x="30" y="384" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">③ eth0으로 worker3에 도착하면 바깥 헤더를 벗기고 hello 파드로 넘겨요</text>
+<text x="30" y="384" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">③ 패킷이 eth0으로 들어오면 worker3가 바깥 헤더를 벗기고 hello 파드로 넘겨요</text>
 </g>
 <path class="fm-mo k8s06c-hit" d="M516 43 C 570 45, 620 42, 674 44 C 676 72, 673 100, 675 132 C 620 130, 570 133, 515 131 C 514 100, 517 72, 516 43 Z" fill="none" stroke="#5a9e6f" stroke-width="5" stroke-linejoin="round"/>
 <g class="fm-mo k8s06c-pkt">
@@ -395,7 +395,8 @@ Run "kubectl apply -f [podnetwork].yaml" with one of the options listed at:
 </div>
 <div class="obsv-figcap">그림 4. worker1의 파드가 worker3의 파드로 보낸 패킷은 노드 주소가 적힌 헤더로 한 번 더 감싸여 eth0으로 나가요.</div>
 
-<p>이 경로로 정말 통신이 되는지 파드 두 개로 확인했어요. 요청을 보내는 쪽은 busybox 파드 client이고, 받는 쪽은 2편에서 만든 nginx 파드 hello예요. hello가 worker3에 떠 있어서, 요청이 반드시 다른 노드로 넘어가도록 client는 nodeName을 지정해서 worker1에 고정했어요.</p>
+<p>이제 서로 다른 노드에 파드를 하나씩 두고 요청을 보내 볼게요. 마스터에서 default 네임스페이스를 쓰고, <a href="https://dding-shark.tistory.com/708">2편</a>처럼 nginx 파드와 서비스가 준비돼 있어야 해요. 처음이라면 <code style="overflow-wrap:anywhere">kubectl create deployment hello --image=nginx:1.29</code>로 배포하고 <code style="overflow-wrap:anywhere">kubectl expose deployment hello --port=80</code>으로 서비스를 만드세요. <code style="overflow-wrap:anywhere">kubectl rollout status deploy/hello --timeout=120s</code>로 배포가 끝났는지 확인한 뒤 다음 단계로 넘어가세요.</p>
+<p><code style="overflow-wrap:anywhere">kubectl get pods -o wide</code>로 hello가 뜬 노드를 먼저 확인하세요. 제 경우에는 worker3라서 요청을 보낼 busybox 파드 client의 <code>nodeName</code>에 worker1을 지정했어요. 두 파드가 같은 노드에 뜨면 노드 사이의 경로를 확인할 수 없으니 <code>nodeName</code>에는 hello가 없는 워커의 이름을 넣으세요. 아래 명령에서 목적지 IP도 직접 조회한 hello 파드 주소로 바꿔 주세요.</p>
 <div class="obsv-code">master$ kubectl run client --image=busybox:1.37 --restart=Never --overrides='{"spec":{"nodeName":"k8s-worker1"}}' -- sleep 3600 &amp;&amp; kubectl wait --for=condition=Ready pod/client --timeout=120s &gt;/dev/null
 pod/client created
 
@@ -410,13 +411,14 @@ master$ kubectl exec client -- wget -qO- -T5 http://10.244.100.193 | grep title
 master$ kubectl exec client -- wget -qO- -T5 http://hello | grep title
 &lt;title&gt;Welcome to nginx!&lt;/title&gt;</div>
 <p>&rarr; worker1의 client 파드(10.244.194.68)가 worker3의 hello 파드(10.244.100.193)에 접속해서 nginx 첫 페이지의 제목을 받아 왔어요. IP로 보낸 요청도, 서비스 이름 hello로 보낸 요청도 모두 성공했어요.</p>
-<p>client의 IP는 worker1의 블록(10.244.194.64/26) 안에, hello의 IP는 worker3의 블록(10.244.100.192/26) 안에 있어요. 그래서 IP로 보낸 첫 번째 요청은 그림 4의 경로를 그대로 따라가요. 서비스 이름으로 보낸 두 번째 요청은 거치는 단계가 더 있어요. 먼저 CoreDNS가 hello라는 이름을 서비스의 ClusterIP로 바꿔 줘요. 그 ClusterIP로 간 패킷은 kube-proxy가 만든 iptables 규칙을 지나면서 목적지가 파드 IP로 바뀌고요(2편). 1절에서 봤듯이 CoreDNS는 파드 네트워크를 설치해야 뜨는 파드니까, 이름이 풀린 것만 봐도 파드 네트워크가 동작한다는 걸 알 수 있어요.</p>
-<p>그림 3에서 남은 한 줄은 worker1 자신의 블록에 걸린 <code style="font-family:Menlo,monospace;font-size:14px;">blackhole 10.244.194.64/26</code>이에요. blackhole은 그 대역으로 가는 패킷을 조용히 버리는 경로예요(ip-route 매뉴얼). 그런데 client 파드는 이 블록 안의 주소를 쓰면서도 응답을 잘 받았어요. 목적지에 맞는 경로가 여럿이면 리눅스는 범위가 가장 좁은(접두사가 가장 긴) 경로를 골라요. worker1에는 client로 가는 더 좁은 경로가 따로 있어서 blackhole에 걸리지 않은 거예요. 이번 출력에서는 tunl0과 blackhole이 들어간 줄만 골라내서 그 경로가 보이지 않아요. 파드마다 생기는 이 경로는 34편에서 볼 수 있어요.</p>
-<p>그러니까 이 노드의 블록에 속하지만 아무 파드도 쓰지 않는 주소로 패킷이 오면 다른 경로로 나가지 않고 blackhole 줄에 걸려서 버려져요.</p>
+<p>client의 IP는 worker1의 블록(10.244.194.64/26)에, hello의 IP는 worker3의 블록(10.244.100.192/26)에 속해요. 라우팅 표에서 목적지에 맞는 줄을 찾아보면 다음 홉은 worker3의 192.168.104.5이고 장치는 tunl0이에요. 그림 4는 이 경로와 IPIP 설정을 바탕으로 그렸어요.</p>
+<p>서비스 이름으로 요청하면 주소를 찾는 과정이 더 있어요. 1절에서 본 CoreDNS가 hello의 ClusterIP를 알려 줘요. 그 주소로 보낸 패킷은 2편에서 본 kube-proxy의 iptables 규칙을 거치면서 목적지가 hello 파드 IP로 바뀌어요.</p>
+<p>그림 3에서 남은 한 줄은 worker1 자신의 블록에 걸린 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">blackhole 10.244.194.64/26</code>이에요. blackhole은 그 대역으로 가는 패킷을 조용히 버리는 경로예요(ip-route 매뉴얼). 그런데 client 파드는 이 블록 안의 주소를 쓰면서도 응답을 잘 받았어요. 목적지에 맞는 경로가 여럿이면 리눅스는 범위가 가장 좁은(접두사가 가장 긴) 경로를 골라요. worker1에는 client로 가는 더 좁은 경로가 따로 있어서 blackhole에 걸리지 않은 거예요. 이번 출력에서는 tunl0과 blackhole이 들어간 줄만 골라내서 그 경로가 보이지 않아요. 파드마다 생기는 이 경로는 <a href="https://dding-shark.tistory.com/758">34편</a>에서 볼 수 있어요.</p>
+<p>파드가 쓰지 않는 주소에도 더 구체적인 경로가 있을 수 있어요. 예를 들어 worker1의 터널 장치 tunl0에 붙은 10.244.194.64도 이 블록에 속해요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/30-calico-bird.txt">라우팅 프로그램 BIRD의 경로 조회 기록</a>을 보면 이 주소 하나를 가리키는 /32 경로가 따로 있어요. 반대로 목적지에 맞는 더 구체적인 경로가 없어서 /26 blackhole 경로가 선택되면 패킷을 버려요.</p>
 
 <h2>5. 정책 하나로 같은 요청이 막혔다가 다시 통했다</h2>
 
-<p>마지막으로 Calico를 고른 첫 번째 이유를 실험으로 확인했어요. 정책이 없는 지금은 4절에서 봤듯이 client가 hello에 접속할 수 있어요. 여기에 hello로 들어오는 트래픽을 하나도 허용하지 않는 정책을 넣었어요. 정책 파일은 Mac의 공유 폴더에 뒀는데 노드에서는 <code style="font-family:Menlo,monospace;font-size:14px;">/lab</code> 경로로 보여요(자세한 내용은 7편에서 다뤄요).</p>
+<p>4절에서 서비스 이름으로 보낸 요청이 성공했으니 이번에는 hello에 들어오는 연결을 제한해 볼게요. default 네임스페이스에서 hello 파드에 <code>app=hello</code> 라벨이 붙어 있고 다른 정책이 이 연결을 허용하지 않는 상태에서 비교해요. 아래 내용을 마스터에서 읽을 수 있는 파일로 저장하세요. 저는 Mac의 공유 폴더에 저장해서 마스터에서는 <code>/lab/deny-hello.yaml</code>로 열었어요. 공유 폴더 설정은 <a href="https://dding-shark.tistory.com/713">7편</a>에서 다뤄요.</p>
 <div class="obsv-code">master$ cat /lab/deny-hello.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -429,25 +431,27 @@ spec:
   policyTypes:
   - Ingress</div>
 <p>&rarr; app=hello 라벨이 붙은 파드를 골라서 들어오는 트래픽(Ingress)을 제한하는 정책이에요. 허용 규칙을 적는 ingress 목록에는 아무것도 적지 않았어요.</p>
-<p>이렇게 Ingress를 제한한 파드에는 그 파드가 떠 있는 노드에서 오는 연결과, 적용된 정책의 ingress 목록에서 허용한 연결만 들어올 수 있어요(쿠버네티스 문서). 지금은 허용 목록이 비어 있으니 다른 노드에 있는 client의 접속은 막혀야 해요.</p>
+<p>client 쪽에서 나가는 요청을 허용한다고 가정해 볼게요. hello에 적용되는 <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">Ingress 정책</a> 중 하나라도 그 요청을 허용하면 client가 hello에 연결할 수 있어요. 파드가 떠 있는 노드 자체에서 오는 연결도 허용돼요. 이번에는 다른 노드의 client에서 요청하고 허용 규칙도 없으니 요청이 막혀야 해요.</p>
+<p>마스터에서 <code style="overflow-wrap:anywhere">kubectl apply -f /lab/deny-hello.yaml</code>을 실행한 뒤 3초 기다렸다가 <code style="overflow-wrap:anywhere">kubectl exec client -- wget -qO- -T5 http://hello</code>로 요청했어요. 이어서 <code style="overflow-wrap:anywhere">kubectl delete -f /lab/deny-hello.yaml</code>로 정책을 지우고 3초 뒤에 같은 주소로 다시 요청했어요.</p>
 
 <div class="obsv-fig">
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/06/networkpolicy.png" alt="deny-hello NetworkPolicy를 적용한 뒤 client의 wget이 download timed out과 종료 코드 1로 끝나고 정책을 삭제한 뒤에는 같은 요청이 Welcome to nginx 제목을 받아 오는 터미널 화면" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 5. 정책을 넣자 같은 wget이 5초를 기다리다 끊겼고, 정책을 지우자 다시 nginx 제목을 받았어요.</div>
+<div class="obsv-figcap">그림 5. 정책을 적용하자 제한 시간을 5초로 둔 wget 요청이 시간 초과로 끝났어요. 정책을 지우고 같은 요청을 보내니 다시 nginx 첫 페이지의 제목이 나왔어요.</div>
 
-<p>정책을 적용하고 3초 뒤에 같은 요청을 보냈더니 <code style="font-family:Menlo,monospace;font-size:14px;">wget: download timed out</code>이 나오고 종료 코드 1로 끝났어요. 연결을 거절하는 응답도 받지 못하고 <code style="font-family:Menlo,monospace;font-size:14px;">-T5</code>로 정한 제한 시간 5초를 꼬박 기다린 거예요. 정책을 지우고 3초 뒤에 다시 보내니 <code style="font-family:Menlo,monospace;font-size:14px;">&lt;title&gt;Welcome to nginx!&lt;/title&gt;</code>이 돌아왔어요. 노드도 파드도 그대로 두고 정책 하나를 넣었다 뺐을 뿐인데 결과가 바뀌었어요. <span class="obsv-mark">이 클러스터의 네트워크 플러그인은 Calico 하나뿐이니까 정책을 실제로 집행한 건 Calico예요.</span></p>
+<p>정책을 적용하자 <code style="overflow-wrap:anywhere">wget: download timed out</code>이 뜨고 종료 코드 1로 끝났어요. <code>-T5</code>로 정한 제한 시간은 5초예요. 정책을 지운 뒤에는 다시 <code style="overflow-wrap:anywhere">&lt;title&gt;Welcome to nginx!&lt;/title&gt;</code>을 받았어요. <span class="obsv-mark">같은 파드에서 같은 서비스로 보낸 요청이 Calico가 정책을 적용한 동안에만 막혔어요.</span></p>
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: created가 떴다고 막힌 건 아니에요</div>
-  정책을 넣은 뒤에는 막혀야 할 요청을 실제로 보내 봐야 해요. 쿠버네티스 문서에도 NetworkPolicy를 구현하는 컨트롤러가 없으면 리소스를 만들어도 아무 효과가 없다고 나와요. API 서버는 정책 오브젝트를 받아서 저장할 뿐이라, 정책을 집행하지 않는 플러그인을 쓰더라도 <code style="font-family:Menlo,monospace;font-size:14px;">networkpolicy.networking.k8s.io/deny-hello created</code>는 똑같이 나와요.<br><br>
+  <code>created</code>는 API 서버가 정책을 저장했다는 뜻이에요. <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">쿠버네티스의 NetworkPolicy 문서</a>를 보면 정책을 처리할 컨트롤러가 없으면 연결은 그대로예요. 그래서 정책을 만들기 전과 만든 뒤, 지운 뒤에 같은 요청을 보내서 비교했어요.<br><br>
   이때 ping으로 판단하지 않는 게 좋아요. 같은 문서를 보면 모든 연결을 거부하는 정책이라도 확실히 막히는 건 TCP·UDP·SCTP 연결이고, ping이 쓰는 ICMP 같은 다른 프로토콜은 어떻게 될지 정해져 있지 않다고 해요. 이 실험에서는 wget으로 HTTP(TCP) 요청을 보냈어요.
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>kubeadm은 컨트롤 플레인까지만 만들어 줘요. 파드 IP와 노드 간 경로, NetworkPolicy 집행은 CNI 플러그인을 직접 골라서 맡겨야 해요.</b><br><br>
-  저는 강의에 NetworkPolicy 실습이 나와도 플러그인 하나로 따라 할 수 있고 kube-proxy와 iptables도 기본 구성 그대로 볼 수 있어서 Calico를 골랐고, 매니페스트로 설치했어요. 파드 대역은 노드 네트워크와 겹치지 않는 10.244.0.0/16으로 직접 적었고, 노드에 NIC가 둘이라서 노드 IP는 kubelet이 등록한 InternalIP를 따르게 했어요. 그 결과 worker1에서 다른 노드의 파드로 가는 경로는 모두 eth0의 192.168.104.x를 거쳐 tunl0으로 나갔어요. 정책 하나를 넣으니 되던 요청이 막혔고, 지우니 다시 통했어요.<br><br>
-  클러스터를 직접 만든다면 세 가지를 확인해 보세요. 파드 대역이 노드 네트워크와 겹치지 않는지부터 보고, NIC가 여럿이면 노드끼리 통하는 주소가 노드 IP로 잡혔는지도 봐야 해요. 저처럼 Calico를 IPIP로 쓴다면 라우팅 표에서 다른 노드의 블록으로 가는 다음 홉을 보면 알 수 있어요. NetworkPolicy를 넣은 뒤에는 막혀야 할 요청을 직접 보내서 정말 막히는지 확인하면 돼요. 파드 네트워크는 노드 네트워크 위에서 돌아가니까, 노드에 NIC가 몇 개이고 각각 어디로 통하는지부터 알아야 설정할 수 있어요.
+  <b>kubeadm init이 성공해도 파드끼리 통신하려면 파드 네트워크를 따로 설치해야 해요.</b><br><br>
+  저는 kube-proxy가 만든 iptables 규칙을 살펴보면서 NetworkPolicy도 실습하려고 Calico를 골랐어요. 파드 대역은 kubeadm과 같은 10.244.0.0/16으로 맞추고, 노드 IP는 kubelet이 등록한 InternalIP를 쓰게 했어요. worker1에서 다른 노드의 파드로 가는 경로를 보니 터널 장치는 tunl0이었고 다음 홉은 모두 eth0 쪽 192.168.104.x였어요.<br><br>
+  직접 설치할 때도 파드 대역이 노드 네트워크와 겹치지 않는지 먼저 보세요. NIC가 여럿이면 라우팅 표의 다음 홉이 노드끼리 통하는 주소인지 확인해 보세요. 정책이 실제로 적용됐는지는 같은 요청을 반복해 보면 알 수 있어요. 처음에는 nginx 첫 페이지를 받아 왔어요. 정책을 적용하자 같은 요청이 시간 초과로 끝났고, 정책을 지우자 다시 응답이 왔어요.<br><br>
+  <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/06-calico.txt">실습에서 실행한 명령과 전체 출력 보기</a>
 </div>
 
 </div>
