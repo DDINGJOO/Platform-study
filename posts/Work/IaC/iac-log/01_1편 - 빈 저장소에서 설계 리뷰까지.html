@@ -29,29 +29,31 @@
   <b>1편. Terraform 초기 파이프라인의 환경 분리와 prod apply 설계</b> &larr; 지금 이 글
 </div>
 
-<p>월요일에 동료가 올린 코드를 합쳤는데 아직 운영에 반영하지 않았어요. 수요일에 다른 변경을 반영하려고 실행 버튼을 누르면 어디까지 바뀔까요? 처음 짠 절차대로라면 월요일 변경까지 한꺼번에 반영될 수 있었어요. 버튼을 누르고 나면 전체 변경 내역을 읽을 틈도 없었고요.</p>
-<p>설계 리뷰에서 나온 가상의 상황이에요. 처음 받은 저장소에는 커밋이 1개 있었고 Terraform 코드는 0줄이었어요. 코드를 자동으로 검사할 절차도, 승인 없이 코드를 합치지 못하게 막는 규칙도 없었어요.</p>
-<p>여기에 인프라 구성을 코드로 관리하는 방식(IaC)을 도입했어요. Terraform으로 원하는 구성을 적어 두면 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan">plan으로 무엇을 만들고 바꾸고 지울지</a> 미리 볼 수 있어요. 그 계획대로 실제 인프라를 바꾸는 단계가 apply예요. 코드를 검토할 때 본 계획과 운영에 반영할 계획이 달라질 수 있다는 게 문제였어요.</p>
+<p>월요일에 동료가 올린 코드를 합쳐 놓고 운영에는 반영하지 않았다고 해 볼게요. 수요일에 제가 다른 변경을 반영하려고 실행 버튼을 누르면 어떻게 될까요? 처음 짠 절차대로라면 월요일 변경까지 함께 반영될 수 있었어요. 월요일과 수요일에 합친 코드를 한꺼번에 적용하면 운영 환경이 어떻게 달라질지 미리 살펴볼 틈이 없었어요.</p>
+<p>설계 리뷰에서 나온 가상의 상황이에요. 그래서 운영에 반영할 변경 내역을 먼저 파일로 저장하고, 사람이 검토를 마치면 그 파일대로 반영하기로 했어요.</p>
+<p>처음 받은 저장소에는 커밋이 1개 있었고 Terraform 코드는 0줄이었어요. 코드를 자동으로 검사하는 절차도, 승인 없이 코드를 합치지 못하게 막는 규칙도 없었어요. 여기에 Terraform으로 인프라 구성을 코드로 관리하는 방식(IaC)을 도입했어요.</p>
+<p>Terraform 코드에 원하는 구성을 적고 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan">plan을 실행하면 무엇을 만들고 바꾸고 지울지</a> 미리 볼 수 있어요. 이 계획에 따라 실제 인프라를 바꾸는 단계가 apply예요. 월요일과 수요일에 코드를 따로 검토했다면 정작 운영에 적용할 계획 전체는 아무도 못 본 채로 apply가 시작될 수 있었어요.</p>
 <div class="obsv-callout">
-  <div class="obsv-ct">이번 글에서 다룰 질문</div>
+  <div class="obsv-ct">초기 구성에서 고민한 세 가지</div>
   &bull; 왜 Terraform을 골랐고 개발(dev)과 운영(prod) 코드는 어디에 뒀을까요?<br>
   &bull; 자동으로 실행하려면 무엇부터 만들고 어떤 권한을 줘야 할까요?<br>
   &bull; 운영 반영은 왜 수동으로 바꿨고, 리뷰에서 어떤 문제를 찾았을까요?
 </div>
-<p>이 글은 초기 구성을 마치고 리뷰에서 수정할 항목을 정했을 때까지의 기록이에요.</p>
+<p>이 글은 초기 구성을 마치고 설계 리뷰에서 고칠 곳을 정하기까지의 작업일지예요.</p>
 
-<h2>1. 자동 검사 절차를 갖췄고 쓸 만한 모듈도 많아서 Terraform을 계속 쓰기로 했어요</h2>
+<h2>1. 자동 검사도 갖춰 뒀고 재사용할 모듈도 많아서 Terraform을 계속 쓰기로 했어요</h2>
 
-<p>설계를 왜 이렇게 정했는지 기록하는 문서(ADR)를 0001부터 써 왔는데 정작 도구를 고른 이유가 빠져 있었어요. 리뷰에서 지적을 받고 후보를 다시 비교했어요.</p>
+<p>설계를 정할 때마다 그 이유를 문서(ADR)에 남겼어요. 0001부터 차례로 써 왔는데 정작 왜 Terraform을 골랐는지는 빠뜨렸더라고요. 리뷰에서 지적을 받고 다른 후보와 다시 비교해 봤어요.</p>
 <p>우선 코드를 읽고 계정에 어떤 자원이 있는지 바로 파악하고 싶었어요. Pulumi는 범용 프로그래밍 언어를 쓸 수 있어서 같은 구성도 작성자마다 다르게 표현할 수 있다는 점이 걸렸어요. Terraform에서는 HCL이라는 언어로 자원을 어떤 상태로 둘지 선언하니까 표현 방식이 좀 더 한정돼요.</p>
-<p>그런데 AWS의 CloudFormation도 원하는 상태를 선언하는 방식이고 자원 상태까지 AWS가 관리해 줘요. 처음에 이유로 들었던 ‘멀티 클라우드 대비’도 설명이 부족했어요. Terraform으로 여러 클라우드를 다룰 수 있어도 AWS 저장소를 만드는 <code style="font-family:Menlo,monospace;font-size:14px;">aws_s3_bucket</code> 코드를 구글 클라우드에서 그대로 쓸 수는 없으니까요.</p>
+<p>그런데 AWS의 CloudFormation도 원하는 상태를 선언하는 방식이고 자원 상태까지 AWS가 관리해 줘요. 처음에 내세운 ‘멀티 클라우드 대비’만으로는 왜 Terraform을 골랐는지 설명하기 어려웠어요. Terraform으로 여러 클라우드를 다룰 수 있어도 AWS 저장소를 만드는 <code style="font-family:Menlo,monospace;font-size:14px;">aws_s3_bucket</code> 코드를 구글 클라우드에서 그대로 쓸 수는 없으니까요.</p>
 <p>리뷰를 받을 무렵에는 자동 검사 절차에 도구 두 가지를 넣어 둔 상태였어요. <a href="https://github.com/terraform-linters/tflint">TFLint</a>는 Terraform 코드에서 쓰지 않는 변수 같은 문제를 찾고, <a href="https://www.checkov.io/1.Welcome/What%20is%20Checkov.html">Checkov</a>는 보안상 위험한 설정을 찾아요. 이미 갖춰 둔 검사 절차에 더해 재사용할 수 있는 코드 묶음(모듈)이 많고 오류가 났을 때 참고할 사례도 많아서 Terraform을 계속 쓰기로 했어요. 문서에도 ‘업계 표준’이라는 말 대신 이렇게 판단한 근거를 적었어요.</p>
 
 <h2>2. 봇이 개발 환경까지 바꾸지 않도록 main에서 디렉터리를 나눴어요</h2>
 
 <p>당시 서비스 코드는 develop 브랜치에 합치면 개발 환경에, master에 합치면 운영 환경에 배포했어요. 운영 배포가 성공하면 봇이 두 브랜치의 코드를 맞췄어요. 이렇게 master의 변경을 다시 develop에 합치는 걸 역머지라고 해요.</p>
-<p>인프라 코드에도 같은 방식을 쓰면 봇이 역머지할 때 dev apply가 시작돼요. 그때 개발 환경에서 무엇이 바뀔지 사람이 미리 살펴볼 기회가 없어요. 코드를 이전 버전으로 되돌려도 현재 자원 상태에 따라 Terraform의 계획에 자원 변경이나 삭제가 포함될 수 있거든요. 두 브랜치에 같은 코드를 합쳐도 어떤 자원이 바뀔지 알려면 개발용과 운영용 plan을 각각 살펴봐야 했어요.</p>
-<p>그래서 기본 브랜치인 main에 개발용 <code style="font-family:Menlo,monospace;font-size:14px;">envs/dev</code>와 운영용 <code style="font-family:Menlo,monospace;font-size:14px;">envs/prod</code>를 나란히 뒀어요. 공통 코드는 <code style="font-family:Menlo,monospace;font-size:14px;">modules/</code>에 두고 환경마다 다른 값은 각 디렉터리에서 모듈에 넘겨요. 두 환경의 값을 함께 바꾸면 코드 변경을 검토해 달라는 요청(PR) 하나에서 차이를 비교할 수 있어요. 개발 환경의 설정을 운영에 반영할 때도 운영용 값을 바꾸는 PR을 올리기로 했어요. 두 환경이 함께 쓰는 모듈을 고치면 양쪽 모두에 영향을 줄 수 있어요.</p>
+<p>이 배포 절차를 인프라 코드에 그대로 쓰면 봇이 역머지할 때 개발 환경에 변경을 반영하는 dev apply가 시작돼요. 사람이 개발용 plan을 읽어 볼 틈이 없어요. 코드를 이전 버전으로 되돌릴 때도 현재 자원 상태에 따라 일부 자원을 바꾸거나 지우는 계획이 나올 수 있어요. 같은 코드를 합치더라도 개발과 운영에서 무엇이 바뀔지는 각 환경의 plan을 보고 따로 판단해야 했어요.</p>
+<p>그래서 기본 브랜치인 main에 개발용 <code style="font-family:Menlo,monospace;font-size:14px;">envs/dev</code>와 운영용 <code style="font-family:Menlo,monospace;font-size:14px;">envs/prod</code>를 나란히 뒀어요. 두 환경이 함께 쓰는 코드는 <code style="font-family:Menlo,monospace;font-size:14px;">modules/</code>에 모으고 환경마다 다른 값은 각 디렉터리에서 모듈에 넘겨요. 공통 모듈을 고치면 양쪽 모두에 영향을 줄 수 있어요.</p>
+<p>이렇게 나눠 두니 두 환경의 값을 함께 바꿀 때는 코드 검토 요청(PR) 하나에서 차이를 비교할 수 있어요. 개발 환경에서 쓰던 설정을 운영에 반영할 때도 운영용 값을 바꾸는 PR을 올리기로 했어요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 340" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -93,20 +95,20 @@
 
 <h2>3. 자동 실행에 쓸 저장소와 권한은 로컬에서 먼저 만들었어요</h2>
 
-<p>Terraform은 코드에 적은 자원과 실제 자원이 어떻게 연결되는지 state라는 파일에 기록해요. 이번에는 이 파일을 AWS의 객체 저장소인 S3에 두고 GitHub Actions에서 코드를 자동으로 검사하고 반영하도록 구성했어요. 그러려면 파일을 담을 S3 버킷과 자동화 작업(CI)이 AWS에서 쓸 권한을 묶은 IAM 역할이 먼저 필요했어요.</p>
+<p>Terraform은 코드에 적은 이름이 실제 인프라의 어느 자원을 가리키는지 state라는 파일에 기록해요. 이 파일은 AWS의 객체 저장소인 S3에 두고, GitHub Actions에서 코드를 자동으로 검사하고 반영하도록 구성했어요. 이 자동화 작업(CI)을 처음 실행하려면 먼저 state를 담을 S3 버킷이 있어야 했어요. CI가 AWS에서 쓸 권한을 묶어 둔 IAM 역할도 필요했고요.</p>
 <p>이렇게 자동 실행에 필요한 자원을 먼저 준비하는 작업을 bootstrap이라고 해요. <code style="font-family:Menlo,monospace;font-size:14px;">bootstrap/</code>에 둔 Terraform 코드는 사람이 로컬에서 1회 apply하도록 했어요. CI가 자기 작업에 필요한 버킷을 삭제하는 일이 없도록 이 디렉터리는 이후에도 CI의 apply 대상에서 뺐어요.</p>
-<p>dev와 prod에 plan용 역할과 apply용 역할을 하나씩 만들어 총 4개를 뒀어요. plan은 실제 자원을 바꾸지 않는데도 읽기 권한만으로는 실행할 수 없었어요. Terraform 1.10에서 S3 잠금 기능(<code style="font-family:Menlo,monospace;font-size:14px;">use_lockfile</code>)을 켜면 작업이 겹치지 않게 <code style="font-family:Menlo,monospace;font-size:14px;">.tflock</code> 파일을 만들었다가 지워야 하거든요.</p>
-<p><code style="font-family:Menlo,monospace;font-size:14px;">-lock=false</code>로 잠금을 끄는 대신 각 환경의 plan 역할에 <a href="https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required">잠금 파일을 만들고 지울 권한</a>을 추가했어요. 처음에는 인프라 전반을 읽되 자기 환경의 잠금 파일 1개에만 쓸 수 있게 했어요. 실제 반영 결과를 state에 기록할 권한은 apply 역할에 주고, plan 역할에는 state 본문을 읽을 권한만 줬어요.</p>
-<p><a href="https://dding-shark.tistory.com/473">5편에 덧붙인 정정 내용</a>처럼 다음 날에는 plan 역할로 버킷 전체에서 state를 읽고 .tflock 파일을 만들고 지울 수 있게 범위를 넓혔어요. 그때도 plan 역할로는 state 본문을 읽기만 할 수 있었어요.</p>
+<p>개발 환경에는 plan용 역할과 apply용 역할을 하나씩 뒀어요. 운영 환경에도 같은 식으로 두 역할을 만들어서 총 4개가 됐어요. 그런데 plan도 읽기 권한만으로는 실행할 수 없었어요. 실제 자원을 바꾸지는 않지만 Terraform 1.10에서 S3 잠금 기능(<code style="font-family:Menlo,monospace;font-size:14px;">use_lockfile</code>)을 켜면 다른 작업과 겹치지 않도록 <code style="font-family:Menlo,monospace;font-size:14px;">.tflock</code> 파일을 만들었다가 지워야 해요.</p>
+<p><code style="font-family:Menlo,monospace;font-size:14px;">-lock=false</code>로 잠금을 끄는 대신 각 환경의 plan 역할에 <a href="https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required">잠금 파일을 만들고 지울 권한</a>을 추가했어요. 처음에는 각 환경의 plan 역할로 인프라 전반의 정보를 읽을 수 있었지만 쓰기 권한은 해당 환경의 잠금 파일 1개에만 줬어요. 실제 반영 결과를 state에 기록할 권한은 apply 역할에 줬어요. plan 역할에는 state 본문을 읽을 권한만 줬고요.</p>
+<p>처음 권한을 설정한 다음 날에는 plan 역할의 권한 범위를 버킷 전체로 넓혔어요. <a href="https://dding-shark.tistory.com/473">5편에서도 plan 역할의 권한 범위에 관한 설명을 바로잡았어요</a>. 버킷 안 어디서든 state를 읽고 .tflock 파일을 만들거나 지울 수 있게 한 거예요. 이때도 plan 역할로는 state 본문을 수정할 수 없었어요.</p>
 <p>개발과 운영에 AWS 계정 하나를 같이 썼어요. 한쪽의 변경이 다른 쪽에 미칠 영향을 줄이려고 3가지 조치를 했어요. 우선 S3에서 state를 저장할 경로를 나눴어요. 그리고 <code style="font-family:Menlo,monospace;font-size:14px;">default_tags</code>로 자원에 환경을 나타내는 <code style="font-family:Menlo,monospace;font-size:14px;">env</code> 태그를 기본으로 붙였어요. 한 환경의 apply 역할로 다른 환경의 태그가 붙은 자원을 바꾸려 하면 그 요청을 명시적으로 거부하는 규칙(Deny)을 뒀어요.</p>
-<p>운영 자원에는 <a href="https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy"><code style="font-family:Menlo,monospace;font-size:14px;">prevent_destroy</code></a>도 설정했어요. 이 설정이 남아 있으면 Terraform이 해당 자원을 삭제하는 계획을 거부해요.</p>
-<p>앞서 말한 태그 규칙은 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_iam-tags.html">IAM 자원에도 적용할 수 있어요</a>. 당시 ADR에는 태그 조건을 지원하지 않는 예로 IAM과 Route 53을 들었는데, 정확히는 각 작업이 태그 조건을 지원하는지 따져야 해요. 지원하지 않는 작업까지 이 규칙으로 막을 수는 없어요.</p>
+<p>운영 자원에는 <a href="https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy"><code style="font-family:Menlo,monospace;font-size:14px;">prevent_destroy</code></a>도 설정했어요. 이 설정이 남아 있으면 Terraform이 해당 자원을 삭제하거나 교체하는 계획을 거부해요. 코드에서 자원 블록을 통째로 지우면 이 설정도 사라져서 삭제를 막을 수 없어요.</p>
+<p>당시 ADR에는 태그 조건을 쓸 수 없는 예로 IAM과 Route 53을 들었어요. 그런데 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_iam-tags.html">IAM 자원에도 태그 조건을 쓸 수 있어요</a>. 그래서 서비스 이름만 보고 판단하기는 어려워요. 작업마다 태그 조건을 지원하는지 따져 봐야 하고, 지원하지 않는 작업은 이 규칙으로 막을 수 없어요.</p>
 
 <h2>4. AWS 인증 조건을 고치고 운영 반영은 수동으로 바꿨어요</h2>
 
-<p>역할을 만들 때부터 오류가 났어요. 설명란(<code style="font-family:Menlo,monospace;font-size:14px;">description</code>)에 한글을 썼더니 역할 생성 요청(<code style="font-family:Menlo,monospace;font-size:14px;">CreateRole</code>)이 <code style="font-family:Menlo,monospace;font-size:14px;">ValidationError</code>로 거절됐어요. <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html#IAM-CreateRole-request-Description">AWS가 설명란에 허용하는 문자 범위</a>에 한글과 긴 대시(em dash)가 빠져 있어서 둘 다 고쳤어요.</p>
-<p>그다음엔 GitHub Actions에서 AWS 역할을 쓰려고 했는데 AWS가 <code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRoleWithWebIdentity</code> 요청을 계속 거절했어요. AWS 액세스 키를 저장해 두지 않고 GitHub가 발급한 토큰으로 인증하는 방식(OIDC)을 썼어요. AWS에서 누가 역할을 쓸 수 있는지는 신뢰 정책으로 정해요. 토큰의 주체를 나타내는 <code style="font-family:Menlo,monospace;font-size:14px;">sub</code> 값이 정책에 적어 둔 값과 일치할 때만 역할을 쓸 수 있게 했어요.</p>
-<p>저는 조직과 저장소 이름만 들어간 예제를 참고했는데 실제로는 이름 뒤에 숫자 ID도 붙었어요. GitHub에서 쓰는 이 형식에서는 <a href="https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims">조직이나 저장소 이름이 바뀌어도 숫자 ID는 그대로예요</a>. 아래 명령으로 GitHub에서 쓰는 <code style="font-family:Menlo,monospace;font-size:14px;">sub</code>의 앞부분을 조회해 정책에 적은 값과 비교했어요.</p>
+<p>역할을 만들 때 설명란(<code style="font-family:Menlo,monospace;font-size:14px;">description</code>)에 한글을 썼더니 역할 생성 요청(<code style="font-family:Menlo,monospace;font-size:14px;">CreateRole</code>)이 <code style="font-family:Menlo,monospace;font-size:14px;">ValidationError</code>로 거절됐어요. 그래서 설명란에 쓴 한글과 긴 대시(em dash)를 바꿨어요. <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html#IAM-CreateRole-request-Description">AWS 역할 설명에는 둘 다 쓸 수 없거든요</a>.</p>
+<p>GitHub Actions에서는 AWS 액세스 키를 저장해 두지 않고 GitHub가 발급한 토큰으로 인증하는 방식(OIDC)을 썼어요. AWS 역할을 누가 쓸 수 있는지 정하는 신뢰 정책에는 토큰의 주체를 나타내는 <code style="font-family:Menlo,monospace;font-size:14px;">sub</code> 값이 미리 정한 값과 일치해야 한다는 조건을 넣었어요. 그런데 토큰으로 역할을 쓰려는 요청(<code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRoleWithWebIdentity</code>)을 AWS가 계속 거절했어요.</p>
+<p>제가 참고한 예제에는 조직과 저장소 이름만 있었는데 당시 저장소에서는 이름 뒤에 숫자 ID도 붙었어요. <a href="https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims">이 형식에서는 이름이 바뀌어도 ID는 그대로예요</a>. 아래 예시의 첫 두 줄은 배포 환경을 지정하지 않고 main 브랜치에서 작업을 실행할 때 <code style="font-family:Menlo,monospace;font-size:14px;">sub</code>가 어떤 형식으로 나오는지 보여 줘요. 당시에는 예시 맨 아래에 적은 명령으로 sub의 앞부분을 조회했어요. 여기에 나온 조직과 저장소의 이름과 ID를 신뢰 정책에 적은 값과 비교했어요.</p>
 
 <div class="obsv-code">기대한 sub:  repo:{조직}/{저장소}:ref:refs/heads/main
 실제 sub:    repo:{조직}@{조직ID}/{저장소}@{저장소ID}:ref:refs/heads/main
@@ -114,8 +116,9 @@
 확인 방법:
 gh api repos/&lt;org&gt;/&lt;repo&gt;/actions/oidc/customization/sub --jq .sub_claim_prefix</div>
 
-<p><a href="https://dding-shark.tistory.com/472">4편에 남긴 조회 결과</a>를 보면 저장소의 <code style="font-family:Menlo,monospace;font-size:14px;">use_immutable_subject</code> 값은 false였는데도 앞부분에 ID가 있었어요. 그래서 설정값만 보고 형식을 짐작하지 않고 조회한 문자열에 맞춰 신뢰 정책을 고쳤어요.</p>
-<p>원래는 운영에 반영하기 전에 승인을 받도록 GitHub의 배포 환경(Environment)에 필수 승인자(required reviewer)를 지정하려고 했어요. 그러면 승인 전에는 작업이 시작되지 않아서 AWS 인증에 쓸 토큰도 요청할 수 없어요. 그런데 승인자를 등록하려고 GitHub에 요청했더니 이런 응답이 왔어요.</p>
+<p><a href="https://dding-shark.tistory.com/472">4편에 남긴 조회 결과</a>를 보면 저장소의 <code style="font-family:Menlo,monospace;font-size:14px;">use_immutable_subject</code> 값은 false였는데도 앞부분에 ID가 있었어요. 그래서 설정값으로 형식을 짐작하는 대신 조회한 문자열에 맞춰 신뢰 정책을 고쳤어요. 다만 <a href="https://docs.github.com/en/rest/actions/oidc">GitHub REST API 문서</a>에서는 이 응답에 sub_claim_prefix가 항상 포함된다는 설명을 찾지 못했어요.</p>
+<p>또 <a href="https://docs.github.com/en/actions/reference/security/oidc">GitHub의 OIDC 문서</a>를 보면 작업에 배포 환경(Environment)을 지정할 때는 기본적으로 sub에 브랜치 대신 환경 이름이 들어가요. 운영 작업의 신뢰 정책을 정할 때는 이 차이도 살펴봐야 해요.</p>
+<p>원래는 운영 환경에 필수 승인자(required reviewer)를 지정하려고 했어요. 승인을 받아야 작업이 시작되니 그전에는 AWS 인증에 쓸 토큰도 요청할 수 없어요. 그런데 GitHub에 승인자를 등록하려고 했더니 이런 응답이 왔어요.</p>
 
 <div class="obsv-code">PUT /repos/{조직}/{저장소}/environments/prod
 {"reviewers": [{"type": "User", "id": ...}]}
@@ -123,15 +126,10 @@ gh api repos/&lt;org&gt;/&lt;repo&gt;/actions/oidc/customization/sub --jq .sub_c
 → 422 "Please ensure the billing plan supports
        the required reviewers protection rule."</div>
 
-<p>당시 GitHub Team 요금제로 쓰던 비공개 저장소에서는 prod 환경을 만들 수 있었어요. 하지만 <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers">필수 승인자 규칙</a>을 추가하려니 위처럼 422 오류가 났어요. 만들어진 환경을 다시 조회해 보니 보호 규칙 목록(<code style="font-family:Menlo,monospace;font-size:14px;">protection_rules</code>)도 비어 있었어요.</p>
-<p>이대로라면 <code style="font-family:Menlo,monospace;font-size:14px;">environment: prod</code>를 적어 둬도 main에 코드를 합친 뒤 승인 없이 운영 반영이 시작될 수 있었어요. ADR-0002에 적어 둔 내용을 바로잡고 prod apply는 사람이 직접 시작하도록(<code style="font-family:Menlo,monospace;font-size:14px;">workflow_dispatch</code>) 바꿨어요. 코드를 합칠 때는 관리자도 예외 없이 다른 사람 1인의 승인을 받도록 설계했어요. 이때 승인한 대상은 PR에 올라온 코드예요.</p>
+<p>당시 쓰던 GitHub Team 요금제에서는 <a href="https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers">공개 저장소에만 필수 승인자를 지정할 수 있어요</a>. 저희 비공개 저장소에서도 prod 환경은 만들 수 있었는데 승인자 규칙을 추가하려니 422 오류가 났어요. 환경을 다시 조회해 보니 보호 규칙 목록(<code style="font-family:Menlo,monospace;font-size:14px;">protection_rules</code>)도 비어 있었어요.</p>
+<p>처음 짠 절차에서 <code style="font-family:Menlo,monospace;font-size:14px;">environment: prod</code>만 적어 두면 main에 코드를 합친 뒤 승인 없이 운영 반영이 시작될 수 있었어요. 그래서 ADR-0002를 바로잡고 prod apply는 <a href="https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow">사람이 직접 시작하도록(<code style="font-family:Menlo,monospace;font-size:14px;">workflow_dispatch</code>)</a> 바꿨어요.</p>
+<p>관리자도 다른 한 사람의 승인을 받아야 코드를 합칠 수 있도록 설계했어요. 여기서 승인하는 건 PR에 올라온 코드예요. 운영에 적용할 계획은 실행 버튼을 누른 뒤에 새로 계산하도록 해 뒀어요.</p>
 
-<div class="obsv-callout">
-  <div class="obsv-ct">⚠️ 구현 중 확인한 제약 3개</div>
-  &bull; IAM 역할 설명에 한글이나 긴 대시를 쓰면 역할을 만들 수 없었어요<br>
-  &bull; AWS 신뢰 정책에 적은 값과 GitHub가 발급하는 토큰의 주체가 달랐어요<br>
-  &bull; GitHub에서 배포 환경을 만들 수 있어도 필수 승인자를 지정할 수는 없었어요
-</div>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -144,14 +142,14 @@ gh api repos/&lt;org&gt;/&lt;repo&gt;/actions/oidc/customization/sub --jq .sub_c
   <path d="M30 90 C 90 87, 150 91, 205 88 C 208 120, 207 150, 206 178 C 150 181, 90 177, 32 179 C 29 150, 30 120, 30 90 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="55" y="118" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2f2c26">📝 PR</text>
   <text x="45" y="143" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">fmt·tflint·checkov</text>
-  <text x="45" y="162" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">plan 요약 댓글</text>
+  <text x="45" y="162" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">코드 검토</text>
   <!-- 화살표 1 -->
   <path d="M212 130 C 235 128, 250 132, 268 130" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arr2)"/>
   <text x="215" y="115" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#8a8272">1명 승인</text>
   <!-- main 머지 상자 -->
   <path d="M275 90 C 330 87, 385 91, 435 88 C 438 120, 437 150, 436 178 C 385 181, 330 177, 277 179 C 274 150, 275 120, 275 90 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="298" y="122" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2f2c26">main에 병합</text>
-  <text x="292" y="150" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">dev 자동 · prod 수동</text>
+  <text x="292" y="150" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">운영은 수동 실행</text>
   <!-- dev 화살표 -->
   <path d="M440 105 C 480 85, 500 75, 525 65" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr2)"/>
   <text x="455" y="70" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#2e6b41">자동</text>
@@ -163,33 +161,35 @@ gh api repos/&lt;org&gt;/&lt;repo&gt;/actions/oidc/customization/sub --jq .sub_c
   <text x="440" y="205" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#c07f18">수동</text>
   <!-- prod 상자 -->
   <path d="M535 195 C 575 193, 630 196, 668 194 C 671 220, 670 245, 669 263 C 630 266, 575 262, 537 264 C 534 245, 535 220, 535 195 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="548" y="222" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">prod apply</text>
-  <text x="546" y="248" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">plan → 즉시 apply</text>
+  <text x="548" y="222" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">개발과 운영</text>
+  <text x="546" y="248" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">두 작업 모두 실행</text>
   <!-- 승인 게이트 무산 메모 -->
   <text x="40" y="240" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">처음 계획은 prod에 필수 승인자 지정</text>
   <text x="40" y="265" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#e5533c">→ 비공개 저장소에서 422 오류가 나 수동 실행으로 변경</text>
   <!-- 하단 결론 -->
-  <text x="170" y="300" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">운영은 버튼을 누른 뒤 계획을 계산해 바로 적용했어요</text>
+  <text x="170" y="300" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">운영 계획을 계산한 뒤 곧바로 적용하도록 했어요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 2. 리뷰 전에는 사람이 직접 prod apply를 시작했지만 실행 중에 plan을 검토할 기회가 없었어요</div>
 
-<h2>5. 수동 실행으로도 운영 변경을 검토할 틈이 없었어요</h2>
+<h2>5. 저장한 운영 계획을 검토한 뒤 적용하고 삭제는 선택한 환경에서만 허용하기로 했어요</h2>
 
-<p>설계 리뷰에서 지적받은 문제는 4가지였어요. 첫 번째가 글 첫머리에서 살펴본 상황이에요.</p>
-<p><b>① 운영에 한꺼번에 반영할 변경을 검토할 수 없었어요.</b> 수요일에 실행 버튼을 누르면 월요일부터 운영에 반영하지 않은 변경까지 모아 plan을 계산해요. 그러고는 곧바로 apply까지 이어져요. 삭제를 막는 자동 검사가 있어도 삭제가 없는 변경은 그대로 통과해요.</p>
-<p>그래서 첫 번째 실행에서는 plan을 파일로 저장하고 사람이 그 계획의 요약을 검토하기로 했어요. 검토를 마치면 두 번째 실행에서 <a href="https://developer.hashicorp.com/terraform/cli/commands/apply">저장해 둔 plan 파일을 그대로 apply에 넘기기로 했어요</a>. 그사이 state가 바뀌면 Terraform이 저장해 둔 계획을 더는 쓸 수 없다며 <code style="font-family:Menlo,monospace;font-size:14px;">Saved plan is stale</code> 오류로 반영을 거부해요.</p>
-<p>월요일에 합친 코드를 운영에 반영하는 일 자체를 잊을 수도 있어요. <a href="https://dding-shark.tistory.com/475">7편에 기록한 정기 점검</a>에서는 하루에 한 번 코드와 실제 환경을 대조해요. 점검 직후에 코드를 합쳤다면 24시간 뒤에야 운영에 반영하지 않은 변경을 발견할 수도 있어요. 그래서 코드를 합친 직후에 이슈를 자동으로 만들어 운영에 반영할 내용이 남았다고 알리기로 했어요.</p>
-<p><b>② 기존 apply 역할에 둔 태그 제한은 새 역할에 적용되지 않았어요.</b> apply 역할에 IAM 작업 전반을 허용하는 <code style="font-family:Menlo,monospace;font-size:14px;">iam:*</code> 권한을 줬어요. 파이프라인이 쓰는 역할은 이름을 기준으로 보호했지만 다른 이름으로 관리자 역할을 만드는 건 막지 못했어요. 그 역할로 전환하면 기존 apply 역할에 걸어 둔 태그 제한도 받지 않아요.</p>
-<p>그래서 다른 역할로 전환하는 <code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRole</code>을 명시적으로 거부하기로 했어요. 새 역할을 만들 때는 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html">역할에 부여할 수 있는 권한의 상한(permissions boundary)</a>도 꼭 지정하도록 할 계획이었어요.</p>
-<p><b>③ 라벨을 붙이고 다시 실행해도 검사가 실패했어요.</b> 삭제가 포함된 PR에는 “allow-destroy 라벨을 붙이고 다시 실행하세요”라고 안내했어요. 그런데 검사에 쓰던 <code style="font-family:Menlo,monospace;font-size:14px;">github.event</code>에는 처음 실행을 시작한 시점의 PR 정보가 담겨 있었어요. 다시 실행해도 라벨을 붙이기 전 목록을 읽으니 계속 실패했어요. 그래서 검사를 돌릴 때마다 GitHub에 현재 라벨 목록을 요청하기로 했어요.</p>
-<p><b>④ 개발 환경에서 삭제를 허용하면 운영 환경에서도 허용됐어요.</b> 수동 실행 화면에는 삭제를 허용하는 <code style="font-family:Menlo,monospace;font-size:14px;">allow_destroy</code>만 있고 어느 환경에서 실행할지 고르는 칸이 없었어요. 그래서 dev와 prod 작업이 같은 값을 받았어요. <code style="font-family:Menlo,monospace;font-size:14px;">env</code> 입력을 추가해 선택한 환경에서만 작업을 실행하고 삭제 허용 여부도 그쪽에만 넘기기로 했어요.</p>
+<p>초기 구성을 마치고 설계 리뷰를 받았는데 고칠 곳이 4군데 나왔어요.</p>
+<p><b>① 운영용 plan을 읽을 틈이 없었어요.</b> 앞에서 든 예처럼 수요일에 실행 버튼을 누르면 월요일부터 운영에 반영하지 않은 변경까지 모아 plan을 계산해요. 저희는 이때 계산한 계획을 같은 작업에서 곧바로 apply하도록 설정해 뒀어요. 운영 반영 직전에는 삭제할 자원이 있는지 검사했는데 삭제가 없는 변경은 이 검사를 그대로 통과해요.</p>
+<p><a href="https://developer.hashicorp.com/terraform/cli/commands/apply">Terraform에서 계획 파일 없이 apply를 실행하면</a> 기본적으로 새 계획을 만들고 반영할지 물어봐요. 반대로 저장한 계획 파일을 넘기면 다시 묻지 않아요. 그래서 첫 번째 실행에서 plan을 파일로 저장하고 사람이 요약을 검토한 뒤 두 번째 실행에서 그 파일을 그대로 apply에 넘기기로 했어요.</p>
+<p>이렇게 두 번에 나눠 실행하려면 검토용 요약과 별개로 원본 파일을 열어 볼 수 있는 사람을 제한해야 해요. <a href="https://developer.hashicorp.com/terraform/cli/commands/plan">저장한 계획 파일에는 민감한 값이 평문으로 들어갈 수 있거든요</a>.</p>
+<p>그사이 다른 작업이 state를 갱신하면 어떻게 될까요? <a href="https://github.com/hashicorp/terraform/blob/v1.10.0/internal/backend/local/backend_local.go#L286-L303">Terraform 1.10 구현을 보면</a> 같은 state의 일련번호가 바뀌었을 때 <code style="font-family:Menlo,monospace;font-size:14px;">Saved plan is stale</code> 오류로 반영을 거부해요. 이때 비교하는 건 state에 기록된 번호라서 Terraform 밖에서 실제 자원을 바꾼 경우까지 다 알아낼 수는 없어요.</p>
+<p>월요일에 합친 코드를 운영에 반영하는 일 자체를 잊을 수도 있어요. <a href="https://dding-shark.tistory.com/475">7편에 기록한 정기 점검</a>에서는 하루에 한 번 코드와 실제 환경을 대조해요. 점검 직후에 코드를 합쳤다면 다음 점검까지 24시간 가까이 기다려야 해요. 그래서 코드를 합치자마자 이슈를 자동으로 만들어 운영에 반영할 변경이 남았다고 알리기로 했어요.</p>
+<p><b>② 새 역할에는 기존 역할의 태그 제한이 없었어요.</b> apply 역할에는 IAM 작업 전반을 허용하는 <code style="font-family:Menlo,monospace;font-size:14px;">iam:*</code> 권한을 줬어요. 파이프라인용 역할은 이름을 기준으로 보호했지만 다른 이름으로 관리자 역할을 만드는 건 막지 못했어요. 새 관리자 역할로 전환하면 기존 역할에 걸어 둔 태그 제한을 받지 않을 수 있었어요.</p>
+<p>그래서 apply 역할에서 다른 역할로 전환하는 요청(<code style="font-family:Menlo,monospace;font-size:14px;">sts:AssumeRole</code>)을 명시적으로 거부하기로 했어요. 새 역할을 만들 때는 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html">권한 경계(permissions boundary)</a>도 꼭 지정하도록 할 계획이었어요. 역할에 붙이는 정책으로 어디까지 권한을 줄 수 있는지 미리 정해 두는 거예요.</p>
+<p><b>③ 라벨을 붙이고 다시 실행해도 검사가 실패했어요.</b> 삭제가 포함된 PR에는 “allow-destroy 라벨을 붙이고 다시 실행하세요”라고 안내했어요. 그런데 검사에 쓰던 <code style="font-family:Menlo,monospace;font-size:14px;">github.event</code>에는 처음 실행을 시작한 시점의 PR 정보가 담겨 있었어요. 다시 실행해도 라벨을 붙이기 전 목록을 읽으니 계속 실패했어요. 그래서 검사를 돌릴 때마다 GitHub에 현재 라벨 목록을 요청하기로 했어요. 그래도 검사를 통과한 뒤 라벨을 떼면 다음 검사 때까지는 라벨을 뗀 사실을 알 수 없어요. 라벨을 뗄 때도 검사를 새로 시작하기로 한 이유예요.</p>
+<p><b>④ 개발 환경에서만 삭제를 허용할 수 없었어요.</b> 수동 실행 화면에서 삭제를 허용하는 <code style="font-family:Menlo,monospace;font-size:14px;">allow_destroy</code>를 켤 수는 있었는데 어느 환경에 적용할지는 고를 수 없었어요. 개발과 운영 작업이 함께 돌면서 같은 값을 받았거든요. 그래서 실행 화면에 환경을 고르는 항목(<code style="font-family:Menlo,monospace;font-size:14px;">env</code>)을 추가하기로 했어요. 선택한 환경의 작업만 실행하고 그 작업에만 삭제 허용 여부를 넘기는 거예요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🔧 PR 두 개로 나눠 고치기로 한 내용</div>
   &bull; 운영 반영은 2단계로 나눠요. 먼저 계획을 검토하고 다음 단계에서 그 계획대로 적용해요. 실행할 환경도 직접 고르게 해요.<br>
   &bull; 운영에 반영할 변경을 잊지 않도록 이슈로 알려요.<br>
-  &bull; 다른 역할로 전환하지 못하게 막고 새 역할에는 권한 상한을 두게 해요.<br>
+  &bull; apply 역할에서 다른 역할로 전환하는 걸 막고 새 역할에 줄 수 있는 권한도 제한해요.<br>
   &bull; 실행할 때 현재 라벨을 조회하고 라벨을 뗄 때도 검사를 다시 시작해요.
 </div>
 
@@ -227,18 +227,18 @@ gh api repos/&lt;org&gt;/&lt;repo&gt;/actions/oidc/customization/sub --jq .sub_c
   <text x="150" y="318" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">보호 대상 밖의 새 역할로 제한을 우회할 수 있어요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. 새 관리자 역할로 전환하면 기존 역할의 태그 제한을 받지 않아요</div>
+<div class="obsv-figcap">그림 3. 새 관리자 역할로 전환하면 기존 역할의 태그 제한을 받지 않을 수 있었어요</div>
 
 <h2>6. 리뷰에서 고칠 곳은 정했고 실제 반영과 검증은 남았어요</h2>
 
-<p><a href="https://dding-shark.tistory.com/470">2편 첫머리에도 적어 둔 설계 리뷰 점수</a>는 10점 만점에 7.5점이었어요. 위 4건으로 2.5점이 깎였는데 당시에는 이 문제를 다 고치면 8.5~9점을 받을 수 있을 거라고 예상했어요. 아직 코드를 고쳐서 실행해 보기 전이었어요.</p>
-<p>태그 조건을 쓸 수 없는 작업이 있다는 점은 이미 ADR에 적어 둬서 왜 그 한계를 감수했는지 리뷰 때 설명할 수 있었어요. 반면 다른 역할로 바꾸면 기존 제한이 사라진다는 점과 운영에 반영할 계획 전체를 읽을 기회가 없다는 점은 미처 생각하지 못했어요.</p>
-<p>같은 절차를 검토한다면 실행 버튼을 누르기 전에 어느 환경이 선택되는지, 삭제 허용 값이 어디까지 전달되는지부터 확인해 보세요. 재실행할 때는 처음 실행할 때의 정보와 지금 조회한 정보 중 어느 쪽을 쓰는지도 살펴보고요.</p>
+<p><a href="https://dding-shark.tistory.com/470">2편 첫머리에도 기록한 설계 리뷰 점수</a>는 10점 만점에 7.5점이었어요. 위 4건으로 2.5점이 깎였어요. 다 고치면 8.5~9점은 받을 수 있을 거라고 예상했는데 이때는 아직 코드를 고치거나 실행해 보기 전이었어요.</p>
+<p>일부 작업에는 태그 조건을 쓸 수 없다고 ADR에 적어 뒀어요. 덕분에 리뷰 때 그 한계를 감수한 이유를 설명할 수 있었어요. 그런데 다른 역할로 전환하면 기존 제한이 사라질 수 있다는 점은 미처 생각하지 못했어요. 운영 반영을 사람이 직접 시작하게 해 놓고도 그 사람이 언제 계획을 읽을지는 놓쳤고요.</p>
+<p>운영 반영 절차를 검토할 때는 버튼을 누른 뒤에 나온 계획을 누가 언제 읽을 수 있는지 살펴보세요. 실행할 환경을 고를 수 있는지, 삭제를 허용하면 어느 작업까지 그 값을 받는지도 확인해 보세요. 라벨을 바꿔서 다시 실행한다면 검사가 지금 붙어 있는 라벨을 읽는지, 처음 실행할 때의 라벨을 다시 읽는지도 확인해 보세요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 작업 요약</div>
-  main에서 개발과 운영 코드를 디렉터리로 나누고 state를 보관할 버킷과 CI 역할을 먼저 만들었어요. 운영 반영은 직접 시작하게 바꿨지만 버튼을 누르면 미처 확인하지 못한 변경까지 적용될 수 있었어요.<br><br>
-  그래서 운영 계획을 먼저 저장해 검토한 뒤 반영하기로 했어요. 새 역할의 권한, 재실행 때 읽는 라벨, 삭제를 허용할 환경도 함께 손볼 항목으로 남았어요. 실제로 코드를 어떻게 고쳤는지는 <a href="https://dding-shark.tistory.com/470">2편에서 이어서 다뤄요.</a>
+  main에서 개발과 운영 코드를 디렉터리로 나누고, 자동 실행에 필요한 state 버킷과 CI 역할은 로컬에서 먼저 만들었어요. 운영 반영은 사람이 직접 시작하게 했는데 이전에 합쳐 둔 변경까지 한꺼번에 적용될 수 있었어요.<br><br>
+  그래서 운영용 plan을 파일로 저장하고 사람이 검토를 마치면 그 파일대로 반영하기로 했어요. 새 역할에 줄 권한을 제한하고 재실행 때는 최신 라벨을 읽도록 고치기로 했어요. 삭제를 허용할 환경도 직접 고를 수 있게 하고요. 실제로 코드를 어떻게 고쳤는지는 <a href="https://dding-shark.tistory.com/470">2편에서 이어서 다뤄요.</a>
 </div>
 
 </div>

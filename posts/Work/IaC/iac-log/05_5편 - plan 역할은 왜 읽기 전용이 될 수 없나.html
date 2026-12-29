@@ -1,5 +1,5 @@
 <!-- tags: Terraform plan, S3 state 잠금, tflock, IAM 최소 권한 -->
-<!-- lead: Terraform plan은 인프라를 바꾸지 않는데 왜 S3에 쓸 권한이 필요할까요? 잠금 파일 하나에만 쓰기를 허용했다가 새 스택에서 권한 오류가 난 이유를 살펴봐요. -->
+<!-- lead: Terraform plan은 인프라를 바꾸지 않는데 왜 S3에 쓸 권한이 필요할까요? 잠금 파일을 만들고 지우면서도 state 본문은 덮어쓸 수 없게 한 방법을 살펴봐요. -->
 
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -30,15 +30,15 @@
   <b>5편. S3 잠금을 쓰는 Terraform plan 역할에 쓰기 권한이 필요한 이유</b> &larr; 지금 이 글
 </div>
 
-<p>코드 변경을 제안하는 풀 리퀘스트(PR)를 올리면 <code>terraform plan</code>으로 인프라가 어떻게 달라질지 미리 확인해요. 실제로 변경을 반영하는 건 <code>terraform apply</code>인데, 왜 plan을 실행할 때도 AWS의 저장 서비스인 S3에 파일을 쓸 권한이 필요할까요?</p>
+<p>코드 변경을 제안하는 풀 리퀘스트(PR)를 올리면 <code>terraform plan</code>으로 인프라가 어떻게 달라질지 미리 확인해요. 실제로 인프라를 바꾸는 건 <code>terraform apply</code>예요. 그런데 저희 설정에선 읽기 권한만 주면 첫 PR에서부터 <code>terraform plan</code>이 실패해요. AWS의 파일 저장 서비스인 S3에 <b>잠금 파일</b>을 만들어야 하거든요.</p>
 
-<p>저희는 환경마다 plan과 apply가 쓸 AWS 권한을 따로 정했어요. AWS에서는 이런 권한을 IAM 역할에 부여하고 작업을 실행할 때 해당 역할을 쓰게 할 수 있어요. <a href="https://dding-shark.tistory.com/472">4편</a>에서는 어떤 작업이 역할을 쓸 수 있는지 살펴봤는데, 이번에는 plan 역할로 어떤 파일을 읽고 쓸 수 있어야 하는지 짚어 볼게요.</p>
+<p>Terraform은 서버나 데이터베이스 같은 관리 대상(리소스)의 상태를 <code>state</code>라는 파일에 기록해요. 저희는 이 파일을 S3의 저장 공간인 버킷에 뒀어요. plan이 기존 state를 읽고 변경 계획을 계산하는 동안 다른 작업이 같은 state를 갱신하지 못하도록 S3 잠금을 켰어요.</p>
 
-<p>Terraform에서는 서버나 데이터베이스처럼 관리하는 대상 하나하나를 리소스라고 불러요. 각 리소스의 상태를 기록한 파일을 <code>state</code>라고 해요. 저희는 이 파일을 S3의 저장 공간인 버킷에 두고 다른 작업이 동시에 갱신하지 못하도록 잠금을 걸었어요. 이때 plan이 S3에 쓰는 건 <b>잠금 파일</b>이에요.</p>
+<p>AWS에서는 작업에 필요한 권한을 IAM 역할에 모아서 줄 수 있어요. 저희는 환경마다 plan과 apply에 서로 다른 역할을 줬어요. <a href="https://dding-shark.tistory.com/472">4편</a>에서는 어떤 작업이 IAM 역할을 사용할 수 있는지 살펴봤어요. 이번엔 저희가 plan 역할로 어떤 파일을 만들고 지울 수 있게 했는지 이야기해 볼게요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">📌 정정 · 3장의 코드와 그림 2는 처음에 정한 권한을 보여 줘요</div>
-  처음엔 잠금 파일 이름을 하나만 지정하면 충분하다고 봤는데 다음 날 인프라를 한 묶음 더 추가하자 plan이 실패했어요. 저희는 이렇게 따로 관리하는 인프라 묶음을 스택이라고 불러요. 스택마다 state 파일이 다르니 잠금 파일 이름도 달라지거든요. 그날 plan 역할에 따로 붙인 S3 정책을 두 번 고쳤어요. 마지막에 정한 규칙에 따르면 plan 역할로 버킷 전체에서 파일을 읽고 목록을 조회할 수 있어요. 어느 환경의 잠금 파일이든 만들고 지울 수 있지만 state 본문은 여전히 덮어쓸 수 없어요. apply 역할의 쓰기 범위도 그대로 뒀어요.
+  정책을 고친 뒤에는 plan 역할로 버킷 전체의 파일과 목록을 읽을 수 있게 했어요. 만들고 지울 수 있는 파일은 이름이 <code>.tflock</code>으로 끝나는 파일로 제한했고 apply 역할의 쓰기 범위는 그대로 뒀어요.
 </div>
 
 <div class="obsv-callout">
@@ -47,16 +47,18 @@
   2. 잠금에 실패하면 잠금을 꺼도 될까요?<br>
   3. 잠금 파일 이름을 하나만 허용했더니 왜 문제가 됐을까요?<br>
   4. S3에서 잠그면 DynamoDB도 필요할까요?<br>
-  5. 다른 조회 명령을 실행할 때는 어떤 쓰기 권한이 필요할까요?
+  5. 조회 결과나 변경 계획을 저장할 때는 어떤 권한이 필요할까요?
 </div>
 
 <h2>1. plan은 계산 전에 잠금 파일을 만들고 끝나면 지워요</h2>
 
-<p>plan은 코드에 적은 대로 인프라를 바꾸려면 어떤 작업이 필요할지 계산해요. 그 과정에서 state와 실제 리소스의 상태를 읽는데, 도중에 다른 작업이 state를 갱신하면 비교 기준이 달라져요. 그래서 저희 설정에선 plan도 먼저 state에 잠금을 걸어요.</p>
+<p>plan은 코드에 적어 둔 내용과 state에 기록된 상태, 리소스의 실제 상태를 비교해요. 도중에 다른 작업이 state를 바꾸면 비교 기준이 달라지니 저희 설정에선 계산을 시작하기 전에 먼저 잠금을 걸어요.</p>
 
-<p><a href="https://github.com/hashicorp/terraform/releases/tag/v1.10.0">Terraform 1.10부터</a> S3 자체 기능으로 잠금을 걸 수 있어요. state를 저장할 S3 버킷을 지정할 때 <code>use_lockfile = true</code>로 설정하면 잠금 기능이 켜져요. S3에서 파일을 구분하는 이름을 키라고 해요. Terraform은 state 파일의 키 뒤에 <code>.tflock</code>을 붙여 잠금 파일을 만들어요. 계산이 끝나면 이 파일을 지워서 잠금을 풀어요.</p>
+<p><a href="https://github.com/hashicorp/terraform/releases/tag/v1.10.0">Terraform 1.10부터</a> S3에 state를 저장할 때 <a href="https://developer.hashicorp.com/terraform/language/backend/s3#state-locking"><code>use_lockfile = true</code>로 설정하면</a> S3 자체 기능으로 잠금을 걸 수 있어요. S3에서 파일을 구분하는 이름을 키라고 하는데 Terraform은 state 키 뒤에 <code>.tflock</code>을 붙여 잠금 파일 이름을 정해요. <a href="https://github.com/hashicorp/terraform/blob/v1.10.0/internal/backend/remote-state/s3/client.go#L317-L345">같은 이름의 잠금 파일이 없을 때만</a> 새로 만들고 계산이 끝나면 지워서 잠금을 풀어요.</p>
 
-<p><a href="https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required">Terraform의 S3 권한 안내</a>를 보면 잠금 파일을 읽을 때는 <code>s3:GetObject</code>, 만들 때는 <code>s3:PutObject</code>, 지울 때는 <code>s3:DeleteObject</code>가 필요해요. AWS의 읽기 전용 정책인 <a href="https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html">ReadOnlyAccess</a>만 주면 파일은 읽을 수 있어도 만들거나 지울 수는 없어요. 이 설정으로는 첫 PR부터 잠금 파일을 만들지 못해 plan이 실패해요.</p>
+<p><a href="https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required">Terraform의 S3 권한 안내</a>를 보면 잠금 파일을 읽을 때는 <code>s3:GetObject</code>, 만들 때는 <code>s3:PutObject</code>, 지울 때는 <code>s3:DeleteObject</code>가 필요해요. AWS의 읽기 전용 정책인 <a href="https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html">ReadOnlyAccess</a>에는 이 중 읽기 권한만 있어서 저희는 나머지 두 권한을 plan 역할에 따로 줬어요.</p>
+
+<p>여기까지는 이미 있는 state를 읽어 계획을 세울 때 얘기예요. <a href="https://github.com/hashicorp/terraform/blob/v1.10.0/internal/backend/remote-state/s3/backend_state.go#L169-L225">Terraform에서 새 작업 공간(워크스페이스)을 처음 만들 때</a>는 빈 state를 저장하기도 해요. 이때는 잠금 파일에만 쓰기 권한을 줘서는 부족해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 235" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -85,16 +87,16 @@
 
 <p><code>-lock=false</code>를 붙이면 잠금 파일을 만들지 않고 plan을 실행할 수 있어요. 그런데 이 옵션을 자동 실행 절차에 넣어 두면 다음 PR에서도 잠금을 건너뛰어요. apply에까지 그대로 복사하면 여러 작업이 같은 state를 동시에 갱신하다가 파일이 손상될 수 있어요.</p>
 
-<p>잠금 오류가 나면 메시지의 첫 줄 아래에서 어떤 요청이 실패했는지 확인해 보세요. <code>PutObject</code> 요청에 <code>AccessDenied</code>가 나오면 S3가 파일 생성 요청을 거부한 거예요. 이때는 plan 역할로 해당 이름의 잠금 파일을 만들 수 있는지 확인해요. 잠금을 풀 때 지울 권한도 함께 살펴보고요.</p>
+<p>잠금에 실패하면 오류 메시지에서 어떤 파일에 무슨 요청을 보냈는지부터 확인해 보세요. 가령 <code>PutObject</code> 요청에 <code>AccessDenied</code>가 떴다면 S3가 파일 생성을 거부한 거예요. 이때는 기다려도 권한 문제가 풀리지 않아요. plan 역할로 그 키에 잠금 파일을 만들 수 있는지, 나중에 지울 권한도 있는지 살펴봐야 해요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">다른 작업이 잠금을 잡고 있다면 기다릴 수 있어요</div>
-  저희는 당시 잠금을 끄지 않고 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan#lock-timeout">plan의 잠금 대기 옵션</a>을 <code>-lock-timeout=5m</code>로 뒀어요. 최대 5분 동안 잠금을 다시 시도하고 그때까지 잠금을 못 잡으면 실패해요. 실행 설정에 <code>-lock=false</code>가 있다면 이 옵션을 추가했을 때 남긴 변경 기록(커밋)에서 이유를 확인해 보세요.
+  저희는 당시 <a href="https://developer.hashicorp.com/terraform/cli/commands/plan#planning-options">plan의 잠금 대기 옵션</a>을 <code>-lock-timeout=5m</code>로 뒀어요. 다른 작업이 이미 잠금을 잡고 있으면 Terraform은 최대 5분 동안 잠금을 걸려고 계속 시도해요. 그 안에 잠금을 잡지 못하면 plan이 실패해요. 실행 설정에 <code>-lock=false</code>가 있다면 이 설정을 추가한 커밋(변경 기록)을 찾아 잠금을 끈 이유를 확인해 보세요.
 </div>
 
 <h2>3. 잠금 파일 이름을 하나만 허용했더니 새 스택에서 막혔어요</h2>
 
-<p>S3에 state를 저장할 때 파일 이름 앞에 개발 환경에서는 <code>env/dev/</code>를, 운영 환경에서는 <code>env/prod/</code>를 붙였어요. 이렇게 이름 앞에 공통으로 붙는 부분을 프리픽스라고 해요. 처음에는 개발 환경의 plan이 자기 환경의 state만 읽으면 된다고 보고 아래처럼 권한을 정했어요.</p>
+<p>저희는 환경을 구분하려고 state 키 앞에 개발용이면 <code>env/dev/</code>를, 운영용이면 <code>env/prod/</code>를 붙였어요. 키 앞에 공통으로 붙는 이 부분을 프리픽스라고 해요. 처음에는 개발 환경에서 plan을 돌릴 때 개발 환경의 state만 읽으면 된다고 보고 아래처럼 권한을 정했어요.</p>
 
 <div class="obsv-code">ReadOnlyAccess                   # 인프라 전반 읽기 (실제 리소스 상태)
 s3:GetObject    env/dev/*        # 자기 환경 state 읽기
@@ -104,7 +106,7 @@ s3:PutObject + s3:DeleteObject
 
 <p>여기서 <code>env/dev/*</code>는 이름이 <code>env/dev/</code>로 시작하는 파일을 전부 가리켜요. 이 범위에 쓰기까지 허용하면 <code>terraform.tfstate</code>도 덮어쓸 수 있어요. 그래서 <span class="obsv-mark">만들고 지울 수 있는 파일은 마지막 줄에 적은 잠금 파일 하나로 좁혔어요.</span></p>
 
-<p>읽기 권한을 볼 때는 주의할 점이 있어요. <code>ReadOnlyAccess</code>에도 S3 조회와 목록 확인 권한이 있어요. <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">AWS에서 권한을 평가하는 방식</a>에 따르면 개발 환경의 파일을 읽을 수 있도록 규칙을 추가해도 기존 권한은 줄지 않아요. 위의 두 읽기 규칙만 보고 다른 환경은 읽지 못한다고 판단할 수는 없어요.</p>
+<p>그럼 위 설정대로라면 개발 환경의 파일만 읽을 수 있을까요? <code>ReadOnlyAccess</code>에는 이미 S3 파일을 읽고 목록을 조회할 권한이 있어요. 여기에 개발 환경의 파일을 읽어도 된다는 규칙을 더해도 <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">기존 권한은 줄지 않아요</a>. 실제로 어디까지 읽을 수 있는지 알려면 별도로 접근을 거부하거나 권한을 제한한 곳이 있는지도 확인해야 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -135,28 +137,36 @@ s3:PutObject + s3:DeleteObject
 </div>
 <div class="obsv-figcap">그림 2. 당시에는 쓰기 대상을 잠금 파일 하나로 제한했어요</div>
 
-<p>다음 날에는 새 스택을 추가하면서 같은 프리픽스 아래에 <code>alerting.tfstate</code>를 뒀어요. plan은 state를 읽을 수 있었지만 <code>alerting.tfstate.tflock</code>을 만들려고 <code>PutObject</code> 요청을 보내자 S3가 <code>AccessDenied</code> 오류를 반환했어요. 정책에 적어 둔 이름은 <code>terraform.tfstate.tflock</code>이었거든요.</p>
+<p>저희는 인프라를 여러 묶음으로 나눠 관리해요. 이렇게 나눈 한 묶음을 스택이라고 하는데 스택마다 state가 달라서 잠금 파일 이름도 달라져요. 다음 날 같은 프리픽스 아래에 새 스택을 추가했더니 plan이 실패했어요. 그날 정책을 두 번 고쳤어요. 처음에 정한 범위를 유지하기 어려웠던 이유는 <a href="https://dding-shark.tistory.com/479">9편</a>에 적어 뒀어요.</p>
 
-<p>처음 고친 건 잠금 파일을 만들고 지우는 규칙뿐이었어요. 개발 환경에선 <code>env/dev/*.tflock</code>을 허용했어요. 새 잠금 파일도 이름이 <code>env/dev/</code>로 시작하고 <code>.tflock</code>으로 끝나니 이 규칙만으로 만들 수 있었어요.</p>
+<p>당시 정책을 보면 새 스택의 <code>alerting.tfstate</code>는 읽을 수 있는 파일에 포함돼요. 그런데 잠금 파일은 <code>terraform.tfstate.tflock</code> 하나만 만들고 지울 수 있어서 새 스택에 필요한 <code>alerting.tfstate.tflock</code>은 만들 수 없었어요. 남아 있는 5편 기록만으로는 그때 실제로 state를 읽었는지, 어떤 요청에서 어떤 오류가 났는지는 알 수 없어요.</p>
 
-<p>그런데 앞으로 허용 범위 밖의 프리픽스에 스택을 추가하면 그때마다 정책을 고쳐야 해요. 당시에는 이 정책을 바꿀 때마다 로컬에서 직접 apply를 실행해야 했어요. 이 일을 줄이려고 두 번째로 정책을 고칠 때는 버킷 안의 모든 파일을 읽도록 허용하고 목록을 조회할 때도 프리픽스 조건을 뺐어요. 버킷 안에서 이름이 <code>.tflock</code>으로 끝나는 파일은 모두 만들고 지울 수 있게 했어요. 그 결과 개발 환경의 plan 역할로 운영 환경의 잠금 파일까지 지울 수 있게 됐어요. 이 과정은 <a href="https://dding-shark.tistory.com/479">9편</a>에 적어 뒀어요.</p>
+<p>그래서 처음엔 잠금 파일을 만들고 지우는 규칙만 고쳤어요. 개발 환경에서 쓰기 범위를 <code>env/dev/*.tflock</code>으로 넓히면 이름이 <code>env/dev/</code>로 시작하고 <code>.tflock</code>으로 끝나는 파일은 모두 만들고 지울 수 있어요. 새 스택의 잠금 파일도 마찬가지예요.</p>
+
+<p>다만 허용한 프리픽스 밖에 새 스택을 추가하려면 정책을 또 고쳐야 해요. 그래서 저희는 plan 역할에 따로 붙인 S3 정책을 한 번 더 손봤어요.</p>
+
+<p>바뀐 정책에선 버킷 안의 모든 파일을 읽을 수 있고 목록을 조회할 때도 프리픽스 제한이 없어요. 파일을 만들고 지울 때는 이름이 <code>.tflock</code>으로 끝나야 한다는 조건을 그대로 뒀어요.</p>
+
+<p>이렇게 범위를 넓히면 개발 환경의 plan 역할로 운영 환경의 잠금 파일까지 지울 수 있어요. 버킷 전체로 넓힌 건 당시 저희 팀의 선택이에요. 환경별로 잠금을 따로 관리하려면 각 환경에 필요한 잠금 파일만 허용해도 돼요.</p>
 
 <h2>4. S3에서 직접 잠그면 DynamoDB 테이블이 필요 없어요</h2>
 
-<p>기존 방식은 state를 S3에 저장하고 잠금은 AWS 데이터베이스인 DynamoDB에 기록해요. 처음에 잠금용 테이블을 따로 만들고 S3와 DynamoDB 양쪽에 접근할 권한을 줘야 해요.</p>
+<p>기존 방식에선 state는 S3에, 잠금 정보는 AWS의 데이터베이스 서비스인 DynamoDB에 저장해요. 처음에 잠금용 테이블을 따로 만들고 S3와 DynamoDB 양쪽에 접근할 권한을 줘야 해요.</p>
 
-<p><a href="https://developer.hashicorp.com/terraform/language/backend/s3#state-locking">Terraform 1.10에서 도입한 S3 잠금 기능</a>만 쓰면 별도 테이블을 만들 필요가 없어요. 대신 S3에서 어떤 파일에 쓰기를 허용할지 정해야 해요. 저희처럼 스택마다 state를 따로 둔다면 각 파일 이름 뒤에 <code>.tflock</code>을 붙여서 정책에서 허용한 이름과 맞는지 확인해 보세요.</p>
+<p><a href="https://developer.hashicorp.com/terraform/language/backend/s3#state-locking">Terraform 1.10에서 도입한 S3 잠금 기능</a>만 쓰면 잠금용 테이블을 따로 만들 필요가 없어요. 다만 DynamoDB에서 S3 잠금으로 전환하는 동안 두 방식을 함께 설정해 두면 Terraform이 양쪽에 모두 잠금을 걸어요.</p>
 
 <h2>5. 조회 결과나 변경 계획을 따로 저장할 때도 쓰기 권한이 필요해요</h2>
 
-<p>예를 들어 AWS Athena에서 <code>SELECT</code>로 데이터를 조회한다고 해 볼게요. 직접 관리하는 S3 버킷에 <a href="https://docs.aws.amazon.com/athena/latest/ug/querying.html">조회 결과를 저장하려면</a> 그 버킷에 파일을 쓸 <code>s3:PutObject</code> 권한이 필요해요. AWS CloudFormation에서는 실제로 인프라를 바꾸기 전에 변경할 내용을 모아 두는데, 이 <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html">변경 집합을 만드는 요청</a>도 쓰기 작업이에요.</p>
+<p>AWS Athena에서 <code>SELECT</code>로 데이터를 조회할 때도 <a href="https://docs.aws.amazon.com/athena/latest/ug/querying.html">결과를 어디에 저장하느냐</a>에 따라 필요한 권한이 달라져요. 직접 관리하는 S3 버킷에 결과를 저장한다면 그 버킷에 파일을 쓸 <a href="https://docs.aws.amazon.com/athena/latest/ug/federated-query-iam-access.html"><code>s3:PutObject</code> 권한</a>이 필요해요.</p>
 
-<p>그래서 조회용 역할을 만들 때도 명령을 실행하는 동안 무슨 파일이 생기고 끝난 뒤에 무엇을 지우는지까지 살펴봐야 해요. plan이라면 state 파일과 잠금 파일의 이름을 나란히 적어 보세요. 잠금 파일을 만들고 지울 수 있는지, 그 권한으로 state까지 덮어쓸 수 있는지 구분하기 쉬워요.</p>
+<p>AWS CloudFormation에서는 인프라에 반영할 내용을 미리 모아 둔 걸 변경 집합이라고 해요. 아직 인프라를 바꾸기 전이라도 AWS에서는 <a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudformation.html">변경 집합을 만드는 요청을 쓰기 작업으로 분류해요</a>.</p>
+
+<p>그래서 조회용 역할을 만들 때도 명령이 실행 중에 무엇을 만들고 끝날 때 무엇을 지우는지까지 살펴봐요. S3 잠금을 쓰는 plan이라면 스택마다 state 키를 적고 그 옆에 <code>.tflock</code>을 붙인 키도 적어 보세요. 정책과 나란히 놓고 보면 빠뜨린 잠금 파일이 있는지, 쓰기를 허용한 범위에 state 본문까지 들어가는지 확인하기 쉬워요.</p>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  S3 잠금을 켜면 plan도 잠금 파일을 만들었다가 지워요. 그래서 저희는 잠금을 켜 둔 채로 <code>ReadOnlyAccess</code>에 잠금 파일을 만들고 지울 권한을 더했어요.<br><br>
-  처음엔 파일 이름을 하나만 허용했더니 새 스택에서 잠금 파일을 만들 수 없었어요. 다음 날 버킷 전체로 범위를 넓힌 뒤에도 plan 역할로는 이름이 <code>.tflock</code>으로 끝나는 파일만 만들고 지울 수 있게 했어요.
+  기존 state를 읽어 계획을 세울 때도 S3 잠금을 켜 두면 plan이 잠금 파일을 만들었다가 지워요. <code>ReadOnlyAccess</code>에는 파일을 만들고 지울 권한이 없어서 저희는 두 권한을 plan 역할에 따로 줬어요.<br><br>
+  저희는 정책을 자주 고치지 않으려고 쓰기 범위를 파일 하나에서 버킷 전체로 넓히고 파일 이름에 조건을 뒀어요. 개발 환경의 plan 역할로 state 본문을 덮어쓸 수는 없지만 이름이 <code>.tflock</code>으로 끝나면 운영 환경의 파일까지 만들고 지울 수 있어요.
 </div>
 
 <p><a href="https://dding-shark.tistory.com/474">6편</a>에서는 Terraform이 새로 만드는 IAM 역할에 어디까지 권한을 줄 수 있는지 살펴봐요.</p>
