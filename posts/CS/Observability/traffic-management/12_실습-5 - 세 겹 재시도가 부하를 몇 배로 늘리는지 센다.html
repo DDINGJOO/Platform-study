@@ -102,25 +102,27 @@
   <b>실습-5. 세 겹 재시도가 부하를 몇 배로 늘리는지 센다</b> &larr; 지금 이 글
 </div>
 
-<p>서비스 셋이 한 줄로 이어져 있는데 맨 아래 서비스가 모든 요청에 503을 돌려주기 시작했다고 해 볼게요. 세 층에는 모두 ‘실패하면 두 번 더 보내자’는 재시도 설정이 들어 있어요. 처음 보낸 요청까지 합치면 층마다 세 번씩 시도하는 셈이라, <a href="https://dding-shark.tistory.com/583">5편</a>에서 계산한 대로라면 사용자 요청 하나에 맨 아래는 3 × 3 × 3 = 27번 불려야 해요.</p>
+<p>서비스 셋이 한 줄로 이어져 있는데 맨 아래 서비스가 모든 요청에 503을 돌려주기 시작했다고 해 볼게요. 세 층 모두 요청이 실패하면 두 번 더 보내도록 설정했어요. 처음 보낸 요청까지 합치면 층마다 최대 세 번씩 시도해요. <a href="https://dding-shark.tistory.com/583">5편</a>에서 계산한 대로 세 층이 모두 세 번씩 시도하면 맨 아래 서비스는 사용자 요청 한 건당 요청을 3 × 3 × 3 = 27번 받아요.</p>
 
-<p>정말 27번인지 확인하려고 서비스 사이에 프록시인 Envoy를 두고 <b>Envoy 통계로 직접 세어 봤어요</b>. 정확히 27배가 나온 건 요청을 한 번에 하나씩 보냈을 때와 Envoy의 동시 재시도 상한을 풀었을 때뿐이었어요. 상한을 그대로 두고 초당 100건을 보내니 3.3배에 그쳤는데, 제가 따로 막은 게 아니라 Envoy에 원래 걸려 있던 기본값에 막힌 거였어요. 초당 100건에서는 재시도 예산을 걸어도 배율이 그대로였고요. 왜 그런지 하나씩 따라가 볼게요.</p>
+<p>서비스 사이에서 요청을 대신 전달하는 프록시로 Envoy를 쓰고, <b>각 구간에서 보낸 요청 수를 Envoy 통계로 세어 봤어요.</b> 한 번에 하나씩 보내면 정확히 27배였는데 초당 100건을 보내니 3.3배에 그쳤어요. Envoy가 기본으로 동시 재시도를 클러스터마다 3개까지만 허용하거든요. 이 상한을 10,000개로 높이자 다시 27배가 나왔어요.</p>
+
+<p>그럼 배율이 낮을수록 맨 아래 서비스가 받는 요청도 줄까요? 사용자 100명이 응답을 받자마자 다음 요청을 보내게 했더니 같은 60초 동안 1.04배일 때 오히려 27배일 때보다 더 많은 요청이 도착했어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
   &bull; 층마다 재시도를 2번씩 하면 맨 아래가 받는 요청은 정말 27배가 되나요?<br>
   &bull; Envoy는 재시도하기 전에 얼마나 기다리나요? 그 시간은 문서에 적힌 것과 같나요?<br>
   &bull; 요청이 동시에 몰리면 배율은 어떻게 달라지고, 재시도는 무엇에 막히나요?<br>
-  &bull; 재시도 예산(<code>retry_budget</code>)을 걸면 기본값보다 재시도가 더 줄어드나요?
+  &bull; 재시도 예산(<code>retry_budget</code>)을 쓰면 진행 중인 요청과 대기 중인 요청을 합친 수에 따라 동시 재시도 상한이 달라져요. 그러면 기본 설정을 쓸 때보다 재시도가 줄어드나요?
 </div>
 
 <h2>1. 실습 환경: 사이드카 셋을 Envoy 하나로 대신해도 셈은 같아요</h2>
 
-<p>같은 스프링 부트 앱을 세 개 띄우고 환경변수로 역할을 나눴어요. <code>svc-a</code>는 <code>svc-b</code>를, <code>svc-b</code>는 <code>svc-c</code>를 부르는데, 둘 다 2ms를 쉰 뒤에 아래를 부르고 거기서 받은 상태 코드를 그대로 위로 돌려줘요. 맨 아래 <code>svc-c</code>는 5ms를 쉬었다가 무조건 503을 내요. 서비스끼리 주고받는 요청은 전부 Envoy를 거치고, 재시도도 앱이 아니라 Envoy가 해요.</p>
+<p>같은 스프링 부트 앱을 세 개 띄우고 환경변수로 역할을 나눴어요. <code>svc-a</code>는 <code>svc-b</code>를, <code>svc-b</code>는 <code>svc-c</code>를 호출해요. 둘 다 요청을 받으면 2ms 기다렸다가 다음 서비스에 요청을 보내고, 응답으로 받은 상태 코드를 요청한 쪽에 그대로 돌려줘요. 맨 아래 <code>svc-c</code>는 5ms를 쉬었다가 무조건 503을 내요. 서비스끼리 주고받는 요청은 전부 Envoy를 거치고, 재시도도 앱이 아니라 Envoy가 해요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 사이드카 (sidecar)</div>
-  서비스 옆에 붙어서 그 서비스가 주고받는 요청을 대신 처리하는 프록시예요. 서비스가 사이드카로 요청을 보내면 재시도와 타임아웃은 사이드카가 자기 설정대로 처리해요. 서비스끼리의 통신을 프록시에 맡겨 한꺼번에 관리하는 구조를 서비스 메시라고 하는데, 여기서 서비스 인스턴스마다 하나씩 붙이는 Envoy가 바로 사이드카예요.
+  서비스 옆에 붙어서 그 서비스가 주고받는 요청을 대신 처리하는 프록시예요. 서비스가 사이드카로 요청을 보내면 사이드카가 설정에 따라 재시도하고 응답을 얼마나 기다릴지(타임아웃)도 정해요. 서비스끼리의 통신을 프록시에 맡겨 한꺼번에 관리하는 구조를 서비스 메시라고 하는데, 여기서 서비스 인스턴스마다 하나씩 붙이는 Envoy가 바로 사이드카예요.
 </div>
 
 <p>원래대로라면 Envoy도 인스턴스마다 하나씩, 모두 세 개가 있어야 해요. 이번에는 Envoy를 하나만 띄우고 그 안에 리스너 셋(포트 10000, 10001, 10002)과 클러스터 셋을 만들어서 사이드카 셋을 대신하게 했어요. 리스너는 Envoy가 요청을 받는 입구이고, 클러스터는 그 요청을 넘겨줄 서버를 묶은 단위예요. 재시도 횟수도, 동시에 진행 중인 재시도 수도 클러스터마다 따로 세니까, 이번처럼 서비스마다 인스턴스가 하나면 Envoy를 셋으로 나눠도 셈은 같아요. 인스턴스가 여러 대일 때 무엇이 달라지는지는 4절에서 볼게요.</p>
@@ -193,12 +195,12 @@
   <text class="tmlab5a-n27" x="662" y="234" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f">× 27</text>
   <path d="M60 250 C 250 247, 450 252, 660 249" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8"/>
   <text x="350" y="274" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">층마다 retry_on: 5xx, num_retries: 2 (시도 3번)</text>
-  <text class="tmlab5a-end" x="350" y="304" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">사용자 요청 하나에 svc-c는 최대 3 × 3 × 3 = 27번 불려요</text>
+  <text class="tmlab5a-end" x="350" y="304" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">사용자 요청 한 건당 svc-c가 받는 요청은 최대 3 × 3 × 3 = 27건이에요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. 재시도는 층을 지날 때마다 곱해져요</div>
 
-<p>재시도 설정은 네 가지로 나누고, Envoy 설정 파일만 바꿔 가며 돌렸어요. 기준은 세 층 모두 재시도를 2번씩 하는 <code>retry</code>이고, 아래에 ‘위와 같고’라고 적은 <code>retry-nocb</code>와 <code>budget</code>은 둘 다 이 <code>retry</code>에서 동시 재시도 상한만 다르게 잡았어요.</p>
+<p>재시도 설정은 네 가지로 나누고, Envoy 설정 파일만 바꿔 가며 돌렸어요. 세 층 모두 2번씩 재시도하는 <code>retry</code>를 기준으로 삼았어요. <code>retry-nocb</code>와 <code>budget</code>은 여기서 동시 재시도 상한만 바꿨어요.</p>
 
 <div class="obsv-code">retry        세 층 모두 retry_on: 5xx, num_retries: 2. 서킷 브레이커는 기본값
 retry-nocb   위와 같고 클러스터의 동시 재시도 상한 max_retries 를 10000 으로
@@ -222,7 +224,7 @@ docker compose up -d --build
 
 <h2>2. 한 번에 하나씩 보내면 맨 아래가 받는 요청은 정확히 27배가 돼요</h2>
 
-<p>먼저 k6 가상 사용자 한 명이 요청 200개를 차례로 보내게 했어요. 앞 요청의 응답을 받고 나서야 다음 요청을 보내요. 아래 결과에서 <code>배율</code>은 구간마다 보낸 요청 수를 사용자 요청 수로 나눈 값이에요.</p>
+<p>먼저 k6 가상 사용자 한 명이 요청 200개를 차례로 보내게 했어요. 앞 요청의 응답을 받고 나서야 다음 요청을 보내요. 아래 결과에서 <code>배율</code>은 구간마다 보낸 요청 수를 사용자 요청 수로 나눈 값이에요. 요청마다 실패 응답을 받기까지 걸린 시간을 짧은 순서로 늘어놓으면 가운데 값이 p50이고 99% 지점의 값이 p99예요.</p>
 
 <div class="obsv-code">seq-retry: reqs=200 failed=100.0% p50=728 p99=858 max=868 (ms)
 사용자 요청(edge 가 받은 것) 200
@@ -231,7 +233,7 @@ edge -> svc-a         600    3.00     400         0       200
 svc-a -> svc-b       1800    9.00    1200         0       600
 svc-b -> svc-c       5400   27.00    3600         0      1800</div>
 
-<p>배율이 3, 9, 27로 한 건의 오차도 없이 나왔어요. <code>횟수 소진</code>(<code>upstream_rq_retry_limit_exceeded</code>)은 재시도 2번을 다 쓰고도 실패한 요청 수예요. <code>svc-c</code>가 늘 503을 내니까 <code>svc-b</code>가 받은 1,800건도 저마다 재시도 2번을 다 쓰고 실패했고, 그래서 맨 아래 구간의 횟수 소진이 1,800이에요.</p>
+<p>세 구간의 요청 수가 계산과 한 건도 어긋나지 않았어요. 사용자 요청 수의 정확히 3배, 9배, 27배였어요. <code>횟수 소진</code>(<code>upstream_rq_retry_limit_exceeded</code>)은 재시도 2번을 다 쓰고도 실패한 요청 수예요. <code>svc-c</code>가 늘 503을 돌려줘서 Envoy는 <code>svc-b</code>가 받은 요청 1,800건을 한 건당 두 번씩 더 보냈어요. 그래도 모두 실패해서 맨 아래 구간의 <code>횟수 소진</code>에 1,800건이 찍혔어요.</p>
 
 <p>한 번에 하나씩 보낼 때는 동시에 진행되는 재시도가 클러스터마다 하나를 넘지 않아요. 4절에서 볼 동시 재시도 상한에 걸릴 일이 없으니 상한에 막힌 횟수인 <code>overflow</code>도 모두 0이에요. 재시도 예산을 건 <code>budget</code> 설정으로 똑같이 200건을 보냈을 때도 3배, 9배, 27배가 그대로 나왔어요.</p>
 
@@ -247,15 +249,15 @@ svc-b -> svc-c       5400   27.00    3600         0      1800</div>
 
 <p>초당 요청 수로 그려 보면 1.4건이던 사용자 요청이 맨 아래에서는 37건이 돼요. 사용자 요청은 Envoy 통계에서 가져왔고, 서비스 셋의 선은 앱이 요청을 받을 때마다 하나씩 올린 Micrometer(자바 앱의 지표를 모으는 라이브러리) 카운터로 그렸어요. 요청을 받는 앱에서 따로 세어 봐도 층마다 세 배였어요.</p>
 
-<p>사용자가 기다린 시간도 길었어요. 응답 시간을 짧은 순서로 줄 세웠을 때 한가운데 오는 값을 p50이라고 하는데, 이 값이 728ms였어요. <code>svc-c</code>는 5ms 만에 실패하는데 맨 위에서는 0.7초를 기다린 거예요. 재시도하기 전에 기다리는 시간이 층마다 쌓여서 이렇게 길어졌어요.</p>
+<p>사용자가 기다린 시간의 중앙값(p50)은 728ms였어요. <code>svc-c</code>는 5ms 만에 실패하는데 맨 위에서는 0.7초를 기다린 거예요. 재시도하기 전에 기다리는 시간이 층마다 쌓여서 이렇게 길어졌어요.</p>
 
-<h2>3. 두 번째 재시도는 문서에 적힌 75ms가 아니라 길어야 50ms를 기다려요</h2>
+<h2>3. 두 번째 재시도 전 대기 시간의 상한은 문서에선 75ms, 당시 읽은 코드에선 50ms였어요</h2>
 
-<p>0.7초가 어디서 나왔는지 보려고 <code>svc-c</code>에 요청이 도착한 시각을 로그로 남겼어요. 같은 요청을 다시 보낸 시도끼리는 <code>x-request-id</code>가 같아서, 앞 시도와 다음 시도가 얼마나 떨어져 있는지 잴 수 있어요. 2절과 같은 조건(<code>retry</code> 설정으로 한 번에 하나씩 200건)으로 한 번 더 돌렸고, 이때 p50은 732ms였어요.</p>
+<p>0.7초가 어디서 나왔는지 보려고 <code>svc-c</code>에 요청이 도착한 시각을 로그로 남겼어요. 처음 보낸 요청과 재시도에는 같은 <code>x-request-id</code>가 찍혀요. 이 값이 같은 로그를 모으면 요청이 얼마 만에 다시 도착했는지 알 수 있어요. 2절과 같은 조건(<code>retry</code> 설정으로 한 번에 하나씩 200건)으로 한 번 더 돌렸고, 이때 p50은 732ms였어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 백오프와 지터 (backoff, jitter)</div>
-  재시도하기 전에 기다리는 시간이 백오프예요. 실패가 거듭될수록 길게 잡아요. 지터는 여러 요청이 한순간에 몰리지 않게 이 시간에 섞는 무작위 값이고요. 0부터 최대 대기 시간 사이에서 고르게 뽑는 방식을 <a href="https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/">Full Jitter</a>라고 하는데, Envoy도 이 방식을 써요.
+  재시도하기 전에 기다리는 시간이 백오프예요. 실패가 거듭될수록 길게 잡아요. 지터는 여러 요청이 한순간에 몰리지 않게 이 시간에 섞는 무작위 값이고요. 0과 상한 사이에서 대기 시간을 고르게 뽑는 방식을 <a href="https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/">Full Jitter</a>라고 하는데, Envoy도 이 방식을 써요.
 </div>
 
 <div class="obsv-code"># retry 모드로 한 번 돌린 뒤(모드가 바뀌면 run.sh 가 svc-c 를 기본값으로 다시 띄운다)
@@ -268,13 +270,13 @@ docker compose logs --since 5m svc-c | python3 backoff.py
 2번째 시도 -> 3번째 시도 (1800건): 최소 6.0ms, 중앙값 32.0ms, 최대 64.6ms
    10ms 구간: 0~10:98 10~20:369 20~30:362 30~40:356 40~50:330 50~60:276 60~70:9</div>
 
-<p>간격에는 백오프로 기다린 시간 말고도 <code>svc-c</code>가 요청을 처리하는 데 쓴 약 5ms와 요청이 오간 시간이 들어 있어요. 처음 셌을 때는 1,800건이 아니라 1,808건이 나왔는데, 측정 직전에 손으로 보낸 워밍업 요청 20개 가운데 끝부분이 <code>--since 5m</code> 범위에 섞여 들어온 거였어요. 위 숫자는 이렇게 섞인 로그 25줄을 빼고 다시 센 값이에요.</p>
+<p>간격에는 백오프로 기다린 시간 말고도 <code>svc-c</code>가 요청을 처리하는 데 쓴 약 5ms와 요청이 오간 시간이 들어 있어요. 처음 세어 보니 1,808건으로 예상한 1,800건보다 8건이 많았어요. 측정 직전에 워밍업으로 요청 20건을 직접 보냈는데 <code>--since 5m</code>으로 조회하니 마지막 몇 건의 로그까지 딸려 왔어요. 위 결과는 워밍업 로그 25줄을 빼고 다시 센 값이에요.</p>
 
-<p><a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/configuration/http/http_filters/router_filter">Envoy 1.39.3 문서</a>에는 기본 간격이 25ms일 때 N번째 재시도가 [0, (2<sup>N</sup> − 1) × 25ms)에서 무작위로 고른 시간만큼 기다리고, 아무리 길어져도 기본 간격의 10배인 250ms를 넘지 않는다고 나와요. 이 공식이면 두 번째 재시도는 0~75ms를 기다려야 해요. 그런데 재 보니 두 번째 재시도에서 간격이 60ms를 넘은 건 1,800건 중 9건뿐이었어요. 0~75ms에서 고르게 뽑는다면 기다리는 시간만으로 60ms를 넘는 경우가 다섯 번에 한 번꼴로 나와야 하는데 말이에요.</p>
+<p><a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/configuration/http/http_filters/router_filter">Envoy 1.39.3 문서</a>에는 기본 간격이 25ms일 때 N번째 재시도가 [0, (2<sup>N</sup> − 1) × 25ms)에서 무작위로 고른 시간만큼 기다리고, 아무리 길어져도 기본 간격의 10배인 250ms를 넘지 않는다고 나와요. 이 공식대로면 두 번째 재시도 전에는 0ms 이상 75ms 미만으로 기다려요. 그런데 재 보니 두 번째 재시도에서 간격이 60ms를 넘은 건 1,800건 중 9건뿐이었어요. 0~75ms에서 고르게 뽑는다면 기다리는 시간만으로 60ms를 넘는 경우가 다섯 번에 한 번꼴로 나와야 하는데 말이에요.</p>
 
-<p>첫 번째 재시도와 견줘 봐도 그래요. 첫 번째는 0~25ms를 기다리는데 간격이 5.6~39.8ms였으니, 처리하고 오가는 데 6~15ms쯤이 더 붙은 셈이에요. 두 번째에서 가장 길었던 간격은 64.6ms였어요. 여기서 15ms를 빼면 약 50ms이고 6ms만 빼도 59ms쯤이라, 75ms 가까이 기다린 재시도가 있었다고 보기는 어려워요.</p>
 
-<p>Envoy 1.39.3 <a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/common/backoff_strategy.cc">소스</a>를 열어 보니 이유가 있었어요. <code>JitteredExponentialBackOffStrategy</code>는 이번 최대 대기 시간 안에서 무작위 값을 뽑고 나서, 다음에 쓸 최대 대기 시간을 두 배로 늘려요.</p>
+
+<p>당시 Envoy 1.39.3 <a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/common/backoff_strategy.cc">소스 코드</a>를 읽고 실습 기록에 적어 둔 계산법은 문서와 달랐어요. <code>JitteredExponentialBackOffStrategy</code>는 먼저 이번 대기 시간의 상한을 <code>backoff</code>에 저장해요. 다음에 쓸 상한(<code>next_interval_</code>)을 250ms까지 두 배씩 늘린 뒤, 앞서 저장한 <code>backoff</code>를 기준으로 이번에 기다릴 시간을 무작위로 뽑아요.</p>
 
 <div class="obsv-code">// source/common/common/backoff_strategy.cc (v1.39.3)
 uint64_t JitteredExponentialBackOffStrategy::nextBackOffMs() {
@@ -290,9 +292,11 @@ uint64_t JitteredExponentialBackOffStrategy::nextBackOffMs() {
 다섯 번째부터   [0, 250ms)    문서: [0, 250ms)
 # doubling_limit_ = max_interval_ / 2 = 125. 200 은 125 를 넘으니 다음은 두 배가 아니라 250 으로 묶인다</div>
 
-<p><span class="obsv-mark">N번째 재시도는 [0, min(25 × 2<sup>N−1</sup>, 250))ms에서 고른 시간만큼 기다리고, 두 번째부터 네 번째까지는 이 범위가 문서의 공식보다 좁아요.</span> 측정값도 소스 쪽과 맞아요. 간격이 흩어진 폭이 첫 번째는 약 34ms, 두 번째는 약 59ms라 25ms쯤 차이 나는데, 문서의 공식대로라면 50ms가 벌어져야 하거든요.</p>
+<p>당시 코드에서 읽은 N번째 재시도의 대기 시간 범위는 [0, min(25 × 2<sup>N−1</sup>, 250))ms예요. <span class="obsv-mark">두 번째부터 네 번째 재시도까지는 대기 시간의 상한이 문서의 공식으로 구한 값보다 낮아요.</span></p>
 
-<p>이제 0.7초도 어림해 볼 수 있어요. <code>svc-b</code>가 요청 하나를 보내면 <code>svc-c</code>에서 세 번 실패해요. 처리 5ms가 세 번이고 재시도 전에 평균 12.5ms와 25ms를 기다리니 약 50ms, 요청이 오가는 시간까지 넣으면 60ms쯤이에요. 한 층 위에서는 이 60ms를 세 번 기다려야 해요. 여기에 앱이 시도마다 쉬는 2ms와 재시도하기 전에 기다리는 시간도 더해져요. 그래서 한 층 올라갈 때마다 세 배 넘게 길어져서 약 60ms → 약 220ms → 약 720ms가 되고, 실제로 잰 p50 728ms와도 맞아요.</p>
+<p>도착 간격의 최댓값에서 최솟값을 빼면 첫 번째 재시도는 약 34ms, 두 번째는 약 59ms예요. 두 값의 차이는 약 25ms로, 문서에서 계산한 두 상한의 차이(50ms)보다 당시 코드에서 구한 차이(25ms)에 가까워요. 다만 두 번째 재시도에서 가장 길었던 64.6ms에도 처리 시간과 왕복 시간이 들어 있어요. 표본에 따라 최댓값과 최솟값도 달라지니 도착 간격만으로 백오프 공식을 확정할 수는 없어요.</p>
+
+<p>이제 0.7초도 어림해 볼 수 있어요. <code>svc-b</code>가 요청 하나를 보내면 <code>svc-c</code>에서 세 번 실패해요. <code>svc-c</code>가 세 번 처리하는 데 5ms씩 모두 15ms가 걸려요. 코드에서는 밀리초 단위로 정수를 뽑지만, 계산을 쉽게 하려고 연속적인 값에서 고르게 뽑는다고 가정해 볼게요. 그러면 첫 번째 재시도 전에는 평균 12.5ms, 두 번째 전에는 평균 25ms를 기다려요. 처리 시간까지 약 50ms, 요청이 오가는 시간까지 더하면 60ms쯤이에요. 한 층 위에서는 이 60ms를 세 번 기다려야 해요. 여기에 앱이 시도마다 쉬는 2ms와 재시도하기 전에 기다리는 시간도 더해져요. 한 층 올라갈 때마다 응답을 기다리는 시간이 약 60ms에서 220ms로, 다시 720ms로 세 배 넘게 늘어요. 맨 위에서 기다리는 시간은 2절에서 잰 p50(728ms)과 비슷해요.</p>
 
 <h2>4. 초당 100건을 보내자 동시 재시도 상한 3개에 걸려 3.3배로 줄었어요</h2>
 
@@ -326,7 +330,7 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 동시 재시도 상한 (max_retries)과 overflow</div>
   클러스터 하나로 보내는 재시도를 동시에 몇 개까지 진행할 수 있는지 정한 값이에요. 1.39.3 문서를 보면 <a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/api-v3/config/cluster/v3/circuit_breaker.proto">기본값은 3</a>이에요. 요청 하나를 몇 번까지 재시도할지 정하는 <code>num_retries</code>와는 다른 숫자예요. 상한에 걸리면 재시도를 보내지 않고 <a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/configuration/http/http_filters/router_filter"><code>upstream_rq_retry_overflow</code></a>를 하나 올려요.<br><br>
-  이 상한은 서비스 전체를 통틀어 3개가 아니라 <b>Envoy마다, 그 안에서도 클러스터마다 따로 3개씩</b>이에요. <a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/intro/arch_overview/upstream/circuit_breaking">1.39.3 서킷 브레이킹 문서</a>에도 Envoy끼리 이 값을 서로 맞추지 않는다고(not coordinated) 나와요. <code>svc-b</code>가 30대이고 사이드카도 30개라면 <code>svc-c</code>로 가는 재시도는 모두 합쳐 90개까지 동시에 나갈 수 있어요.
+  이 상한은 서비스 전체를 통틀어 3개가 아니라 <b>Envoy마다, 그 안에서도 클러스터마다 따로 3개씩</b>이에요. <a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/intro/arch_overview/upstream/circuit_breaking">1.39.3 서킷 브레이킹 문서</a>에도 Envoy끼리 이 값을 서로 맞추지 않는다고(not coordinated) 나와요. <code>svc-b</code>가 30대이고 사이드카도 30개라면 <code>svc-c</code>로 가는 재시도의 상한은 설정상 30 × 3 = 90개예요. 여러 작업 스레드가 동시에 빈자리를 확인하면 실제 동시 재시도 수는 이 값을 잠시 넘을 수 있어요.
 </div>
 
 <div class="obsv-fig">
@@ -334,9 +338,11 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
 </div>
 <div class="obsv-figcap">그림 4. 기본값 3개에 막혀 보내지 못한 재시도가 초당 수백 건씩 나와요</div>
 
-<p>초당 100건을 보냈을 뿐인데 동시 재시도 3개로는 왜 모자랄까요? 재시도를 언제부터 언제까지 ‘진행 중’으로 세는지 보면 알 수 있어요. <a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/router/retry_state_impl.cc">소스</a>를 보면 Envoy는 재시도하기로 정한 순간 카운터를 하나 올리고, 그 재시도의 결과를 받아 다음 판단을 할 때 내려요. 백오프로 기다리는 시간까지 통째로 들어가는 거예요.</p>
+<p>초당 100건을 보냈을 뿐인데 동시 재시도 3개로는 왜 모자랄까요? 재시도를 언제부터 언제까지 ‘진행 중’으로 세는지 보면 알 수 있어요. 당시 <a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/router/retry_state_impl.cc">소스 코드</a>를 살펴보니 Envoy는 재시도하기로 정한 순간 카운터를 1만큼 올려요. 결과를 보고 다시 시도할지 결정할 때 1만큼 내리고요. 백오프로 기다리는 시간까지 통째로 들어가는 거예요.</p>
 
-<p><code>svc-c</code>는 5ms 만에 실패하는데 재시도는 첫 번째가 평균 12.5ms, 두 번째가 평균 25ms를 기다려요. 여기에 요청을 처리하고 주고받는 시간 6ms쯤을 더하면, 첫 번째 재시도는 약 18.5ms, 두 번째는 약 31ms 동안 동시 재시도 자리 3개 가운데 하나를 차지해요. 첫 번째와 두 번째가 반반이라고 보면 평균 25ms쯤이니 자리 3개로는 1초에 많아야 120건쯤 보낼 수 있어요. 실제로 나간 재시도는 위 표로 셀 수 있어요. <code>svc-c</code>의 3.30배에서 <code>svc-b</code>의 2.18배를 빼면 재시도만 남는데, 초당 약 112건이에요. 어림한 값이지만 자리 3개가 거의 내내 차 있었다고 보면 앞뒤가 맞아요.</p>
+<p>3절처럼 대기 시간을 연속적인 값으로 어림하면 첫 번째 재시도 전에는 평균 12.5ms, 두 번째 전에는 평균 25ms를 기다려요. <code>svc-c</code>가 처리하고 응답이 돌아오기까지 약 6ms가 걸린다고 보면 각각 18.5ms, 31ms쯤 자리를 차지해요. 두 재시도가 반반씩 섞인다면 평균 약 25ms예요. 이 비율로 세 자리가 계속 차 있을 때 장기 평균으로 초당 약 120건을 다시 보낼 수 있어요.</p>
+
+<p><code>svc-b</code>는 요청을 받을 때마다 <code>svc-c</code>에 한 번씩 요청을 보내요. 그래서 표에 나온 <code>svc-c</code>의 배율(3.30)에서 <code>svc-b</code>의 배율(2.18)을 빼면 사용자 요청 한 건당 Envoy가 <code>svc-c</code>에 몇 번이나 다시 보냈는지 알 수 있어요. 평균 1.12번이니 사용자 요청이 초당 100건일 때 재시도는 초당 약 112건이었어요. 첫 번째 재시도 뒤에 두 번째가 막힐 수도 있어서 실제 비율이나 세 자리가 얼마나 자주 찼는지는 이 숫자만으로 알 수 없어요.</p>
 
 <p>자리가 없으면 Envoy는 재시도를 보내지 않고 <code>overflow</code>만 하나 올린 뒤, 더 기다릴 것 없이 곧바로 위층에 실패를 돌려줘요. 상한을 풀었을 때 682ms이던 p50이 기본값에서 63ms인 것도 이 때문이에요.</p>
 
@@ -385,7 +391,7 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
   <g class="tmlab5b-over">
     <text x="24" y="227" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">자리 없음</text>
     <path d="M249 213 C 254 217, 259 222, 263 227 M263 213 C 259 217, 253 222, 249 227" fill="none" stroke="#b3502f" stroke-width="3" stroke-linecap="round"/>
-    <text x="274" y="227" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">재시도를 보내지 않고 바로 실패해요 (overflow 1 증가)</text>
+    <text x="274" y="227" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">재시도 없이 바로 실패해요(overflow 1 증가)</text>
   </g>
   <path d="M130 246 C 300 245, 500 247, 676 246" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrR3)"/>
   <path d="M130 242 C 130.5 245, 129.5 247, 130 250 M220 242 C 220.5 245, 219.5 247, 220 250 M310 242 C 310.5 245, 309.5 247, 310 250 M400 242 C 400.5 245, 399.5 247, 400 250 M490 242 C 490.5 245, 489.5 247, 490 250 M580 242 C 580.5 245, 579.5 247, 580 250 M670 242 C 670.5 245, 669.5 247, 670 250" fill="none" stroke="#3d3a34" stroke-width="1.8" stroke-linecap="round"/>
@@ -397,37 +403,37 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
   <text x="580" y="266" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">50ms</text>
   <text x="670" y="266" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">60ms</text>
   <path d="M130 280 C 137.2 278.5, 145.6 281.5, 154 280 C 155 286, 153.5 291, 154 296 C 145.6 297.5, 137.2 294.5, 130.5 296 C 129 291, 131 286, 130 280 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2"/>
-  <text x="162" y="295" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">재시도 전에 기다리는 시간(평균)</text>
+  <text x="162" y="295" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">재시도 전 평균 대기 시간</text>
   <path d="M390 280 C 397.2 278.5, 405.6 281.5, 414 280 C 415 286, 413.5 291, 414 296 C 405.6 297.5, 397.2 294.5, 390.5 296 C 389 291, 391 286, 390 280 Z" fill="#dfe9f4" stroke="#4a7fb5" stroke-width="2"/>
-  <text x="422" y="295" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">보내고 실패를 받기까지(약 6ms)</text>
-  <text class="tmlab5b-end" x="350" y="334" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">기다리는 동안에도 자리를 차지해서 3개로는 모자라요</text>
+  <text x="422" y="295" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">실패 응답이 오기까지(약 6ms)</text>
+  <text class="tmlab5b-end" x="350" y="334" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">이번 실험에서는 대기 중에도 자리를 차지해 3개로는 모자랐어요</text>
   <path class="fm-mo tmlab5b-head" d="M130 74 C 131 116, 129 158, 130 200 M130 236 C 130.6 239, 129.6 243, 130 246" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
 </svg>
 </div>
-<div class="obsv-figcap">그림 5. 재시도는 기다리는 동안에도 자리를 차지해요 (재시도를 시작한 시각은 예로 든 값이에요)</div>
+<div class="obsv-figcap">그림 5. 백오프 동안에도 재시도 자리를 차지해요. 대기 시간은 연속적인 값으로 어림한 평균이고 시작 시각은 예로 들었어요.</div>
 
-<p><code>edge-only</code>도 3배가 나와야 할 것 같은데 1.85배에 그쳤어요. 재시도를 한 층에서만 켰지만, 그 한 층도 똑같이 동시 상한 3개에 걸렸거든요. 아래 두 층은 받은 요청을 한 번씩만 넘기니 세 구간의 배율이 모두 같아요. 다만 재시도를 켠 층은 5편에서 권한 층과 달라요. 5편에서는 실패한 곳을 직접 부르는 층에서만 재시도하라고 했는데, 여기서는 맨 위층에서만 켰어요.</p>
+<p><code>edge-only</code>도 3배가 나와야 할 것 같은데 1.85배에 그쳤어요. 재시도를 한 층에서만 켰지만, 그 한 층도 똑같이 동시 상한 3개에 걸렸거든요. 아래 두 층은 받은 요청을 한 번씩만 넘기니 세 구간의 배율이 모두 같아요. 5편에서는 실패한 서비스를 직접 호출하는 층에서만 재시도하라고 권했는데, 이번 <code>edge-only</code> 실험에서는 맨 위층에서만 켰어요.</p>
 
 <p>3.30배는 이번 환경에서 나온 숫자로만 봐 주세요. 응답 속도나 요청량이 바뀌면 상한에 걸리는 정도도 달라져요. 응답이 느려지면 재시도 하나가 자리를 더 오래 차지해서 1초에 보낼 수 있는 재시도가 줄어요. 요청량이 바뀌면 어떻게 되는지는 5절에서 볼 텐데, 같은 <code>retry</code> 설정인데도 요청이 더 몰리자 배율이 1.04배까지 내려갔어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: 장애 때는 물론이고 평소에도 기본값 3개에 걸릴 수 있어요</div>
-  &bull; 상한이 있는 줄 모르면 장애가 났을 때 숫자를 잘못 읽기 쉬워요. 이번에도 재시도를 세 겹으로 걸었는데 맨 아래 부하는 27배가 아니라 3.3배였어요<br>
+
   &bull; 요청이 많은 클러스터에서는 평소에도 일시적인 오류가 몇 개만 겹치면 동시에 나가야 할 재시도가 3개를 넘어요. 이때 상한에 막힌 요청은 더 시도해 보지 못하고 바로 실패로 끝나요<br>
   &bull; <code>upstream_rq_retry_overflow</code>가 늘고 있으면 재시도가 설정한 횟수만큼 나가지 못하고 있는 거예요. 대시보드에 함께 띄워 두세요<br>
-  &bull; 서비스 메시를 쓴다면 실제로 적용된 <code>max_retries</code>부터 확인하세요. 기본값 3은 Envoy를 직접 설정했을 때의 값이고, 메시가 다른 값을 넣어 둘 수 있어요. 예를 들어 <a href="https://istio.io/v1.32/docs/reference/config/networking/destination-rule/">Istio 1.32 문서</a>를 보면 DestinationRule의 <code>maxRetries</code> 기본값이 2<sup>32</sup>−1이라, 이대로라면 이번 실습의 <code>retry</code>보다 <code>retry-nocb</code>에 가까워요. 문서에서 읽은 값이고 Istio로 직접 재 보지는 않았어요
+  &bull; 서비스 메시를 쓴다면 실제로 적용된 <code>max_retries</code>부터 확인하세요. 당시 글에는 Istio 1.32의 <code>maxRetries</code> 기본값을 2<sup>32</sup>−1로 적었어요. <a href="https://istio.io/latest/docs/reference/config/networking/destination-rule/">현재 Istio의 DestinationRule 문서</a>에도 같은 값이 나와요. 이번에 1.32 문서까지 다시 확인하진 못했고 실습은 Envoy만으로 진행했어요.
 </div>
 
 <h2>5. 재시도 예산은 요청이 적으면 기본값과 같고, 많으면 오히려 더 느슨해요</h2>
 
-<p>결과에서 가장 의외였던 건 <code>budget</code>이에요. 5편에서는 층마다 받은 요청의 20%까지만 재시도하면 세 층을 곱해도 약 1.73배라고 계산했어요. 다만 이건 받은 요청 수의 20%를 예산으로 잡은 단순한 계산이고, Envoy는 동시에 진행 중인 요청 수를 기준으로 잡으니 배율이 달라질 수 있다고도 적었어요. 실제로 돌려 보니 3.30배로, 기본값과 소수점 둘째 자리까지 같았어요.</p>
+<p>결과에서 가장 의외였던 건 <code>budget</code>이에요. 5편에서는 층마다 받은 요청의 20%까지만 재시도하면 세 층을 곱해도 약 1.73배라고 계산했어요. 이때는 받은 요청 수의 20%를 예산으로 잡았어요. 그런데 Envoy는 인스턴스마다 각 클러스터에서 진행 중인 요청과 대기 중인 요청을 합쳐 예산을 정해요. 그래서 실제 배율은 계산과 다를 수 있다고 5편에서도 짚었어요. 실제로 돌려 보니 3.30배로, 기본값과 소수점 둘째 자리까지 같았어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 재시도 예산 (retry_budget)</div>
   Envoy에서는 클러스터의 서킷 브레이커에 넣는 설정이에요. 동시 재시도 상한을 고정된 숫자로 두지 않고, 진행 중인 요청과 대기 중인 요청을 더한 수에 <code>budget_percent</code>를 곱해서 정해요. 이렇게 구한 값이 <code>min_retry_concurrency</code>보다 작으면 <code>min_retry_concurrency</code>를 써요. <a href="https://www.envoyproxy.io/docs/envoy/v1.39.3/api-v3/config/cluster/v3/circuit_breaker.proto">1.39.3 문서</a>에 나온 기본값은 각각 20%와 3이고, 실습에서도 이 값을 그대로 썼어요. 예산을 설정하면 <code>max_retries</code> 대신 이 값이 상한이 돼요.
 </div>
 
-<p><a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/upstream/resource_manager_impl.h">소스</a>(<code>resource_manager_impl.h</code>)에서 상한을 계산하는 부분은 이 한 줄이에요.</p>
+<p><a href="https://github.com/envoyproxy/envoy/blob/v1.39.3/source/common/upstream/resource_manager_impl.h">소스</a>(<code>resource_manager_impl.h</code>)에서 당시 확인한 상한 계산식은 이 한 줄이에요.</p>
 
 <div class="obsv-code">return std::max&lt;uint64_t&gt;(budget_percent / 100.0 * requests_for_budget, min_retry_concurrency);
 //                        20%  ×  (진행 중 + 대기 중 요청)            기본 3</div>
@@ -441,7 +447,7 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
   </defs>
   <path d="M80 250 C 250 249, 450 251, 640 250" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrR2)"/>
   <path d="M80 250 C 79 190, 81 110, 80 40" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrR2)"/>
-  <text x="600" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">진행 중인 요청 수</text>
+  <text x="600" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">진행 중 + 대기 중 요청 수</text>
   <text x="90" y="32" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">동시 재시도 상한</text>
   <text x="68" y="201" text-anchor="end" font-family="Menlo, monospace" font-size="12" fill="#8a8272">3</text>
   <text x="68" y="180" text-anchor="end" font-family="Menlo, monospace" font-size="12" fill="#8a8272">4</text>
@@ -452,28 +458,28 @@ edge-only   (맨 위만 재시도)          1.85    1.85    1.85     16ms</div>
   <path d="M80 198 C 250 197, 450 199, 620 198" fill="none" stroke="#4a7fb5" stroke-width="2.6" stroke-dasharray="8 6"/>
   <text x="560" y="218" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5">기본 max_retries = 3</text>
   <path class="tmlab5c-line" d="M82 194 C 140 193, 205 195, 264 194 C 264.7 188, 263.3 182, 264 176 C 277.8 175.2, 296.2 176.8, 310 176 C 310.7 170, 309.3 164, 310 158 C 323.8 157.2, 342.2 158.8, 356 158 C 356.7 152, 355.3 146, 356 140 C 369.8 139.2, 388.2 140.8, 402 140 C 402.7 134, 401.3 128, 402 122 C 415.8 121.2, 434.2 122.8, 448 122 C 448.7 116, 447.3 110, 448 104 C 461.8 103.2, 480.2 104.8, 494 104 C 494.7 98, 493.3 92, 494 86 C 507.8 85.2, 526.2 86.8, 540 86 C 540.7 80, 539.3 74, 540 68 C 553.8 67.2, 572.2 68.8, 586 68 C 586.7 62, 585.3 56, 586 50 C 596.2 49.2, 609.8 50.8, 620 50" fill="none" stroke="#e5a33c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="112" y="82" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">retry_budget: max(20% × 요청, 3)</text>
+  <text x="112" y="82" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">retry_budget: max(20%×(진행 중+대기 중), 3)</text>
   <text x="112" y="104" text-anchor="start" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18">20%를 곱한 값에서 소수점 아래는 버려요</text>
   <g class="fm-2">
     <path d="M92 118 C 140 116, 190 119, 238 117 C 240 134, 239 148, 238 163 C 190 165, 140 162, 93 164 C 91 148, 92 134, 92 118 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2"/>
-    <text x="165" y="137" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">초당 100건 실험(어림)</text>
-    <text x="165" y="157" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">두 선이 똑같이 3개예요</text>
+    <text x="165" y="137" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">합계가 19개 이하면</text>
+    <text x="165" y="157" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">두 상한 모두 3개</text>
   </g>
   <g class="fm-8">
     <path d="M410 138 C 460 136, 520 139, 566 137 C 568 153, 567 168, 566 183 C 520 185, 460 182, 411 184 C 409 168, 410 153, 410 138 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2"/>
-    <text x="488" y="157" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">요청이 많으면</text>
-    <text x="488" y="177" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">예산 쪽 상한이 더 높아요</text>
+    <text x="488" y="157" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">20개부터는</text>
+    <text x="488" y="177" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">예산 상한이 더 커요</text>
   </g>
   <circle class="fm-mo tmlab5c-dot" r="6.5" fill="#b3502f"/>
 </svg>
 </div>
-<div class="obsv-figcap">그림 6. 진행 중인 요청이 적을 때는 20% 예산도 기본값과 똑같이 3개까지만 허용해요</div>
+<div class="obsv-figcap">그림 6. Envoy 한 대의 한 클러스터에서 진행 중인 요청과 대기 중인 요청을 합쳐 20개가 되면 20% 예산의 상한이 3개에서 4개로 늘어요.</div>
 
-<p>진행 중인 요청이 15개일 때 20%가 딱 3개예요. 그보다 적으면 최솟값인 3개를 쓰니 기본 <code>max_retries</code>와 같은 숫자가 돼요. 15개를 넘어도 바로 늘지는 않아요. 위 계산에서 소수점 아래를 버리기 때문에 20개가 되어야 4개로 늘어요.</p>
+<p>진행 중인 요청과 대기 중인 요청이 합쳐서 15개면 20%가 딱 3개예요. 그보다 적으면 최솟값인 3개를 쓰고, 15개를 넘어도 소수점 아래를 버리니 19개까지는 그대로예요. 가령 진행 중인 요청이 15개에 대기 중인 요청이 5개라면 합계가 20개라서 재시도를 4개까지 허용해요.</p>
 
-<p>초당 100건을 보냈을 때 진행 중인 요청이 몇 개였는지는 따로 재지 않아서 어림해 봤어요. 초당 요청 수에 요청 하나가 걸리는 시간을 곱하면 돼요. <code>svc_c</code> 클러스터(Envoy 설정에서는 이름에 밑줄을 썼어요)는 초당 330건 × 약 6ms로 2개 안팎이고, 가장 오래 걸리는 <code>svc_a</code> 클러스터도 초당 148건 × 약 60ms로 10개 안팎이에요. 평균으로는 둘 다 20개에 못 미치니 예산을 걸어도 상한은 거의 내내 3개였을 거예요. 맨 아래 배율이 기본값과 똑같이 나온 것과도 맞아요.</p>
+<p>초당 100건을 보냈을 때는 이 합계가 얼마나 자주 20개를 넘나들었을까요? 같은 클러스터에서 초당 보낸 요청 수에 한 번 시도해서 응답을 받기까지 걸린 평균 시간(초)을 곱하면 평균 몇 건이 진행 중이었는지 어림할 수 있어요. 예를 들어 기본 설정(<code>retry</code>)에서 <code>svc_c</code>에는 초당 330건, <code>svc_a</code>에는 초당 148건을 보냈어요. 한 번 시도하는 데 평균 약 6ms와 60ms가 걸린다고 가정하면 진행 중인 요청은 각각 2개와 10개 안팎이에요. 다만 진행 중인 요청 수와 대기 중인 요청 수를 시간에 따라 기록해 두지 않았어요. 두 설정에서 배율이 3.30배로 같았어도 상한이 얼마나 자주 바뀌었는지는 알 수 없어요.</p>
 
-<p>그래서 진행 중인 요청을 늘려 봤어요. k6 가상 사용자 100명이 쉬지 않고 요청을 보내는 닫힌 부하로 설정마다 60초씩 돌렸어요.</p>
+<p>이번에는 더 많은 요청이 한꺼번에 몰리도록 했어요. k6 가상 사용자 100명이 쉬지 않고 요청을 보내는 닫힌 부하로 설정마다 60초씩 돌렸어요.</p>
 
 <div class="obsv-code">./run.sh retry long-retry VUS=100 DURATION=60s
 ./run.sh budget long-budget VUS=100 DURATION=60s
@@ -484,33 +490,34 @@ retry  (기본값)          271,736          283,866        1.04    19ms
 budget (20%)             210,337          285,598        1.36    18ms
 retry-nocb                 8,731          235,737       27.00   683ms</div>
 
-<p>이번에는 예산을 건 쪽이 1.36배로 기본값(1.04배)보다 <b>높았어요</b>. 기본값에서는 요청이 훨씬 많아졌는데도 상한이 여전히 3개라서 대부분 재시도 없이 바로 실패했거든요. 예산을 걸었을 때는 진행 중인 요청이 많아져 20%가 3개를 넘었고, 그만큼 재시도를 더 보냈어요. 진행 중인 요청 수는 이번에도 직접 재지 않고 앞에서처럼 어림했어요. 표에는 넣지 않았지만 <code>svc_a</code> 클러스터로 간 요청이 사용자 요청의 1.12배, 초당 약 3,900건이라 여기에 p50인 18ms를 곱하면 70개 안팎이에요. 상한이 4개로 늘기 시작하는 20개를 훌쩍 넘어요.</p>
+<p>사용자 요청 한 건당 <code>svc-c</code>로 보낸 요청은 기본 설정에서 평균 1.04건이었는데 재시도 예산을 적용하니 <b>평균 1.36건으로 늘었어요</b>. <code>svc_a</code> 클러스터로 보낸 요청도 사용자 요청의 1.12배로 초당 약 3,900건이었어요. 진행 중인 요청과 대기 중인 요청을 합친 수가 늘면서 예산이 3개를 넘어섰을 수 있어요. 다만 표의 p50인 18ms는 사용자가 최종 실패 응답을 받기까지 걸린 시간의 중앙값이에요. 재시도와 백오프까지 포함할 수 있어서 <code>svc_a</code>에 한 번 요청할 때 걸리는 평균 시간으로 쓸 수는 없어요.</p>
 
-<p><span class="obsv-mark">기본값 3개와 견주면, Envoy의 재시도 예산은 재시도를 더 막는 장치라기보다 상한을 요청량에 맞춰 늘리는 장치예요.</span> 그래서 요청이 많은 클러스터에서 기본값을 예산으로 바꾸면 재시도가 오히려 늘 수 있어요. 거꾸로 <code>max_retries</code>를 이미 100으로 올려 둔 클러스터라면, 진행 중인 요청이 500개가 되기 전까지는 20% 예산의 상한이 더 낮아요.</p>
+<p><span class="obsv-mark">기본값 3개와 견주면, Envoy의 재시도 예산은 재시도를 더 막는 장치라기보다 상한을 요청량에 맞춰 늘리는 장치예요.</span> 그래서 요청이 많은 클러스터에서 기본값을 예산으로 바꾸면 재시도가 오히려 늘 수 있어요. 거꾸로 <code>max_retries</code>를 이미 100으로 올려 둔 클러스터라면, Envoy 한 대의 해당 클러스터에서 진행 중인 요청과 대기 중인 요청을 합쳐 500개 미만일 때만 20% 예산의 상한이 더 낮아요. 진행 중인 요청이 490개에 대기 중인 요청이 10개면 이미 상한이 100개예요.</p>
 
 <p>기본값을 그대로 둘지 예산으로 바꿀지는 <a href="https://dding-shark.tistory.com/583">5편</a>에서 적은 기준으로 고르면 돼요. 평소에 필요한 재시도까지 자주 막힌다면 예산으로 바꿀 만하고, 장애가 났을 때 재시도로 늘어나는 부하를 줄이는 게 먼저라면 3개를 그대로 두는 편이 나아요.</p>
 
-<p>사용자 100명으로 돌린 결과에서 배율만 보면 놓치는 게 하나 있어요. <code>retry-nocb</code>는 27배이고 <code>retry</code>는 1.04배인데, <code>svc-c</code>가 60초 동안 받은 요청은 23만 건과 28만 건으로 크게 다르지 않아요. 닫힌 부하에서는 실패가 빨리 돌아오면 사용자가 바로 다음 요청을 보내니까, 재시도가 줄어든 만큼 새 요청이 더 들어왔어요. 사용자 100명이 쉬지 않고 보내는 이번 조건에서는 재시도 상한이 걸려 있어도 아래층 부하가 줄지 않았어요. 그러니 배율만 보지 말고 총량도 함께 봐야 해요. 총량이 이렇게 비슷해진 게 실습 환경의 처리 한계 때문이기도 한지는 확인하지 않았어요.</p>
+<p>그런데 같은 60초 동안 <code>svc-c</code>가 받은 요청을 세어 보니 <b>1.04배인 <code>retry</code>가 283,866건으로 27배인 <code>retry-nocb</code>의 235,737건보다 많았어요.</b> 닫힌 부하에서는 실패 응답이 빨리 돌아올수록 사용자가 다음 요청을 더 빨리 보내요. 그래서 배율을 계산할 때 기준으로 삼은 사용자 요청부터 각각 271,736건과 8,731건으로 차이가 났어요. 실습 환경의 처리 한계가 총량에 얼마나 영향을 줬는지는 확인하지 않았어요.</p>
 
 <h2>6. 실제 배율을 알려면 재시도 횟수와 함께 동시 재시도 상한도 봐야 해요</h2>
 
-<p>층마다 적어 둔 재시도 횟수로는 배율이 최대 몇 배까지 커질 수 있는지만 계산할 수 있어요. 요청이 몰렸을 때 Envoy 한 대가 클러스터 하나로 재시도를 1초에 몇 건까지 보낼지는 따로 어림해야 해요. 재시도 하나가 자리를 얼마나 오래 차지하는지 먼저 구하고, 동시 재시도 상한을 그 시간으로 나누면 돼요. 4절에서 3개를 25ms로 나눠 초당 120건쯤이라고 본 게 이 계산이에요.</p>
+<p>층마다 설정한 재시도 횟수로 계산할 수 있는 건 최대 배율이에요. Envoy 한 대가 한 클러스터로 초당 몇 건을 다시 보낼 수 있을지 어림하려면 재시도 한 번에 평균 몇 초씩 자리를 차지하는지 알아야 해요. 4절에서는 첫 번째와 두 번째 재시도가 반반씩 섞이고 세 자리가 계속 찬다고 가정했어요. 이때 3개를 25ms로 나눈 초당 약 120건은 장기 평균이에요.</p>
 
-<p>이번 실습에서는 맨 아래가 5ms 만에 모든 요청을 실패로 돌려주는 상황만 봤어요. 타임아웃이 나거나 요청 일부만 실패할 때 배율이 얼마나 되는지는 재지 않았어요. 재시도 횟수도 내내 2번으로 두었으니, 횟수를 바꾸면 배율이 얼마나 달라지는지도 이 결과로는 알 수 없어요.</p>
+<p>이번 실습에서는 맨 아래 서비스가 모든 요청에 5ms 만에 실패 응답을 보내는 상황만 살펴봤어요. 타임아웃이 나거나 요청 일부만 실패할 때 배율이 얼마나 되는지는 재지 않았어요. 재시도 횟수도 내내 2번으로 두었으니, 횟수를 바꾸면 배율이 얼마나 달라지는지도 이 결과로는 알 수 없어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는</div>
-  &bull; 재시도는 실패한 곳을 직접 부르는 층에서만 켜고, 나머지 층은 <code>num_retries: 0</code>으로 적어 둬요. SRE 책에서도 <a href="https://sre.google/sre-book/addressing-cascading-failures/">여러 층에서 재시도해 부하를 키우지 말라</a>고 해요. 메시나 라이브러리의 기본값 때문에 어딘가에서 켜져 있지 않은지도 확인해요<br>
+  &bull; 이번 <code>edge-only</code> 실험에서는 맨 위층에서만 재시도를 켰어요. 실제로는 같은 요청을 다시 실행해도 안전한지, 응답을 기다릴 시간이 얼마나 남았는지 판단할 수 있는 한 층을 고르세요. 나머지 층은 <code>num_retries: 0</code>으로 적어 둬요. SRE 책에서도 <a href="https://sre.google/sre-book/addressing-cascading-failures/">여러 층에서 재시도해 부하를 키우지 말라</a>고 해요. 메시나 라이브러리의 기본값 때문에 어딘가에서 켜져 있지 않은지도 확인해요<br>
   &bull; 클러스터마다 지표 세 개를 함께 봐요. <code>upstream_rq_retry</code>는 실제로 재시도한 횟수이고, <code>upstream_rq_retry_overflow</code>는 상한이나 예산에 막혀 재시도를 보내지 못한 횟수예요. <code>upstream_rq_retry_limit_exceeded</code>는 정해 둔 횟수를 다 써서 더는 재시도하지 못한 횟수고요<br>
-  &bull; <code>retry_budget</code>을 켜기 전에 그 클러스터에서 평소 동시에 진행 중인 요청이 몇 개인지 봐요. 서비스 전체를 합친 수가 아니라 Envoy 한 대에서 센 수로 봐야 해요. 기본값인 20% 예산이라면 20개가 안 될 때는 <code>max_retries</code> 기본값과 상한이 같고, 수백 개면 재시도를 훨씬 많이 허용해요<br>
-  &bull; 재시도 대기 시간은 문서에 나온 공식 대신, 지금 쓰는 버전의 소스를 보고 계산해요. Envoy 1.39.3은 N번째 재시도 전에 기다릴 시간을 [0, min(25 × 2<sup>N−1</sup>, 250))ms에서 골라요(기본 간격 25ms 기준)<br>
+  &bull; <code>retry_budget</code>을 켜기 전에 Envoy 한 대의 해당 클러스터에서 진행 중인 요청과 대기 중인 요청의 합이 시간에 따라 어떻게 달라지는지 보세요. 기본 20% 예산이라면 합계가 20개 미만일 때는 기본값과 같은 3개, 500개일 때는 100개까지 재시도를 허용해요<br>
+  &bull; 재시도 전에 얼마나 기다릴지 계산할 때는 지금 쓰는 버전의 문서와 코드를 대조하세요. 재시도 요청이 도착한 시각에서 직전 요청이 도착한 시각을 빼면 그 차이에는 처리 시간과 왕복 시간도 포함돼요<br>
   &bull; 부하 시험은 열린 부하로도 돌려 봐요. 닫힌 부하에서는 실패가 빨라질수록 새 요청이 늘어서, 재시도 때문에 부하가 얼마나 늘었는지 알아보기 어려워요
 </div>
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>세 층이 재시도를 2번씩 하도록 두고 요청을 한 번에 하나씩 보냈더니 맨 아래가 받은 요청은 정확히 27배였어요. 재시도 전에 기다리는 시간도 층마다 쌓여서 사용자는 0.7초를 기다렸고요.</b> Envoy 1.39.3이 재시도 전에 기다리는 시간은 [0, min(25 × 2<sup>N−1</sup>, 250))ms라서, 두 번째부터 네 번째까지는 문서의 공식보다 짧아요.<br><br>
-  같은 설정으로 초당 100건을 보내자 클러스터마다 기본으로 걸린 동시 재시도 상한 3개에 막혀 3.3배로 줄었어요. 20% 재시도 예산을 걸어도 진행 중인 요청이 20개가 되기 전까지는 상한이 이 기본값과 같아서, 초당 100건에서는 배율이 그대로였어요. 사용자 100명이 쉬지 않고 요청을 보내게 하자 예산을 건 쪽에서 오히려 재시도가 더 많이 나갔어요. 재시도 횟수를 몇 번으로 정했는지만 보지 말고, 동시 재시도 상한이 몇 개인지와 <code>overflow</code>가 늘고 있는지도 함께 확인하세요.
+  <b>세 층에서 두 번씩 재시도하도록 설정하고 요청을 한 번에 하나씩 보냈더니 맨 아래가 받은 요청은 정확히 27배였어요. 재시도 전에 기다리는 시간도 층마다 쌓여 사용자는 0.7초를 기다렸어요.</b> 당시 읽은 Envoy 1.39.3 코드에서는 두 번째부터 네 번째 재시도까지 대기 시간의 상한이 문서의 공식으로 계산한 값보다 낮았어요.<br><br>
+  초당 100건을 보내니 기본 상한 3개에서나 20% 예산에서나 배율은 3.30배였어요. Envoy 인스턴스 하나에서 클러스터별로 진행 중인 요청과 대기 중인 요청을 합해 20개 미만이면 두 설정의 상한은 같아요. 이 합계를 시간에 따라 기록하지 않아 실제로 얼마나 자주 상한이 달라졌는지는 몰라요.<br><br>
+  사용자 100명이 쉬지 않고 요청을 보내자 기본값에서 1.04배, 예산을 걸었을 때 1.36배였어요. 상한을 높이자 배율은 27배까지 올랐어요. 그런데 같은 60초 동안 맨 아래 서비스는 기본 설정으로 1.04배가 나왔을 때 오히려 더 많은 요청을 받았어요. 사용자 요청 한 건당 배율과 함께 같은 시간 동안 받은 총 요청 수, 동시 재시도 상한과 <code>overflow</code>도 확인하세요.
 </div>
 
 </div>
