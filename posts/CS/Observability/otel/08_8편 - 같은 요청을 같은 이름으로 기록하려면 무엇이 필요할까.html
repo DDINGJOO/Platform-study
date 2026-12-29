@@ -1,5 +1,5 @@
 <!-- tags: 시맨틱 컨벤션, 메트릭 카디널리티, Micrometer 태그, Prometheus 라벨, 개인정보 -->
-<!-- lead: 같은 HTTP 요청도 속성 이름과 단위가 다르면 다른 데이터로 읽혀요. OpenTelemetry의 시맨틱 컨벤션과 Java SDK 제한 코드를 따라가며 Micrometer·Prometheus의 태그 설계, 버전 전환, 개인정보 처리의 경계를 구분해 봤어요. -->
+<!-- lead: 계측 라이브러리를 바꿨더니 대시보드에서 주문 요청이 빠지거나 더 느려 보인다면 어디부터 확인할까요? OpenTelemetry 공식 문서와 Java SDK 코드를 읽고 요청을 기록할 때와 집계할 때 각각 무엇을 맞춰야 하는지 정리했어요. -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
 .obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
@@ -31,24 +31,24 @@
   <b>8편. 같은 요청을 같은 이름으로 기록하려면 무엇이 필요할까</b> &larr; 지금 이 글
 </div>
 
-<p>같은 주문 요청을 처리하는 데 걸린 시간을 한 서비스에선 <code>200</code>으로, 다른 서비스에선 <code>0.2</code>로 기록했다고 해 볼게요. 앞쪽은 밀리초로, 뒤쪽은 초로 쟀다면 둘 다 같은 시간이에요. 그런데 두 값을 그대로 가져다 초 단위로 표시하면 앞쪽 서비스가 훨씬 느려 보여요.</p>
-<p>주문을 조회하는 요청과 새로 등록하는 요청을 나눠 보면 어떨까요? <code>GET</code>이나 <code>POST</code> 같은 HTTP 메서드를 보면 클라이언트가 서버에 어떤 동작을 요청했는지 알 수 있어요. 한쪽은 이 메서드를 <code>http.method</code>에 적고 다른 쪽은 <code>http.request.method</code>에 적었다면 어느 한쪽 이름으로만 조회해선 두 서비스를 비교하기 어려워요. 여러 앱에서 보낸 기록을 받아 전달하는 수집기(Collector)에 두 기록이 잘 도착했어도 마찬가지예요.</p>
-<p><a href="https://dding-shark.tistory.com/687">7편에서는 HTTP 라이브러리가 어디까지 자동으로 기록하는지</a> 살펴봤어요. 작업 시간이나 결과를 기록하는 코드를 계측 코드라고 해요. 이 코드가 바뀌어도 <b>같은 요청을 같은 기준으로 비교하려면 무엇을 맞춰야 할까요?</b> 이 질문에 답하려고 OpenTelemetry(OTel) 공식 문서와 Java용 소프트웨어 개발 도구 모음(SDK) <code>v1.67.0</code>에서 기록을 처리하고 집계하는 코드를 읽어 봤어요.</p>
+<p>주문 요청을 처리하는 데 한 서비스는 <code>200</code>밀리초, 다른 서비스는 <code>0.2</code>초가 걸렸다고 해 볼게요. 처리 시간은 같은데 대시보드에서 두 숫자를 모두 초로 읽으면 한쪽이 훨씬 느려 보여요.</p>
+<p>그럼 주문 조회 요청만 골라서 비교해 볼까요? 조회에 <code>GET</code>을 쓰고 등록에 <code>POST</code>를 쓴다면 HTTP 메서드로 구분할 수 있어요. 그런데 한쪽은 메서드를 <code>http.method</code>에 적고 다른 쪽은 <code>http.request.method</code>에 적었어요. 여러 앱의 기록을 받아 전달하는 수집기(Collector)에 양쪽 기록이 다 도착해도 한 가지 이름으로 검색하면 다른 쪽은 빠져요.</p>
+<p><a href="https://dding-shark.tistory.com/687">7편에서는 HTTP 라이브러리가 어디까지 자동으로 기록하는지</a> 살펴봤어요. 이렇게 작업 시간이나 결과를 기록하는 걸 계측이라고 해요. <b>계측 라이브러리를 바꾼 뒤에도 같은 요청을 비교하려면 뭘 맞춰야 할까요?</b> 앱이 남긴 기록을 SDK가 어떻게 모으는지 알아보려고 OpenTelemetry(OTel) 공식 문서를 읽고 Java SDK <code>v1.67.0</code> 코드를 따라가 봤어요.</p>
 
-<div class="obsv-callout"><div class="obsv-ct">💡 같은 요청을 두고도 궁금한 게 달라요</div>주문 요청이 전반적으로 느려졌는지 보려면 걸린 시간을 같은 단위로 모아야 해요. 어느 주문이 느렸는지까지 찾으려면 개별 요청을 구분할 기록도 필요하고요. 이 차이가 어디서 생기는지 이름을 붙일 때부터 값을 합칠 때까지 따라가 볼게요.</div>
+<div class="obsv-callout"><div class="obsv-ct">💡 주문 요청이 느려졌을까요? 어느 주문이 느렸을까요?</div>첫 질문에 답하려면 같은 구간을 재고 이름과 단위를 맞춰서 집계해야 해요. 두 번째 질문에 답하려면 주문별로 얼마나 걸렸는지도 남아 있어야 해요. 경로별 합계만 보고는 어느 주문이 느렸는지 알 수 없거든요.</div>
 
 <h2>1. 전송 형식이 같아도 측정 구간과 단위는 따로 맞춰야 해요</h2>
-<p>앱과 수집기는 요청 처리에 걸린 시간을 메시지 어디에 어떤 형식으로 담을지 미리 정해 둬야 해요. 이렇게 값을 전송할 형식으로 바꾸는 작업을 인코딩이라고 해요. OTel에서는 HTTP로 메시지를 직접 보내거나 다른 서버의 함수를 호출하는 방식인 gRPC로 보낼 수 있어요. 두 방식에서 메시지 구조와 인코딩, 주고받는 절차를 정한 규칙이 <a href="https://opentelemetry.io/docs/specs/otlp/">OTLP(OpenTelemetry Protocol)</a>예요. HTTP 요청 시간처럼 표준에 있는 값을 어떤 이름과 단위로 적을지는 <a href="https://opentelemetry.io/docs/concepts/semantic-conventions/">시맨틱 컨벤션</a>을 보면 돼요.</p>
+<p>수집기가 앱에서 보낸 처리 시간을 읽으려면 메시지 어디에 어떤 형식으로 숫자를 담았는지 알아야 해요. 값을 전송할 형식으로 바꾸는 걸 인코딩이라고 해요. OTel에서는 HTTP로 메시지를 보내거나 다른 서버의 함수를 호출하는 방식인 gRPC를 쓸 수 있어요. 두 방식에서 메시지 구조와 인코딩, 주고받는 절차를 정한 게 <a href="https://opentelemetry.io/docs/specs/otlp/">OTLP(OpenTelemetry Protocol)</a>예요. 그럼 이 숫자가 몇 초인지, 몇 밀리초인지는 어디서 알 수 있을까요? HTTP 요청 시간처럼 표준에 있는 값이라면 <a href="https://opentelemetry.io/docs/concepts/semantic-conventions/">시맨틱 컨벤션</a>에서 이름과 단위를 찾아볼 수 있어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 시맨틱 컨벤션</div>여러 곳에서 같은 작업을 기록할 때 어떤 이름을 쓰고 그 값은 어떻게 읽을지 미리 정해 둔 규칙이에요. HTTP 요청이나 데이터베이스 호출처럼 여러 서비스에서 공통으로 하는 작업에 이런 약속이 있으면 기록을 나란히 놓고 볼 수 있어요.</div>
-<p>앞에서 본 <code>duration=200</code>과 <code>duration=0.2</code>를 같은 단위로 바꿨더니 값이 같았어요. 그런데 한쪽은 재시도 한 번에 걸린 시간이고 다른 쪽은 요청을 받고 업무 처리를 마칠 때까지 잰 시간이라면요? 둘 다 <code>duration</code>이라고 써도 서로 다른 구간을 잰 셈이에요.</p>
-<p>대시보드에서 주문 요청에 걸린 시간을 보려면 저장된 기록에서 원하는 값을 찾아올 조회문(쿼리)을 써요. 이때 어느 구간을 어떤 단위로 쟀다고 보고 쿼리를 짰는지도 중요해요.</p>
+<p>앞에서 본 <code>duration=200</code>과 <code>duration=0.2</code>는 단위를 맞추면 값이 같아요. 그런데 한쪽은 재시도 한 번에 걸린 시간을 쟀고 다른 쪽은 요청을 받아서 업무 처리를 마칠 때까지 쟀다면 어떨까요? 둘 다 <code>duration</code>이라고 적어도 잰 구간이 달라서 그대로 비교하기 어려워요.</p>
+<p>대시보드에서 주문 요청 시간을 볼 때는 저장된 값을 불러오는 조회문(쿼리)도 살펴보세요. 쿼리를 짤 때 어느 구간을 어떤 단위로 쟀다고 가정했는지 알아야 해요.</p>
 <div class="obsv-code">전송 규칙: 수신자가 이 메시지를 해석할 수 있는가?
 의미 규칙: 무엇을 어떤 단위로 잰 값인가?
 운영 계약: 우리 팀은 어떤 규칙을 전제로 쿼리와 알림을 만들었는가?
 
 수신 성공 ≠ 같은 의미 ≠ 올바른 대시보드</div>
-<p>여기서 ‘운영 계약’은 팀에서 쿼리나 알림을 만들 때 전제로 삼은 약속을 가리켜요. OTel의 기능 이름은 아니에요. 가령 지연 시간 알림에서 초 단위로 값을 비교한다면 계측 라이브러리를 바꿀 때도 코드 리뷰에서 단위가 그대로인지 짚어 봐야 해요.</p>
-<p>그럼 주문 승인 여부는 어디에 적을까요? HTTP 라이브러리로 통신이 언제 끝났는지는 알 수 있지만 주문이 승인됐는지까지는 알기 어려워요. 저는 먼저 표준에서 주문 승인 여부를 나타낼 속성을 찾아보려고 해요. 그런 속성이 없다면 앱에서 어떤 이름을 쓰고 그 속성에 어떤 값을 넣어도 되는지 문서에 남겨 둘 거예요. <span class="obsv-mark">어떤 응답을 승인으로 볼지는 주문을 처리하는 쪽에서 정해야 하니까요.</span></p>
+<p>여기서 ‘운영 계약’이라고 부른 건 팀에서 쿼리나 알림을 만들 때 정해 둔 약속이에요. OTel 기능에 붙은 이름은 아니에요. 예를 들어 지연 시간이 몇 초를 넘으면 알림을 보내기로 했다면 계측 라이브러리를 바꿀 때 코드 리뷰에서도 단위가 여전히 초인지 확인해야 해요.</p>
+<p>그럼 주문을 승인했는지는 어디에 적을까요? HTTP 라이브러리로 통신이 언제 끝났는지는 알 수 있어도 <span class="obsv-mark">어떤 응답을 승인으로 볼지는 주문을 처리하는 쪽에서 정해야 해요.</span> 저는 먼저 표준에 주문 승인 여부를 나타낼 속성이 있는지 찾아볼 거예요. 없다면 앱에서 쓸 속성 이름과 여기에 넣을 수 있는 값을 문서에 적어 두려고 해요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 340" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -68,7 +68,7 @@
 <h2>2. 서비스 이름과 기록을 남긴 라이브러리 이름은 따로 적어요</h2>
 <p><code>checkout</code> 서비스에서 주문 요청을 받았다고 해 볼게요. HTTP 프레임워크는 요청을 처리한 시간을 자동으로 기록하고, 개발자는 주문을 승인하는 구간을 직접 기록할 수 있어요. 이렇게 작업 하나를 실행한 기록을 스팬(span)이라고 해요. 두 스팬에 서비스 이름만 있으면 어느 라이브러리의 어떤 버전으로 기록했는지 구별하기 어려워요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 Resource와 Instrumentation Scope</div>요청을 처리한 서비스나 프로세스 정보는 Resource에, 기록을 남긴 라이브러리나 모듈 정보는 Instrumentation Scope에 적어요. 주문 승인 여부처럼 요청마다 달라지는 값은 해당 작업의 속성으로 남길 수 있어요.</div>
-<p>같은 서비스를 여러 개 띄웠을 때 실행 중인 서비스 하나하나를 인스턴스라고 불러요. <a href="https://opentelemetry.io/docs/concepts/resources/">Resource의 <code>service.name</code></a>에는 이 인스턴스들이 함께 쓰는 서비스 이름을 넣어요. 스팬을 만드는 Tracer나 수치를 기록하는 Meter를 얻을 때 <a href="https://opentelemetry.io/docs/concepts/instrumentation-scope/">Instrumentation Scope의 이름</a>을 정해요. 필요하면 버전이나 속성, 어떤 규칙에 따라 기록했는지 알려 주는 스키마 URL도 덧붙일 수 있어요.</p>
+<p><code>checkout</code>을 여러 개 띄우면 실행 중인 서비스 하나하나를 인스턴스라고 불러요. 어느 인스턴스에서 기록하든 <a href="https://opentelemetry.io/docs/concepts/resources/">Resource의 <code>service.name</code></a>에는 <code>checkout</code>을 넣어요. 어느 모듈에서 기록했는지는 <a href="https://opentelemetry.io/docs/concepts/instrumentation-scope/">Instrumentation Scope의 이름</a>으로 구분해요. 스팬을 만드는 Tracer나 수치를 기록하는 Meter를 얻을 때 이 이름을 정하고 필요하면 버전과 속성도 덧붙여요. 어떤 규칙에 따라 기록했는지 알려 주는 스키마 URL도 넣을 수 있어요.</p>
 <div class="obsv-code">Resource
   service.name = checkout
 
@@ -78,30 +78,32 @@ Instrumentation Scope
 
 개별 작업의 속성
   app.checkout.outcome = accepted</div>
-<p>예시에서 <code>app.checkout.outcome</code>은 주문 결과를 설명하려고 만든 이름이에요. 이 자리에 들어갈 값은 주문마다 달라도 되지만 <code>service.name</code>에 주문 번호를 넣으면 같은 서비스가 주문마다 다른 이름으로 보여요. 여러 서비스에서 공통으로 쓰는 계측 라이브러리 이름을 넣으면 반대로 서로 다른 서비스가 같은 이름으로 보이고요.</p>
+<p>위에서 계측 라이브러리 버전은 <code>1.0.0</code>으로 가정했어요. 주문 결과를 나타내는 <code>app.checkout.outcome</code>도 예로 만든 속성이에요. 주문마다 결과가 달라져도 서비스 이름은 그대로예요. <code>service.name</code>에 주문 번호를 넣으면 같은 서비스가 주문마다 다른 이름으로 보이고, 여러 서비스가 함께 쓰는 계측 라이브러리 이름을 넣으면 서로 다른 서비스가 한 이름으로 보여요.</p>
 <p>요청 수처럼 수치로 기록한 메트릭을 볼 때는 Resource의 어떤 값을 기준으로 나눠 저장하는지도 살펴봐야 해요. 서비스 이름이 같아도 인스턴스마다 식별자가 다를 수 있어요. 앱을 격리된 환경인 컨테이너에 띄웠다면 컨테이너마다 식별자도 따로 있고요. 어떤 식별자까지 구분해서 저장할지는 데이터를 내보내는 모듈(Exporter)과 수집기, 저장 서버의 설정에 따라 달라져요.</p>
 
 <h2>3. HTTP 계측을 바꿀 때는 단위와 쿼리도 같이 바꿔요</h2>
-<p>처음에 예로 든 두 이름은 <a href="https://opentelemetry.io/docs/specs/semconv/non-normative/http-migration/">HTTP 시맨틱 컨벤션 전환 안내</a>에 나오는 변경 전후의 이름이에요. 메서드 속성이 <code>http.method</code>에서 <code>http.request.method</code>로 바뀌었어요. 서버에서 요청을 처리하는 데 걸린 시간도 <code>http.server.duration</code>에 밀리초(<code>ms</code>)로 적다가 <code>http.server.request.duration</code>에 초(<code>s</code>)로 적도록 바뀌었고요.</p>
+<p>처음에 예로 든 HTTP 메서드 속성은 이름이 <code>http.method</code>에서 <code>http.request.method</code>로 바뀌었어요. <a href="https://opentelemetry.io/docs/specs/semconv/non-normative/http-migration/">HTTP 시맨틱 컨벤션 전환 안내</a>를 보면 예전에는 서버의 요청 처리 시간을 <code>http.server.duration</code>에 밀리초(<code>ms</code>)로 기록했어요. 새 규칙에서는 <code>http.server.request.duration</code>에 초(<code>s</code>)로 기록해요.</p>
 <p>이전 기록에서 숫자 200을 그대로 두고 이름과 단위 표기만 바꾸면 200밀리초가 200초로 읽혀요. 걸린 시간을 구간별로 나눠 몇 건씩인지 세는 히스토그램이라면 구간을 나누는 경계값도 초에 맞게 바꿔야 해요.</p>
-<p>전환 기간에 두 규칙을 비교할 방법도 있어요. 위 안내에 따르면 환경 변수 <code>OTEL_SEMCONV_STABILITY_OPT_IN</code>에 <code>http</code>를 지정하면 새 규칙으로만, <code>http/dup</code>을 지정하면 이전 규칙과 새 규칙으로 함께 내보내요. 먼저 사용하는 언어와 계측 라이브러리 버전에서 이 설정을 지원하는지 확인하세요.</p>
-<div class="obsv-callout"><div class="obsv-ct">⚠️ 두 이름으로 나온 요청 수를 더하면 같은 요청을 두 번 셀 수 있어요</div>가령 같은 요청을 이전 이름과 새 이름으로 각각 기록했다고 해 볼게요. 이름 조건을 넓게 잡아 두 메트릭의 요청 수를 한 쿼리에서 더하면 그 요청을 두 번 세게 돼요. 전환 중에 주의할 점으로 든 예시예요. 특정 저장 서버에서 겪은 장애 사례는 아니에요.</div>
-<p>제가 전환을 맡는다면 서비스별로 SDK와 계측 라이브러리 버전, 지금 내보내는 이름과 단위부터 적어 볼 거예요. 그런 다음 기존 쿼리에서 어떤 이름으로 어느 구간의 시간을 읽는지 찾아보겠어요.</p>
-<p>일부 서비스에서만 두 이름으로 메트릭을 내보내기 시작했다고 해 볼게요. 이때 새 이름만 조회하면 아직 이전 이름만 쓰는 서비스는 결과에서 빠져요. 먼저 두 이름을 다 쓰는 서비스에서 양쪽의 요청 수가 같은지 보고, 처리 시간은 단위를 맞춰 비교해 볼 거예요. 새 쿼리로 바꿀 때는 빠지거나 두 번 집계되는 요청이 없는지 확인하고, 이전 규칙을 언제 끌지와 문제가 생기면 언제 되돌릴지도 정해 둘 거예요.</p>
-<p>스키마 URL을 보면 어떤 규칙으로 기록했는지 알 수 있어요. 저장 서버에서 그 규칙에 맞춰 실제로 값을 바꿔 주는지는 따로 확인해야 해요. <span class="obsv-mark">전환 뒤에도 같은 요청을 한 번씩 세고 같은 구간의 시간을 같은 단위로 비교할 수 있어야 해요.</span></p>
+<p>전환 기간에 두 규칙으로 기록한 값을 비교하고 싶다면 쓰고 있는 언어와 계측 라이브러리 버전에서 다음 설정을 지원하는지 먼저 확인하세요. SDK 버전만으로는 알 수 없어요. 환경 변수 <code>OTEL_SEMCONV_STABILITY_OPT_IN</code>에 <code>http</code>를 지정하면 새 규칙으로만 내보내요. <code>http/dup</code>을 지정하면 이전 규칙과 새 규칙으로 모두 내보내요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 두 이름으로 나온 요청 수를 더하면 어떻게 될까요?</div>한 요청을 두 이름으로 각각 기록했다면 한 쿼리에서 양쪽 건수를 더할 때 같은 요청을 두 번 세게 돼요. 전환할 때 생길 수 있는 문제를 예로 들었어요. 제가 특정 저장 서버에서 겪은 장애는 아니에요.</div>
+<p>제가 전환을 맡는다면 서비스별로 SDK와 계측 라이브러리 버전, 지금 내보내는 이름과 단위를 적어 둘 거예요. 기존 쿼리가 어느 이름으로 어떤 구간의 시간을 읽는지도 함께 적어 두고요.</p>
+<p>전환 중에 새 이름으로만 조회하면 아직 이전 이름만 쓰는 서비스가 빠져요. 그래서 먼저 두 이름을 다 쓰는 서비스에서 양쪽 요청 수가 같은지 보고 처리 시간은 단위를 맞춰 비교할 거예요. 새 쿼리로도 서비스마다 빠지거나 두 번 잡히는 요청이 없는지 확인한 뒤 이전 규칙을 언제 끌지, 문제가 생기면 언제 되돌릴지 정해 둘 거예요.</p>
+<p>스키마 URL이 있다면 계측 라이브러리가 어떤 스키마를 쓴다고 명시했는지 확인할 수 있어요. 실제로 어느 규칙으로 내보냈는지는 메트릭 이름과 단위, HTTP 메서드 속성을 보고 구분하세요. 저장 서버에서 그 규칙에 맞춰 값을 바꿔 주는지는 따로 확인해야 해요. <span class="obsv-mark">전환 뒤에도 같은 요청을 한 번씩 세고 같은 구간의 시간을 같은 단위로 비교할 수 있어야 해요.</span></p>
 
 <h2>4. 스팬에 속성을 적게 남겨도 메트릭 조합은 늘 수 있어요</h2>
-<p>앱에서 스팬에 요청 ID를 적고, 요청 수를 셀 때도 같은 ID를 메트릭의 측정 속성으로 넘긴다고 해 볼게요. 스팬 하나에 넣을 수 있는 속성 수를 줄이면 메트릭에서도 요청 ID별로 나뉘는 값이 줄어들까요? Java SDK에서 스팬을 저장하는 코드와 메트릭을 합치는 코드를 나란히 읽어 봤어요.</p>
+<p>앱에서 스팬에 요청 ID를 적고, 요청 수를 셀 때도 같은 ID를 메트릭의 측정 속성으로 넘긴다고 해 볼게요. 스팬 하나에 넣을 수 있는 속성 수를 줄이면 요청 ID별로 메트릭을 집계할 때 속성 조합도 줄어들까요? Java SDK에서 스팬을 저장하는 코드와 메트릭을 합치는 코드를 나란히 읽어 봤어요.</p>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/otel/images/08/span-limits.png" alt="Java 1.67.0 SpanLimitsBuilder 14~25줄. 스팬 속성, 이벤트, 링크 등의 기본 개수 제한이 각각 선언돼 있다" style="width:100%;max-width:700px;height:auto;border-radius:10px;" /></div>
 <div class="obsv-figcap">코드 캡처 1. 스팬 하나에 적용되는 항목별 제한이에요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/trace/src/main/java/io/opentelemetry/sdk/trace/SpanLimitsBuilder.java#L14-L25">원문 14~25줄</a></div>
 <p>Java SDK <code>v1.67.0</code>에서 스팬 하나에 넣을 수 있는 속성은 기본 128개예요. 스팬에 따로 남기는 이벤트와 다른 스팬을 가리키는 링크도 각각 기본 128개까지예요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/trace/src/main/java/io/opentelemetry/sdk/trace/SdkSpan.java#L333-L350">SdkSpan.setAttribute()</a>에서 속성을 저장할 때는 <code>SpanLimits</code>에 정해 둔 개수와 문자열 길이 제한을 <code>AttributesMap.create()</code>에 넘겨요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/common/src/main/java/io/opentelemetry/sdk/common/internal/AttributesMap.java#L101-L119">AttributesMap에서 이 제한을 적용하는 부분</a>을 보면 한 스팬 안에서 개수와 길이를 따지는 걸 알 수 있어요.</p>
-<div class="obsv-term"><div class="obsv-tt">📖 카디널리티</div>메트릭을 집계할 때는 속성의 이름과 값이 같은 측정끼리 모아요. 이렇게 나눈 조합이 몇 종류나 되는지를 여기서는 카디널리티라고 할게요.</div>
-<p>앞의 예에서는 스팬마다 <code>request.id</code>라는 속성을 1개만 남겼어요. 스팬당 한도를 8로 낮춰도 이 값은 들어가요. 그런데 백만 건의 요청에 서로 다른 ID를 붙이고 그 ID로 메트릭까지 나누면 구분해야 할 조합은 백만 개가 돼요.</p>
-<p>각 속성에 들어갈 값이 몇 가지 안 돼도 함께 쓰면 조합이 늘어요. 요청 경로의 패턴(route)이 40종, 메서드가 4종, 처리 결과가 3종, 지역이 5종이면 최대 2,400개 조합이 가능해요. 실제로 그 조합이 다 나오는지는 별개예요. 같은 항목의 측정값을 시간순으로 모으면 하나의 시계열이 돼요. 저장 서버에 시계열이 몇 개 생길지는 히스토그램을 어떻게 저장하고 Resource를 어디까지 구분하느냐에 따라 달라져요.</p>
+<div class="obsv-term"><div class="obsv-tt">📖 카디널리티</div>메트릭을 집계할 때는 속성 이름과 값이 같은 것끼리 묶어요. 이렇게 나눈 속성 조합이 몇 가지인지를 여기서는 카디널리티라고 할게요.</div>
+<p>스팬마다 <code>request.id</code> 속성 1개만 남긴다면 스팬당 한도를 8로 낮춰도 ID가 들어가요. 그런데 백만 건의 요청에 서로 다른 ID를 붙이고 메트릭도 그 ID별로 나누려고 하면 조합이 백만 개나 돼요. 스팬 하나에 속성을 몇 개까지 넣느냐와는 상관이 없어요.</p>
+<p>속성마다 값이 몇 종류 안 돼도 함께 쓰면 조합이 금세 늘어요. 요청 경로 패턴(route)이 40가지, 메서드가 4가지, 처리 결과가 3가지이고 지역이 5곳이라면 가능한 조합은 최대 2,400개예요(40 × 4 × 3 × 5). 실제 요청에서 이 조합이 다 나오진 않을 수도 있어요.</p>
+<p>같은 항목의 측정값을 시간순으로 모은 걸 시계열이라고 해요. 속성 조합이 같아도 히스토그램을 어떻게 저장하는지, Resource의 어떤 속성까지 구분하는지에 따라 저장 서버에 생기는 시계열 수는 달라질 수 있어요.</p>
 <p>문자열 길이를 제한할 때도 비슷한 함정이 있어요. 이름이나 인증 정보가 제한 길이보다 짧으면 그대로 남을 수 있어요. 속성의 개수나 길이를 제한하더라도 어떤 값을 수집해도 될지는 따로 살펴봐야 해요.</p>
 
 <h2>5. 한도를 넘긴 새 조합은 합계에 들어가도 따로 볼 수 없어요</h2>
-<p>경로별로 요청 수를 세다가 더는 새 경로를 따로 집계할 수 없게 되면 다음 요청은 어디에 더할까요? Java SDK <code>1.67.0</code>에서 앱이 <code>add()</code>나 <code>record()</code>를 호출해 직접 값을 기록하는 동기 계측 코드를 따라가 봤어요. 집계값을 읽어 가는 모듈을 Reader라고 해요. 이때 어느 기간의 값을 읽을지 정하는 기준이 temporality예요. 처음부터 쌓인 값을 읽으면 누적, 직전 수집 이후의 값만 읽으면 델타예요. 여기서는 누적 집계를 따라가 볼게요.</p>
+<p>경로별로 요청 수를 세다가 따로 집계할 수 있는 경로 수가 한도에 이르렀어요. 처음 보는 경로로 요청이 들어오면 어디에 더할까요? Java SDK <code>1.67.0</code>에서 앱이 <code>add()</code>나 <code>record()</code>를 호출해 직접 값을 남기는 동기 계측 코드를 읽어 봤어요.</p>
+<p>집계값을 읽는 모듈(Reader)은 어느 시점부터 쌓인 값을 읽을까요? 이 기간을 정하는 기준을 temporality라고 해요. 처음부터 쌓인 값을 읽으면 누적이고 직전 수집 이후의 값만 읽으면 델타예요. 여기서는 동기로 기록한 값을 누적해서 읽는 경우를 볼게요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 View와 overflow 집계</div>어떤 속성으로 나누고 어떻게 값을 합칠지는 SDK의 View에서 정할 수 있어요. 조합마다 값을 따로 보관하려면 메모리가 더 필요해요. 조합 수가 한도에 다다르면 새로 들어온 조합은 별도 표시를 붙여 한데 모으는데, 이게 overflow 집계예요.</div>
 <div class="obsv-code">등록한 View의 속성 필터·카디널리티 설정
   → SynchronousMetricStorage.create(...)
@@ -113,15 +115,15 @@ Instrumentation Scope
 <p><a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/SynchronousMetricStorage.java#L47-L65">SynchronousMetricStorage.create()</a>에서 View에 등록한 속성 필터와 한도를 넘겨요. 그다음에는 Reader의 설정에 따라 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DefaultSynchronousMetricStorage.java#L65-L85">누적 저장소와 델타 저장소 중 하나를 골라요</a>. 아래는 누적 저장소에서 측정값을 더할 곳을 찾는 부분이에요.</p>
 <div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/Observability/otel/images/08/metric-cardinality.png" alt="CumulativeSynchronousMetricStorage 96~120줄. 속성 필터, 기존 handle 조회, 한도 검사와 overflow 속성 전환, putIfAbsent가 순서대로 있다" style="width:100%;max-width:700px;height:auto;border-radius:10px;" /></div>
 <div class="obsv-figcap">코드 캡처 2. 한도를 넘은 새 조합은 overflow 집계로 처리해요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L96-L120">원문 96~120줄</a></div>
-<p>98줄에서 집계에 쓸 속성을 추려요. 99~102줄에서는 그 조합으로 이미 집계 중인지 찾아봐요. 예를 들어 앞서 요청 수를 세던 경로라면 그 값을 담아 둔 객체(handle)를 그대로 써요.</p>
+<p>98줄에서 집계에 쓸 속성을 추리고 99~102줄에서 그 조합으로 이미 집계하고 있는지 찾아봐요. 이때 쓰는 맵은 키를 주면 거기에 연결된 값을 찾을 수 있는 자료 구조예요. 여기서는 속성 조합이 키이고, 그 조합의 요청 수를 담아 두는 객체(handle)가 값이에요. 앞서 요청 수를 세던 경로라면 같은 객체에 계속 더해요.</p>
 <p>처음 보는 경로라면 그때 한도를 따져요. 이미 한도에 이르렀다면 112줄에서 집계할 때 쓸 키를 <code>MetricStorage.CARDINALITY_OVERFLOW</code>로 바꿔요. <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/DefaultSynchronousMetricStorage.java#L42-L62">상위 클래스에서는 이렇게 한도를 넘긴 값을 모으려고 한 자리를 미리 비워 둬요</a>.</p>
 <p><a href="https://opentelemetry.io/docs/specs/otel/metrics/sdk/#cardinality-limits">메트릭 SDK 명세의 카디널리티 제한 규칙</a>에 따르면 동기로 기록한 값은 원래 조합과 overflow 중 한 곳에 한 번만 더해야 해요. 한도를 넘겼다고 빼거나 양쪽에서 중복으로 세면 안 돼요. <span class="obsv-mark">그러니 전체 요청 수가 맞아도 overflow로 묶인 경로마다 몇 건이 들어왔는지는 이 집계에서 알 수 없어요.</span></p>
-<p>이미 집계하던 경로를 먼저 찾는 순서도 눈여겨볼 만해요. 어떤 경로가 더 중요한지 따지는 코드는 없어요.</p>
-<p>여기서는 속성 조합을 키로 삼아 맵에서 집계 객체를 찾아요. 코드에서는 맵에 항목이 몇 개 있는지 먼저 확인하고 나서 새 항목을 넣어요. 그사이에 같은 앱에서 다른 요청을 처리하는 스레드가 항목을 추가할 수도 있어요. 스레드는 앱 안에서 코드를 실행하는 단위예요. 여러 스레드가 동시에 기록할 때 항목이 정확히 몇 개까지 생길지는 이 부분만 읽고 알기 어려워요.</p>
-<p>그래서 저는 어떤 속성으로 나눠 볼지부터 정하려고 해요. 조합이 예상보다 많아질 때에 대비해 SDK에도 한도를 설정해 둘 거예요. 처음부터 요청 ID를 집계에서 빼면 어떤 구분을 포기했는지 알 수 있어요. 일단 다 넣었다가 한도에 맡기면 나중에 어떤 경로가 한데 묶일지 미리 알기 어려워요.</p>
+<p>여기서 눈여겨볼 건 경로의 중요도와 상관없이 이미 세던 경로부터 찾는다는 점이에요.</p>
+<p>여러 요청을 동시에 처리할 때는 어떨까요? 앱 안에서 코드를 실행하는 단위를 스레드라고 해요. 한 스레드가 맵의 항목 수를 확인한 뒤 새 항목을 넣기 전에 다른 스레드가 먼저 항목을 추가할 수 있어요. 그래서 여러 스레드가 동시에 기록할 때 항목이 정확히 몇 개까지 생길지는 이 코드만 봐서는 알기 어려워요.</p>
+<p>처음부터 집계에서 요청 ID를 빼면 나중에 이 집계로는 ID별 요청 수를 볼 수 없어요. 반면 속성을 다 넣고 한도에 맡기면 어떤 경로가 한데 묶일지 알기 어려워요. 그래서 저는 어떤 속성으로 나눠 볼지부터 정하고 예상보다 조합이 많아질 때를 대비해 SDK에도 한도를 설정하려고 해요.</p>
 
 <h2>6. Micrometer에서는 태그를 고르고 Prometheus에서는 라벨로 시계열을 나눠요</h2>
-<p>요청 ID를 메트릭에서 빼려면 Micrometer를 쓰는 앱에서는 어디를 보면 될까요? 작업을 관찰해 기록하는 Observation에서는 이름과 속성을 정하는 규칙을 <code>ObservationConvention</code>에 모아 둘 수 있어요. 이때 속성값이 몇 종류나 될지 예상해 보고 종류가 적으면 low로, 많으면 high로 분류해요. 실제로 어떤 속성을 메트릭에 붙일지는 기록을 처리하는 Handler에 달려 있어요.</p>
+<p>Micrometer를 쓰는 앱에서 요청 ID를 메트릭 태그로 남기지 않으려면 어디를 살펴봐야 할까요? 작업을 관찰해 기록하는 Observation에서는 이름과 속성을 정하는 규칙을 <code>ObservationConvention</code>에 모아 둘 수 있어요. 이때 속성값이 몇 종류나 될지 예상해 보고 종류가 적으면 low로, 많으면 high로 분류해요. 실제로 어떤 속성을 메트릭에 붙일지는 기록을 처리하는 Handler에 달려 있어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 태그와 라벨</div>메트릭을 나눠 볼 때 붙이는 이름과 값의 쌍을 Micrometer에서는 태그, Prometheus에서는 라벨이라고 불러요. Prometheus에서는 메트릭 이름이 같아도 라벨 조합이 다르면 별도 시계열로 저장해요.</div>
 <div style="overflow-x:auto;margin-bottom:18px;">
 <table style="width:100%;table-layout:fixed;overflow-wrap:anywhere;border-collapse:collapse;font-size:15px;">
@@ -134,20 +136,22 @@ Instrumentation Scope
 </tbody></table>
 </div>
 <p>제가 읽은 <a href="https://docs.micrometer.io/micrometer/reference/observation/components.html#micrometer-observation-default-meter-handler">Micrometer 1.17.1의 DefaultMeterObservationHandler 설명</a>을 보면 기본 처리기는 Observation에 등록한 키와 값의 쌍 중에서 low로 분류한 것만 메트릭 태그로 옮겨요. 그런데 <code>lowCardinalityKeyValue("request.id", ...)</code>처럼 요청 ID를 low로 등록하면 어떻게 될까요? 요청마다 다른 ID가 그대로 태그에 들어가요. low라고 적어도 값의 종류가 줄지는 않거든요. 직접 만든 Handler를 쓴다면 어떤 값을 고르는지 그 코드에서 확인해야 해요.</p>
-<p>이제 <a href="https://prometheus.io/docs/concepts/data_model/">Prometheus에서 시계열을 구분하는 방식</a>을 보면 요청 ID가 바뀔 때마다 새 시계열이 생기는 이유가 보여요. 라벨 하나의 값만 달라져도 다른 조합이 되기 때문이에요. <a href="https://prometheus.io/docs/practices/naming/">Prometheus 작명 지침</a>에서 사용자 ID처럼 값이 계속 늘어나는 라벨을 주의하라는 이유도 여기에 있어요.</p>
+<p>요청 ID가 그대로 라벨에 들어가면 <a href="https://prometheus.io/docs/concepts/data_model/">Prometheus에서는</a> 메트릭 이름과 다른 라벨이 같아도 ID가 바뀔 때마다 새 시계열이 생겨요. 그래서 <a href="https://prometheus.io/docs/practices/naming/">Prometheus 작명 지침</a>에서도 사용자 ID처럼 값의 종류가 계속 늘어나는 라벨을 쓸 때 주의하라고 해요.</p>
 <p>Micrometer로 기록한 메트릭도 OTel로 기록한 메트릭도 Prometheus로 보낼 수 있어요. 그래서 저는 기록하는 쪽과 저장하는 쪽을 나눠 보려고 해요. Observation을 쓴다면 Convention에서 속성을 어떻게 분류했는지, Observation에 연결된 Handler가 그중 어떤 속성을 태그로 옮기는지 살펴볼 거예요. OTel을 직접 쓴다면 값을 기록하는 도구(instrument)에 넘긴 속성과 View에서 고른 속성을 대조할 거예요.</p>
-<p>가령 View를 등록해도 값을 기록하는 도구가 그 View의 적용 조건에 맞지 않으면 빼려던 속성이 남을 수 있어요. 그런데 최종 라벨에 요청 ID가 없어도 수집기에서 지웠거나 SDK에서 이미 한도에 걸려 두 요청을 모두 overflow로 묶었을 수 있어요. View가 적용됐는지 보려면 조합 수에 여유가 있을 때 요청 ID만 바꿔 같은 요청을 보내 보세요. 두 ID를 각각 측정 속성으로 넘겼는지 확인한 뒤 SDK가 내보낸 집계값에 어떤 속성이 붙었는지 살펴봐요. 이 속성을 최종 라벨과 대조하면 저장할 때까지 어떤 값이 남았는지도 알 수 있어요.</p>
+<p>최종 라벨에 요청 ID가 없다면 View에서 잘 걸러 냈다고 봐도 될까요? View를 등록해도 조건에 맞는 도구에만 적용돼요. 수집기에서 ID를 지웠을 수도 있고 SDK에서 조합 수가 한도에 이르러 서로 다른 ID의 요청을 overflow로 묶었을 수도 있어요.</p>
+<p>조합 수에 여유가 있을 때 요청 ID만 바꿔 같은 요청을 보내 보세요. 먼저 두 ID를 각각 측정 속성으로 넘겼는지 확인하고 SDK가 내보낸 집계값에도 ID가 붙어 있는지 보세요. 측정할 때 넘긴 ID가 SDK 집계값에 없다면 해당 도구가 View의 적용 조건에 맞는지, 속성 필터에서 ID를 빼도록 설정했는지 확인하세요.</p>
+<p>SDK가 내보낸 집계값에는 ID가 있는데 최종 라벨에는 없다면 SDK를 떠난 뒤에 빠진 거예요. 어디서 빠졌는지 찾으려면 수집기가 받은 값과 내보낸 값을 비교한 뒤 저장 서버의 라벨 변환 설정을 살펴보세요.</p>
 
 <h2>7. 경로별 합계만 남기면 어느 주문이 느렸는지 알 수 없어요</h2>
-<p><code>/orders/alpha</code>와 <code>/orders/beta</code>를 처리하는 데 각각 1초와 9초가 걸렸다고 해 볼게요. 실제 경로로 나누면 주문 번호가 바뀔 때마다 새 조합이 생길 수 있어요. 서버 프레임워크가 두 요청을 처리할 때 고른 경로 패턴인 <code>/orders/{id}</code>로 집계하면 같은 항목에 들어가요. <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/">HTTP 스팬의 <code>http.route</code> 규칙</a>에서도 이 패턴을 알 수 없을 때 실제 경로를 대신 넣지 말라고 해요.</p>
-<p>두 주문의 처리 시간이 서로 뒤바뀌었다고 생각해 보세요. 느린 주문은 달라졌지만 요청 수와 걸린 시간의 합은 그대로예요. 이 두 숫자만 남아 있다면 어느 쪽이 9초 걸렸는지 알아낼 수 없어요. 히스토그램으로 처리 시간 구간별 건수를 남겨도 개별 주문의 실행 기록이 생기지는 않아요.</p>
+<p><code>/orders/alpha</code>와 <code>/orders/beta</code>를 처리하는 데 각각 1초와 9초가 걸렸다고 해 볼게요. 실제 경로로 나누면 주문 번호가 바뀔 때마다 새 조합이 생길 수 있어요. 그런데 서버 프레임워크는 두 요청을 모두 <code>/orders/{id}</code>라는 경로 패턴으로 처리해요. 이 패턴을 기준으로 집계하면 두 요청이 한 항목에 묶여요. <a href="https://opentelemetry.io/docs/specs/semconv/http/http-spans/">HTTP 스팬의 <code>http.route</code> 규칙</a>에서도 이 패턴을 알 수 없을 때 실제 경로를 대신 넣지 말라고 해요.</p>
+<p>두 주문의 처리 시간을 서로 바꿔 볼게요. 이번엔 <code>/orders/alpha</code>가 더 느리지만 요청은 2건이고 합계는 여전히 10초예요. 이 두 숫자로는 어느 주문이 9초 걸렸는지 알 수 없어요. 히스토그램으로 처리 시간 구간마다 몇 건이었는지 남겨도 어느 주문이 그 구간에 속했는지는 알 수 없고요.</p>
 <div class="obsv-fig">
 <svg viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
 <defs><marker id="otel8-aggregate-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 C4 3,6 4,8.5 5 C6 6,4 7,1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round" /></marker></defs>
 <path d="M25 45 C100 42,183 47,254 45 C257 83,255 121,254 159 C179 162,101 157,26 161 C23 122,26 83,25 45 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.5" />
 <text x="140" y="77" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">개별 요청</text>
-<text x="140" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#4a7fb5">alpha: 1 second</text>
-<text x="140" y="140" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#4a7fb5">beta: 9 seconds</text>
+<text x="140" y="111" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#4a7fb5">alpha  1초</text>
+<text x="140" y="140" text-anchor="middle" font-family="Menlo, monospace" font-size="13" fill="#4a7fb5">beta   9초</text>
 <path d="M266 102 C312 100,355 105,396 102" fill="none" stroke="#3d3a34" stroke-width="2" marker-end="url(#otel8-aggregate-arrow)" />
 <text x="330" y="82" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">경로 패턴별 집계</text>
 <path d="M410 45 C491 42,593 47,674 45 C677 83,675 121,674 159 C589 162,492 157,411 161 C408 122,411 83,410 45 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.5" />
@@ -165,18 +169,18 @@ Instrumentation Scope
 
 <h2>8. 집계에서 뺀 속성이 측정 표본에는 남을 수 있어요</h2>
 <p>무작위로 만든 요청 ID는 종류가 많아도 어디에 어떻게 쓰느냐에 따라 민감한 정보일 수도, 아닐 수도 있어요. 반대로 개인의 민감한 상태를 나타내는 값은 두 종류뿐이어도 함부로 수집할 수 없어요. <span class="obsv-mark">몇 종류나 되는지 세는 것과 수집해도 되는지 판단하는 건 별개예요.</span></p>
-<p><code>user.id</code>를 해시 함수에 넣으면 원래 ID가 얼마나 길든 일정한 길이의 값이 나와요. 이 해시값이 사용자마다 다르면 조합 수는 여전히 많아요. 또 원래 ID로 쓸 만한 값이 몇 가지 안 되고 쉽게 짐작할 수 있다면 해시만으로 충분히 익명화하기 어려울 수 있어요. <a href="https://opentelemetry.io/docs/security/handling-sensitive-data/">OTel 민감정보 처리 안내</a>에서도 어떤 정보가 민감한지는 앱에서 어떻게 쓰느냐에 따라 달라지므로 불필요한 개인정보는 처음부터 수집하지 말라고 권해요.</p>
+<p><code>user.id</code>를 해시 함수에 넣으면 어떨까요? 원래 ID의 길이가 달라도 결과는 일정한 길이로 나오는데 이 값을 해시값이라고 해요. 길이를 맞춰도 사용자마다 해시값이 다르면 조합은 여전히 많아요. 원래 ID로 쓸 만한 값이 몇 가지 안 되고 쉽게 짐작할 수 있다면 해시만으로는 충분히 익명화하기 어려울 수도 있어요. <a href="https://opentelemetry.io/docs/security/handling-sensitive-data/">OTel 민감정보 처리 안내</a>에서도 앱에서 어떻게 쓰느냐에 따라 민감한 정보가 달라지므로 불필요한 개인정보는 처음부터 수집하지 말라고 권해요.</p>
 <p>그럼 View에서 <code>user.id</code>를 빼면 앱 밖으로 나갈 일도 없을까요? 누적 저장소 코드를 다시 읽어 보니 집계할 때 걸러 낸 속성도 측정값을 표본으로 남길 때는 다시 쓸 수 있더라고요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 Exemplar</div>메트릭을 집계할 때 개별 측정 중 일부를 골라 값과 시각, 추적 정보 등을 함께 남길 수 있어요. 이렇게 집계값에 연결해 둔 표본을 exemplar라고 해요.</div>
 <p>앞에서 집계할 곳을 찾을 때는 View에서 고른 속성만 썼어요. 그런데 <a href="https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/internal/state/CumulativeSynchronousMetricStorage.java#L50-L72">누적 저장소에서 실제로 값을 기록하는 부분</a>을 보면 <code>doRecordLong</code>과 <code>doRecordDouble</code>에서 집계 객체에 원래 속성을 넘겨요. 집계 객체를 미리 연결해 둔 경우에도 원래 속성을 넘기고요.</p>
-<p><a href="https://opentelemetry.io/docs/specs/otel/metrics/sdk/#exemplarreservoir">명세</a>에 따르면 표본을 고르는 ExemplarReservoir는 원래 측정값에 붙어 있던 속성 중 집계에서 제외한 속성도 받을 수 있어요. 따라서 집계값 옆에 <code>user.id</code>가 안 보인다면 표본에서도 빠졌는지 살펴봐야 해요. 여기까지는 코드에서 확인한 가능성이에요. 실제로 특정 값이 표본에 실려 나갔는지는 출력까지 봐야 알 수 있어요.</p>
+<p>측정값 중에서 표본을 고르는 곳이 ExemplarReservoir예요. <a href="https://opentelemetry.io/docs/specs/otel/metrics/sdk/#exemplarreservoir">명세</a>를 보면 집계에서 뺀 속성도 이때 ExemplarReservoir에 넘어갈 수 있어요. 집계값에 <code>user.id</code>가 안 보여도 표본까지 살펴봐야 하는 이유예요. 코드에서 확인한 건 원래 속성을 넘기는 데까지예요. 실제로 어떤 값이 표본에 실려 나갔는지는 출력을 봐야 알 수 있어요.</p>
 <div class="obsv-callout"><div class="obsv-ct">⚠️ 수집기에서 지울 때는 이미 앱 밖으로 나온 뒤예요</div>Collector에서 값을 지워도 앱에서 Collector까지는 그 값이 전송돼요. 불필요한 정보는 앱에서부터 빼고, 메트릭과 표본 외에도 실제로 쓰는 스팬 이벤트와 로그, Resource에 남지 않았는지 확인하세요.</div>
 <p>추적 기록을 일부만 남겨도 뽑힌 기록에 민감한 값이 있으면 그대로 저장될 수 있어요. 문자열 길이를 줄여도 짧은 값은 남고요. 이런 설정으로 저장량을 얼마나 줄일 수 있는지와 어떤 정보를 수집해도 되는지는 따로 검토해야 해요. 여기서는 개별 서비스에서 어떤 정보를 수집하는 게 적법한지까지 판단하지는 않아요.</p>
 
 <h2>9. 계측을 바꾼 뒤 같은 요청으로 쿼리 결과를 비교해요</h2>
-<p>계측 라이브러리를 바꿔도 앱은 잘 뜨는데 요청 시간이 갑자기 달라 보인다면 어디부터 볼까요? 저는 업그레이드 전후에 같은 주문 요청을 보내고 기존 대시보드에서 그 요청을 어떻게 집계하는지 비교해 보겠어요. 실행할 때마다 달라질 수 있는 호스트나 인스턴스 정보까지 전부 같아야 한다고 정하면 엉뚱한 곳에서 테스트가 실패할 수 있어요.</p>
-<p>먼저 메서드와 경로 패턴, 상태 코드가 어느 속성에 어떤 값으로 들어갔는지 살펴봐요. 그다음 쿼리에서 요청 시간을 초로 읽는다면 실제 메트릭 단위도 초인지, 서비스별로 빠지거나 두 번 집계된 요청은 없는지 확인해요. 두 규칙으로 함께 내보낸 서비스라면 쿼리에서 이전 이름과 새 이름 중 집계하려던 쪽만 골라 냈는지도 살펴봐요. 업무 코드에서 직접 기록한 값이라면 어떤 응답을 성공으로 보고 어떤 응답을 실패로 봤는지, 어디부터 재시도로 셌는지도 맞춰 봐야 해요.</p>
-<p>가령 경로별로 요청 수를 세면 각 경로에서 몇 건을 셌는지 시각과 함께 기록해요. 이렇게 메트릭에 남긴 기록 하나를 데이터 포인트라고 해요. 수집을 금지한 값이 있는지 확인할 때는 포인트에 붙은 속성과 8절에서 본 표본을 함께 살펴봐요.</p>
+<p>계측 라이브러리를 바꿨더니 앱은 잘 뜨는데 대시보드에서 요청 시간이 갑자기 달라 보인다면 어디부터 볼까요? 저라면 업그레이드 전후에 같은 주문 요청을 보내서 기존 쿼리로 각각 어떻게 집계되는지 비교할 거예요. 실행할 때마다 달라질 수 있는 호스트나 인스턴스 정보까지 똑같아야 한다고 정하면 엉뚱한 곳에서 테스트가 실패할 수 있어요.</p>
+<p>먼저 메서드와 경로 패턴, 상태 코드가 어느 속성에 어떤 값으로 들어갔는지 살펴봐요. 그다음 쿼리에서 요청 시간을 초로 읽는다면 실제 메트릭 단위도 초인지, 서비스별로 빠지거나 두 번 집계된 요청은 없는지 확인해요. 두 규칙으로 함께 내보낸 서비스라면 쿼리에서 이전 이름과 새 이름 중 집계하려던 쪽만 골라 냈는지도 살펴봐요. 업무 코드에서 직접 기록한 값이라면 성공과 실패를 가르는 기준이 전과 같은지 확인해요. 몇 번째 시도부터 재시도로 세는지도 비교해 보고요.</p>
+<p>예를 들어 경로별로 요청 수를 세면 각 경로에 요청이 몇 건 들어왔는지 시각과 함께 남겨요. 이렇게 시각과 집계값을 담은 기록 하나가 데이터 포인트예요. 수집하면 안 되는 값이 남았는지 확인할 때는 데이터 포인트에 붙은 속성과 8절에서 본 표본을 함께 살펴보세요.</p>
 <div class="obsv-code">제안하는 계약 검증 항목 (실행 결과가 아니에요)
 
 의미: 같은 입력에서 작업 범위·이름·단위가 기대와 같은가?
@@ -185,16 +189,17 @@ Instrumentation Scope
 경계: 새 조합 한도를 넘겼을 때 합계와 overflow를 함께 확인하는가?
 전환: 이전·새 출력 중 쿼리가 의도한 한쪽만 계산하는가?
 수집: 금지한 값이 포인트·표본·스팬·로그 등 출력에 남지 않는가?</div>
-<p>이 목록은 공식 문서와 Java SDK 코드를 읽고 제가 제안한 검증 항목이에요. 전부 실행해 통과했다는 뜻은 아니에요. 실제로 확인하려면 서비스에서 쓰는 계측 라이브러리와 Exporter, Collector를 거쳐 저장 서버에 도착한 값을 비교해야 해요. 처리량과 메모리 사용량, 저장 비용은 재지 않았어요.</p>
-<p>처음의 두 서비스로 돌아가 볼게요. 요청 시간은 같은 구간을 재고 단위를 맞추면 비교할 수 있어요. 그런데 승인된 주문만 골라 요청 전체의 처리 시간을 비교하려면 무엇을 승인으로 볼지부터 정하고 집계할 때도 승인 여부를 구분해야 해요.</p>
-<p>2절에서 주문 승인 스팬에 <code>app.checkout.outcome</code>을 남겼다고 해 볼게요. 이 속성이 자동으로 기록한 HTTP 메트릭에도 붙는 건 아니에요. 앱에서 요청을 받은 때부터 처리를 마칠 때까지 걸린 시간을 직접 기록한다면 어떨까요? 주문 승인 여부를 확인하는 코드에서 측정값과 함께 <code>app.checkout.outcome</code>을 넘겨요. View로 집계에 쓸 속성을 고를 때도 이 속성을 남겨야 해요.</p>
-<p>공식 문서와 코드를 읽고 저는 SDK와 앱이 맡을 일을 이렇게 나눠 봤어요. SDK에서 조합 수를 제한할 수는 있어도 나중에 어떤 구분이 꼭 필요할지는 그 데이터를 쓸 사람이 정해야 해요.</p>
+<p>공식 문서와 Java SDK 코드를 읽고 제가 정리한 검증 방법이에요. 실제로 쿼리를 실행하거나 이 목록대로 테스트해 본 결과는 없어요. 확인하려면 서비스에서 쓰는 계측 라이브러리와 Exporter, Collector를 거쳐 저장 서버에 도착한 값까지 비교해야 해요. 처리량과 메모리 사용량, 저장 비용도 재지 않았어요.</p>
+<p>처음에 예로 든 두 서비스에서 측정 구간과 이름, 단위를 맞췄다고 해 볼게요. 이제 승인된 주문만 골라서 요청 전체를 처리하는 데 얼마나 걸렸는지 보려면 어떤 기록이 더 필요할까요?</p>
+<p>2절처럼 주문 승인 스팬에 <code>app.checkout.outcome</code>을 남겨도 자동으로 기록한 HTTP 메트릭에 이 속성까지 붙지는 않아요. 앱에서 요청 처리 시간을 직접 잰다면 먼저 어떤 응답을 승인으로 볼지 정해요.</p>
+<p>요청을 받으면 시작 시각을 기록해 두고 승인 여부가 정해지면 그 결과를 보관해 둬요. 승인 뒤에 응답을 만드는 시간까지 재려면 그 작업이 끝날 때까지 기다려야 해요. 요청 처리가 끝났다고 보기로 한 시각에서 시작 시각을 빼면 처리 시간이 나와요. 이렇게 잰 처리 시간을 기록할 때는 승인 결과도 <code>app.checkout.outcome</code> 속성에 함께 남겨요. View에서 집계에 쓸 속성을 고를 때도 이 속성을 남겨야 승인된 주문만 골라 볼 수 있어요.</p>
+<p>SDK에서 조합 수를 제한할 수는 있어도 나중에 승인된 주문만 따로 볼 일이 있는지는 데이터를 쓸 사람이 알아요. 그래서 저는 계측을 바꾸기 전에 대시보드에서 어떤 요청을 골라 볼지부터 정해 두려고 해요.</p>
 
 <p><small>소스 기준: <a href="https://github.com/open-telemetry/opentelemetry-java/tree/b4b3a1b354425c3f1411173c0e48cb24a1cba224">OpenTelemetry Java v1.67.0</a>. 코드 이미지는 해당 공개 소스를 렌더링했어요.</small></p>
 
 <div class="obsv-summary">
 <div class="obsv-st2">✍️ 오늘의 요약</div>
 <b>같은 요청을 비교하려면 속성 이름과 단위, 어디서부터 어디까지 쟀는지가 맞아야 해요.</b><br><br>
-OTLP로 잘 전달된 기록도 시맨틱 컨벤션이 바뀌면 기존 쿼리에서 빠질 수 있어요. 스팬 하나에 넣을 속성 수를 줄여도 메트릭 조합은 계속 늘 수 있고, 한도를 넘겨 한데 묶인 요청은 합계가 맞아도 경로별로 나눠 볼 수 없어요.<br><br>Micrometer의 low/high 분류나 OTel의 View로 집계에 쓸 값을 고른 뒤엔 실제로 어떤 태그가 남았는지 확인해요. 수집하면 안 되는 값이라면 처음부터 기록하지 않고 표본이나 로그에도 남지 않았는지 살펴봐야 해요.
+계측 라이브러리를 바꿀 때는 같은 요청을 보내고 기존 쿼리에서 빠지거나 두 번 잡히는 요청이 없는지 확인해요. 스팬당 속성 수를 줄여도 메트릭의 속성 조합은 늘 수 있어요. 한도를 넘겨 overflow로 묶인 요청은 전체 건수에 들어가도 경로별로 나눠 볼 수 없어요.<br><br>Micrometer를 쓴다면 Handler가 어떤 값을 태그로 옮겼는지, OTel의 View로 속성을 골랐다면 SDK가 내보낸 집계값에 어떤 속성이 남았는지 살펴보세요. 수집하면 안 되는 값은 처음부터 기록하지 말고 표본이나 로그에도 남지 않았는지 확인해요.
 </div>
 </div>
