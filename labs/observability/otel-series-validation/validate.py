@@ -35,9 +35,9 @@ TITLES = [
     "같은 요청을 같은 이름으로 기록하려면 무엇이 필요할까",
 ]
 SERIES_TITLE = "OpenTelemetry 구조와 설계 읽기"
-IMAGE_PREFIXES = (
-    "https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/otel/images/",
-    "https://cdn.jsdelivr.net/gh/DDINGJOO/Platform-study@main/posts/cs/observability/otel/images/",
+IMAGE_PREFIX = re.compile(
+    r"https://(?:raw\.githubusercontent\.com/DDINGJOO/Platform-study/(?:main|[a-f0-9]{40})/"
+    r"|cdn\.jsdelivr\.net/gh/DDINGJOO/Platform-study@main/)posts/cs/observability/otel/images/"
 )
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 
@@ -54,9 +54,9 @@ def resolve_image_path(post_path, src):
     """Map only local references or this series' exact public CDN URL to local PNGs."""
     if not src:
         raise ValueError("image src must not be empty")
-    prefix = next((p for p in IMAGE_PREFIXES if src.startswith(p)), None)
+    prefix = IMAGE_PREFIX.match(src)
     if prefix:
-        suffix = src[len(prefix):]
+        suffix = src[prefix.end():]
         if not re.fullmatch(r"0[1-8]/[A-Za-z0-9][A-Za-z0-9_.-]*\.png", suffix):
             raise ValueError("CDN image must use a canonical series PNG path without query or fragment")
         image = (SERIES / "images" / suffix).resolve()

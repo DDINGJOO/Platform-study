@@ -6,7 +6,6 @@ import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
@@ -82,9 +81,11 @@ def validate(entry, style):
         errors.append('summary missing')
     for image in parser.images:
         src = image.get('src', '')
-        prefix = 'https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/'
-        if src.startswith(prefix):
-            asset = ROOT / unquote(urlparse(src).path.split('/main/', 1)[1])
+        match = re.fullmatch(
+            r'https://raw\.githubusercontent\.com/DDINGJOO/Platform-study/(?:main|[a-f0-9]{40})/'
+            r'(posts/cs/devops/k8s-study/images/[a-z0-9-]+/[a-zA-Z0-9_.-]+\.png)', src)
+        if match:
+            asset = ROOT / match.group(1)
             if not asset.is_file():
                 errors.append(f'image missing: {asset}')
         else:

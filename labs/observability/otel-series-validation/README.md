@@ -30,6 +30,7 @@ Python 3.9 이상을 사용한다. 브라우저 검사는 이미 설치된 Playw
   전체 SHA·해시·연속 범위·원문 permalink, PNG 기본 정보를 검사한다. 허용하는 외부 접두어는
   `https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/otel/images/`와
   `https://cdn.jsdelivr.net/gh/DDINGJOO/Platform-study@main/posts/cs/observability/otel/images/`다.
+  GitHub Raw 주소의 `main` 자리에는 이미지를 올린 커밋의 40자리 SHA도 쓸 수 있다.
   그 뒤에는 `01`~`08` 디렉터리와 PNG 파일명만 허용하며 다른 저장소·브랜치·호스트·쿼리·프래그먼트는 거부한다.
   `--verify-sources`를 주면 고정 raw URL을 읽어 실제 파일/발췌 해시를 검증한다.
 - 업로더 모듈을 `runpy`로 읽되 main은 실행하지 않는다. HEAD 설정과 현재 설정을 같은 기존 글에

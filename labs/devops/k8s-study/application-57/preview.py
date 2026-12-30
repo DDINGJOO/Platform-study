@@ -3,6 +3,7 @@
 import argparse
 import html
 import json
+import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -32,8 +33,9 @@ class Preview(SimpleHTTPRequestHandler):
                 self.send_error(404, 'Post is not written yet')
                 return
             content = (ROOT / entry['file']).read_text()
-            content = content.replace(
-                'https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/', '/')
+            content = re.sub(
+                r'https://raw\.githubusercontent\.com/DDINGJOO/Platform-study/(?:main|[a-f0-9]{40})/posts/',
+                '/posts/', content)
             self.send_html(content)
             return
         super().do_GET()

@@ -40,13 +40,27 @@ class RepositoryPaths(unittest.TestCase):
             self.assertIn(str(PurePosixPath(key).parent), series, key)
 
     def test_main_images(self):
-        # 커밋을 고정한 주소는 당시 트리의 경로를 쓴다.
         pattern = re.compile(r'https://(?:raw\.githubusercontent\.com/DDINGJOO/Platform-study/main/'
                              r'|cdn\.jsdelivr\.net/gh/DDINGJOO/Platform-study@main/)'
                              r'(posts/[^"\s<>\x27?#]+)')
         for path in UPLOADER['post_files']():
             for image in pattern.findall(path.read_text(encoding='utf-8')):
                 self.assertTrue(unquote(image) in self.files, f'{path.name} → {image}')
+
+    def test_pinned_images(self):
+        # 디렉터리가 이동해도 고정한 URL은 해당 커밋의 정확한 경로에서 열려야 한다.
+        if subprocess.check_output(['git', 'rev-parse', '--is-shallow-repository'], cwd=ROOT).strip() == b'true':
+            self.skipTest('고정 이미지 검사는 저장소 전체 이력이 필요합니다.')
+        pattern = re.compile(r'https://raw\.githubusercontent\.com/DDINGJOO/Platform-study/'
+                             r'([0-9a-f]{40})/(posts/[^"\s<>\x27?#]+\.png)')
+        trees = {}
+        for path in UPLOADER['post_files']():
+            for commit, image in pattern.findall(path.read_text(encoding='utf-8')):
+                if commit not in trees:
+                    files = subprocess.check_output(
+                        ['git', 'ls-tree', '-rz', '--name-only', commit, 'posts'], cwd=ROOT)
+                    trees[commit] = set(files.decode().split('\0'))
+                self.assertTrue(unquote(image) in trees[commit], f'{path.name} → {commit}/{image}')
 
 
 if __name__ == '__main__':
