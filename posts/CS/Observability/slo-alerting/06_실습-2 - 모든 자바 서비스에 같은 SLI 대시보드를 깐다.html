@@ -1,4 +1,4 @@
-<!-- lead: 주문 서비스가 요청을 처리하는 데는 0.22초쯤 걸렸는데 요청을 보낸 쪽에서는 6.5초 넘게 기다렸어요. 두 자바 서비스에 같은 SLI 대시보드를 띄우고, 스레드가 다 차거나 GC가 잦아질 때 어느 지표부터 달라지는지 살펴봤어요. -->
+<!-- lead: 주문 서비스에 요청이 밀렸을 때 같은 30초 동안의 응답 시간 p99가 서버에서는 0.224초, 요청을 보낸 k6에서는 6.02초였어요. 두 자바 서비스에 같은 SLI 대시보드를 띄우고, 스레드가 다 차거나 GC가 잦아질 때 어느 지표부터 달라지는지 살펴봤어요. -->
 <!-- tags: Grafana 대시보드 프로비저닝, Micrometer JVM 지표, 톰캣 스레드 풀, G1 Full GC, jvm.gc.overhead -->
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
@@ -32,9 +32,9 @@
   <b>실습-2. 모든 자바 서비스에 같은 SLI 대시보드를 깐다</b> &larr; 지금 이 글
 </div>
 
-<p>주문 서비스에 요청을 더 보냈더니 응답을 받기까지 6.5초 넘게 걸리는 요청이 생겼어요. 그런데 서버에서 잰 응답 시간을 짧은 순서로 늘어놓으면 99% 지점의 값인 <b>p99</b>는 여전히 224ms였어요. 요청이 가장 많이 밀렸을 때는 15초 동안 아예 서버 지표가 들어오지 않았고요.</p>
+<p>주문 서비스에 요청을 더 보냈더니 응답을 받기까지 6.5초 넘게 기다리는 일도 있었어요. 그런데 서버에서 잰 응답 시간은 거의 달라지지 않았어요. 요청이 한창 밀릴 때는 15초 동안 서버 지표가 아예 들어오지 않았고요.</p>
 
-<p>요청을 보낸 쪽에서는 언제부터 기다렸고, 서버는 언제부터 시간을 쟀을까요? 부하를 주는 도구인 k6에서 잰 p99와 서버에서 잰 p99를 나란히 놓고 봤어요. 요청을 보낸 쪽은 서버가 처리를 시작할 때까지 한참 기다릴 수 있어요. 이 대기 시간은 서버에서 잰 응답 시간에 들어가지 않아요.</p>
+<p>서버와 요청을 보낸 쪽은 각각 언제부터 시간을 쟀을까요? 응답 시간을 짧은 순서로 늘어놓았을 때 99% 지점에 있는 값(<b>p99</b>)을 비교해 봤어요. 08:15:02를 기준으로 직전 30초 동안 서버 p99는 224ms였는데, 요청을 보낸 부하 테스트 도구 k6에서는 6.02초였어요.</p>
 
 <p>응답 시간이나 성공률처럼 사용자가 겪는 일을 수치로 나타낸 지표를 <b>SLI</b>라고 해요. <a href="https://dding-shark.tistory.com/598">실습-1</a>에서는 서버 오류를 나타내는 500번대 상태 코드(5xx)를 실패로 봤어요. 그때 목표(SLO)는 하루 동안 받은 <code>/api/work</code> 요청의 성공률을 99.9% 이상으로 유지하는 거였어요. 하루에 허용한 오류율은 0.1%였어요. 실제 오류율을 0.1%로 나누면 하루치 오류 허용량을 얼마나 빨리 쓰는지 알 수 있었어요.</p>
 
@@ -45,7 +45,7 @@
   &bull; 서비스 이름을 바꾸면 같은 화면에 다른 서비스의 지표가 나오게 설정해요.<br>
   &bull; 주문 요청이 밀릴 때 서버와 k6가 각각 어디서부터 시간을 재는지 비교해요.<br>
   &bull; 결제 서비스에서 메모리 사용량을 단계별로 늘리며 응답이 언제부터 느려지는지 봐요.<br>
-  &bull; 힙 전체를 정리하는 Full GC가 10초 동안 JVM 로그에 몇 번 찍혔는지 세어 보고, 같은 시간에 지표에는 몇 번 더해졌는지 비교해요.
+  &bull; 힙 전체를 정리하는 Full GC가 10초 동안 JVM 로그에 몇 번 찍혔는지 세어 봐요. 같은 10초 동안 지표의 누적 횟수는 얼마나 늘었는지 비교해요.
 </div>
 
 <h2>1. 같은 앱을 두 개 띄우고 서버와 k6에서 응답 시간을 따로 쟀어요</h2>
@@ -56,7 +56,7 @@
 
 <p>두 앱은 서로 격리된 실행 환경인 도커 컨테이너에 하나씩 띄웠어요. 터미널에서 HTTP 요청을 보낼 때는 <code>curl</code>을 썼어요. 이 명령으로 주문 서비스가 요청을 받을 때마다 응답을 200ms씩 늦추도록 설정했어요.</p>
 
-<p>두 서비스는 힙을 정리하는 방식도 달랐어요. orders에서는 스레드 하나로 힙을 정리하는 Serial GC를 썼고, payments에서는 힙을 여러 영역으로 나눠 정리하는 G1을 썼어요.</p>
+<p>두 서비스는 힙을 정리하는 방식도 달랐어요. orders에서는 스레드 하나로 힙을 정리하는 Serial GC를 썼고, payments에서는 힙을 여러 영역으로 나눠 정리하는 G1을 썼어요. 이 글에서 메모리 용량을 적을 때 쓴 KB, MB, GB는 각각 KiB, MiB, GiB를 뜻해요.</p>
 
 <div class="obsv-code">orders    톰캣 작업 스레드 20개(기본 200), 요청마다 200ms 지연(curl로 주입, 재기동하면 0으로 초기화)
           GC는 지정하지 않음 → JVM이 Serial GC를 골랐다(2절)
@@ -89,16 +89,16 @@ payments  톰캣 기본값, 요청 처리 5~14ms(평균 약 10ms)
   <path d="M282 286 C 400 284, 540 287, 662 285 C 664 304, 663 322, 662 338 C 540 340, 400 337, 283 339 C 281 322, 282 304, 282 286 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-dasharray="6 6"/>
   <text x="300" y="318" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">④ 실습 전용: k6 p99 vs 서버 p99</text>
   <path d="M250 70 C 236 140, 236 220, 250 300" fill="none" stroke="#3d3a34" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrT1)"/>
-  <text x="120" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">증상에서 시작해</text>
-  <text x="120" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">원인 쪽 자원으로</text>
-  <text x="120" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">내려간다 (3편의 순서)</text>
+  <text x="120" y="200" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">3편에서처럼</text>
+  <text x="120" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">먼저 증상을 살피고</text>
+  <text x="120" y="248" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">자원 사용량을 확인해요</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 1. 같은 대시보드에서 서비스 이름으로 orders와 payments를 골라 봐요</div>
 
 <p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/slo-02-jvm-sli">실습 코드와 실행 안내</a>를 따라 하려면 실습-1의 앱 폴더도 함께 받아 두세요. 두 서비스를 빌드할 때 그 코드를 써요. 당시 버전은 실습-1과 같았어요. Spring Boot 4.1.1, Micrometer 1.17.1, Java 21.0.12, Prometheus 3.15.0, Grafana 13.2.3, k6 2.3.0을 썼어요.</p>
 
-<p>아래 명령은 <code>curl</code>까지 순서대로 실행하세요. 그다음엔 같은 실습 폴더에서 터미널을 두 개 더 열고 <code>panel-log.py</code> 명령을 하나씩 실행해 두세요. 두 명령 모두 중단할 때까지 파일에 계속 기록해요. Grafana에서 서비스 이름을 바꿔 가며 두 쪽 다 값이 나오는지 확인한 뒤 3절의 부하를 주세요. <code>gc-steps.sh</code>는 4절에서 실행해요.</p>
+<p>아래 명령은 <code>curl</code>까지 순서대로 실행하세요. 그다음엔 같은 실습 폴더에서 터미널을 두 개 더 열고 <code>panel-log.py</code> 명령을 하나씩 실행해 두세요. 두 명령 모두 중단할 때까지 파일에 계속 기록해요. Grafana에서 서비스 이름을 바꿔 가며 두 서비스의 지표가 모두 나오는지 확인하세요. 그런 다음 3절에서 설명한 대로 주문 서비스에 요청을 더 보내세요. <code>gc-steps.sh</code>는 4절에서 실행해요.</p>
 
 <div class="obsv-code">cd Platform-study/labs/observability/slo-02-jvm-sli
 docker compose up -d --build
@@ -118,7 +118,7 @@ bash scripts/gc-steps.sh                               # 4절의 GC 압박 세 �
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 프로비저닝 (provisioning)</div>
-  <a href="https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards">Grafana 프로비저닝</a>을 쓰면 데이터 소스와 대시보드를 파일로 설정할 수 있어요. 여기서는 화면에서 바꾼 내용을 저장할 수 없게 해 뒀어요. 쿼리를 고치려면 JSON 파일을 수정하고 변경 내용을 코드 리뷰에서 확인해요.
+  <a href="https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards">Grafana 프로비저닝</a>을 쓰면 데이터 소스와 대시보드를 파일로 설정할 수 있어요. 여기서는 화면에서 바꾼 내용을 저장할 수 없게 해 뒀어요. 쿼리를 고칠 때는 대시보드 설정을 키와 값의 쌍으로 적어 둔 JSON 파일을 수정하고 변경 내용을 코드 리뷰에서 확인해요.
 </div>
 
 <div class="obsv-code"># grafana/provisioning/dashboards/dashboards.yaml
@@ -132,7 +132,9 @@ providers:
 
 <p>앱에서 지표를 수집하는 라이브러리인 Micrometer로 각 지표에 서비스 이름을 붙였어요. 이때 이름을 담는 항목이 <code>application</code> 태그예요. Grafana에서 <code style="overflow-wrap:anywhere">label_values(jvm_info, application)</code>으로 이름 목록을 읽어 오면 원하는 서비스를 고를 수 있어요. 앱 지표는 이 태그로 골라요. k6 지표는 요청을 보낸 URL이 <code>http://서비스이름:8080/</code>으로 시작해야 같은 화면에 나와요.</p>
 
-<p>예를 들어 <code>orders:8080</code>에서 <code>orders</code>는 접속할 서버를 가리키는 호스트 이름이고 <code>8080</code>은 앱이 요청을 받는 포트 번호예요. 세 번째 앱을 붙이려면 먼저 <code style="overflow-wrap:anywhere">prometheus/prometheus.yml</code>의 <code>java-services</code> 아래 <code>targets</code>에 앱의 호스트와 포트를 추가하고 Prometheus에 설정을 반영하세요. 그다음 Prometheus에서 <code>jvm_info</code>를 조회해 <code>application</code>에 새 이름이 찍히는지 보세요. k6로 요청을 보낼 때도 그 이름을 호스트로 쓰고 포트를 8080으로 맞춰야 해요. 주소가 다르면 k6 패널의 URL 조건을 바꾸세요. 톰캣을 쓰지 않는 앱은 스레드 패널도 해당 서버가 내보내는 지표에 맞춰 바꿔야 해요.</p>
+<p>예를 들어 <code>orders:8080</code>에서 <code>orders</code>는 접속할 서버를 가리키는 호스트 이름이고 <code>8080</code>은 앱이 요청을 받는 포트 번호예요. 세 번째 앱을 붙이려면 먼저 Prometheus가 새 앱의 <code>/actuator/prometheus</code>에서 지표를 읽을 수 있는지 확인하세요. 그다음 <code style="overflow-wrap:anywhere">prometheus/prometheus.yml</code>의 <code>java-services</code> 아래 <code>targets</code>에 앱의 호스트와 포트를 추가하고 Prometheus에 설정을 반영하세요. Prometheus에서 <code>jvm_info</code>를 조회해 <code>application</code>에 새 이름이 찍히는지 보세요.</p>
+
+<p>실습에 쓴 <code>k6/load.js</code>는 <code>TARGET</code>에 지정한 호스트 이름 뒤에 <code>:8080/api/work</code>를 붙여 그 주소로 요청을 보내요. <code>scripts/panel-log.py</code>는 패널에서 보는 값을 쉼표로 구분해 CSV 파일에 기록해요. 서비스 이름과 호스트가 다르거나 다른 포트를 쓴다면 부하 스크립트가 실제로 어느 URL로 요청을 보내는지 확인하세요. 이 URL이 대시보드의 k6 패널과 <code>scripts/panel-log.py</code>의 URL 조건에 모두 맞아야 해요. 톰캣을 쓰지 않는 앱은 스레드 패널도 해당 서버가 내보내는 지표에 맞춰 바꿔야 해요.</p>
 
 <p>서버 p99를 구하려고 기준 시간을 여러 개 정하고 서버가 각 시간 안에 몇 건의 요청에 응답했는지 누적해서 셌어요. 이렇게 기준별로 요청 수를 모아 두는 게 히스토그램 버킷이에요. 아래에서 <code>percentiles-histogram</code>을 켜면 이 값도 Prometheus로 내보낼 수 있어요.</p>
 
@@ -164,7 +166,7 @@ GC 직후    jvm_memory_usage_after_gc{application="$application"}
 
 <h3>orders의 힙 그래프가 빈 이유는 GC 종류에 따라 메모리 영역 이름이 달라서였어요</h3>
 
-<p>처음엔 두 서비스 모두 G1을 쓴다고 생각해서 이름이 <code>Old Gen</code>으로 끝나는 영역에서 힙 최대 크기를 찾았어요. 그런데 orders에는 <code>id=~".*Old Gen"</code>에 맞는 영역이 없더라고요. 지표를 보니 영역 이름은 <code>Tenured Gen</code>이고 GC 이름은 <code>Copy</code>와 <code>MarkSweepCompact</code>였어요. 같은 이미지로 띄운 두 서비스 중 orders는 Serial GC를 쓰고 있었던 거예요.</p>
+<p>처음엔 두 서비스 모두 G1을 쓴다고 생각해서 오래 살아남은 객체를 두는 영역에서 힙 최대 크기를 찾았어요. G1에서는 이 영역의 이름이 <code>Old Gen</code>으로 끝나요. 그런데 orders에는 <code>id=~".*Old Gen"</code>에 맞는 영역이 없더라고요. 지표를 보니 영역 이름은 <code>Tenured Gen</code>이고 GC 이름은 <code>Copy</code>와 <code>MarkSweepCompact</code>였어요. 같은 이미지로 띄운 두 서비스 중 orders는 Serial GC를 쓰고 있었던 거예요.</p>
 
 <p>payments에서는 G1을 직접 지정했고 orders에서는 JVM이 GC 방식을 고르게 뒀어요. <a href="https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/runtime/os.cpp">OpenJDK 21의 <code style="overflow-wrap:anywhere">os::is_server_class_machine</code></a> 함수는 CPU가 2개 이상이고 메모리가 1,792MB(2GB에서 256MB를 뺀 값) 이상인지 확인해요. 패키지당 논리 프로세서가 여럿이면 물리 패키지 수도 따져요. 이 환경에서는 서버급으로 판단하면 G1을, 그렇지 않으면 Serial을 골랐어요.</p>
 
@@ -177,16 +179,16 @@ GC 직후    jvm_memory_usage_after_gc{application="$application"}
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 힙 최대 크기를 구할 때는 각 영역의 최댓값 중 양수만 더했어요</div>
-  G1에서는 Eden과 Survivor의 <code>max</code>가 -1이고 Old Gen에만 힙 최대 크기가 나왔어요. Serial에서는 영역마다 최댓값이 따로 있었어요. 두 서비스 모두 0보다 큰 값의 합을 힙 사용률 계산의 분모로 썼어요. orders에서는 메모리 한도가 1,792MB보다 낮아서 JVM이 Serial을 골랐어요. 그래서 3편에서 본 G1의 거대 객체 할당 신호는 나오지 않아요.
+  G1에서 새로 만든 작은 객체는 보통 Eden에 들어가고, GC 뒤에도 살아남으면 Survivor를 거쳐 Old Gen으로 옮겨 가요. 이번에 보니 Eden과 Survivor의 <code>max</code>가 -1이고 Old Gen에만 힙 최대 크기가 나왔어요. Serial에서는 영역마다 최댓값이 따로 있었어요. 두 서비스 모두 0보다 큰 값의 합을 힙 사용률 계산의 분모로 썼어요. orders에서는 메모리 한도가 1,792MB보다 낮아서 JVM이 Serial을 골랐어요. 그래서 3편에서 본 G1의 거대 객체 할당 신호는 나오지 않아요.
 </div>
 
 <h2>3. 스레드를 기다린 시간은 서버 p99에서 빠졌어요</h2>
 
-<p>orders에서 요청 하나를 처리하는 데 약 210ms가 걸렸어요. 스레드 20개가 쉬지 않고 처리해도 초당 약 95건이에요. 평소에는 초당 30건을 보내서 7개쯤 쓰고 있었는데, 여기에 45초 동안 초당 90건을 더 보냈어요.</p>
+<p>orders에서 요청 하나를 처리하는 데 약 210ms가 걸렸어요. 스레드 20개가 쉬지 않고 처리해도 초당 약 95건이에요. 평소에 초당 30건씩 요청을 보낼 때는 작업 스레드를 7개쯤 썼어요. 여기에 45초 동안 초당 90건을 더 보내도록 k6를 설정했어요.</p>
 
 <div class="obsv-code">docker compose --profile load run --rm -e TARGET=orders -e RATE=90 -e DURATION=45s -e MAX_VUS=1000 load</div>
 
-<p>08:14:03부터 요청을 더 보냈어요. 아래 시각은 <code>panel-log.py</code>가 5초마다 남긴 국제 표준시(UTC)예요. 초당 처리량과 p99는 매번 직전 30초치로 계산했어요. Grafana에서는 집계 구간이 <code>$__rate_interval</code>에 따라 달라져서 초당 처리량이 최고 108건으로 보였어요.</p>
+<p>08:14:03부터 요청을 더 보냈어요. 아래 시각은 <code>panel-log.py</code>가 5초마다 남긴 국제 표준시(UTC)예요. 초당 처리량과 p99는 매번 직전 30초치로 계산했어요. Grafana에서는 집계 구간이 <code>$__rate_interval</code>에 따라 달라져서 초당 처리량이 최고 108건으로 보였어요. 아래 표에서 가용성 100%는 서버가 기록한 요청으로 가용성을 계산할 수 있었던 구간에만 해당해요.</p>
 
 <div class="obsv-code">시각       서버 p99  k6 p99   초당 처리  진행 중 요청  사용 중 스레드
 08:14:02   0.224s   0.229s     30          7            7
@@ -205,9 +207,9 @@ k6 요약(주입분 45초): 3,629건 완료, 422건 보내지 못함, p99 6.56s,
 </div>
 <div class="obsv-figcap">그림 2. 4초 뒤 스레드는 20개가 다 찼는데 서버 p99는 그대로였어요</div>
 
-<p>4초 뒤인 08:14:07에 <b>톰캣 작업 스레드 20개가 다 찼어요.</b> 같은 기록에서 k6 p99도 0.229초에서 0.505초로 늘었어요. 이후 초당 처리량은 93건까지 올랐고, 08:15:02에 k6 p99는 6.02초였어요. <span class="obsv-mark">그때도 서버 p99는 0.224초였어요.</span></p>
+<p>4초 뒤인 08:14:07에 <b>톰캣 작업 스레드 20개가 다 찼어요.</b> 이때 진행 중인 요청은 7건에서 20건으로, k6 p99는 0.229초에서 0.505초로 늘었어요. 이후 초당 처리량은 93건까지 올랐고요. 08:15:02에는 k6 p99가 6.02초까지 늘었는데 <span class="obsv-mark">서버 p99는 여전히 0.224초였어요.</span></p>
 
-<p>추가로 부하를 준 45초 전체를 k6에서 따로 집계하면 p99가 6.56초예요. 3,629건은 끝까지 처리했고 422건은 k6가 보내지 못했어요. 서버까지 오지 않은 요청은 가용성을 계산할 때 분모에도 들어가지 않아요. 그러니 가용성이 100%여도 예정한 요청을 전부 제때 처리했다고 볼 수는 없어요.</p>
+<p>k6에서 45초 동안 추가한 부하만 따로 집계했더니 p99가 6.56초였어요. 3,629건은 완료했지만 422건은 k6가 시작조차 못 했어요. 시작하지 못한 요청은 서버가 기록한 요청 수에 들어가지 않으니 가용성 계산에서도 빠져요.</p>
 
 <div class="obsv-fig">
 <svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
@@ -219,7 +221,7 @@ k6 요약(주입분 45초): 3,629건 완료, 422건 보내지 못함, p99 6.56s,
   <text x="40" y="62" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">k6</text>
   <path d="M70 70 C 300 68, 500 71, 650 69" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrT2)"/>
   <path d="M80 82 C 200 80, 330 83, 455 81 L 455 118 C 330 120, 200 117, 80 119 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.2"/>
-  <text x="267" y="106" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">⏳ 톰캣 작업 스레드를 기다리는 시간</text>
+  <text x="267" y="106" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">⏳ 요청 전송, 톰캣 작업 스레드 대기 등</text>
   <path d="M460 82 C 520 80, 580 83, 640 81 L 640 118 C 580 120, 520 117, 460 119 Z" fill="#e8f3ea" stroke="#5a9e6f" stroke-width="2.2"/>
   <text x="550" y="106" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">처리 약 0.21초</text>
   <path d="M460 136 C 520 135, 580 137, 640 136" fill="none" stroke="#2e6b41" stroke-width="2.4" stroke-linecap="round"/>
@@ -227,19 +229,21 @@ k6 요약(주입분 45초): 3,629건 완료, 422건 보내지 못함, p99 6.56s,
   <text x="550" y="164" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#2e6b41">서버 타이머 · 진행 중 요청</text>
   <path d="M80 186 C 250 184, 450 187, 640 185" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
   <path d="M80 178 L 80 194 M 640 178 L 640 194" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
-  <text x="360" y="212" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#b3502f">k6가 잰 응답 시간 (추가 부하 45초간 p99 6.56초)</text>
-  <text x="360" y="238" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">대기 시간은 서버 p99에서 빠졌고, 대기 중인 요청은 진행 중 요청 수에 잡히지 않았다</text>
+  <text x="360" y="212" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#b3502f">k6가 잰 요청 한 건의 응답 시간 예시 (요청 전송 시작부터 응답 수신 완료까지)</text>
+  <text x="360" y="238" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">이 앱은 톰캣이 작업 스레드를 배정한 뒤부터 처리 시간을 재고 진행 중인 요청을 세요</text>
 </svg>
 </div>
-<div class="obsv-figcap">그림 3. k6는 응답까지 6초 넘게 기다렸지만 서버는 처리에 쓴 약 0.21초만 쟀어요</div>
+<div class="obsv-figcap">그림 3. 요청이 밀렸을 때 k6와 서버가 각각 응답 시간을 재는 구간의 예예요</div>
 
-<p>톰캣에서 일할 스레드를 얻어야 서버가 시간을 재기 시작해요. Micrometer의 <code>LongTaskTimer</code>는 아직 끝나지 않은 작업이 몇 개고 얼마나 오래 걸리고 있는지 재는 타이머예요. 이 타이머로 기록한 <code style="overflow-wrap:anywhere">http.server.requests.active</code>도 처리를 시작한 요청만 세서 20에서 멈췄어요. 대기열에서 기다리는 동안에는 서버 p99에도 진행 중인 요청 수에도 잡히지 않았어요.</p>
+<p><a href="https://grafana.com/docs/k6/latest/using-k6/metrics/reference/">k6</a>는 요청을 보내기 시작한 순간부터 응답을 다 받을 때까지 시간을 재요. 연결을 맺는 시간은 여기서 빠져요. 반면 이 앱에서는 톰캣이 요청에 작업 스레드를 배정한 뒤에야 서버가 시간을 재기 시작해요. 그래서 k6에는 스레드를 기다린 시간도 들어가요. 다만 양쪽에서 응답 시간을 따로 모아 p99를 구했으니 두 값을 빼도 개별 요청이 얼마나 기다렸는지는 알 수 없어요.</p>
+
+<p>Micrometer의 <code>LongTaskTimer</code>로는 지금 몇 개의 작업이 진행 중인지, 작업을 시작한 지 얼마나 됐는지 알 수 있어요. 이 타이머로 기록한 <code style="overflow-wrap:anywhere">http.server.requests.active</code>도 처리를 시작한 요청만 세서 20에서 멈췄어요. 서버 p99에서는 스레드를 기다린 시간이, 진행 중인 요청 수에서는 스레드를 기다리는 요청이 빠졌어요.</p>
 
 <p>서버 p99가 계속 같은 숫자로 나온 데는 계산 방식도 한몫했어요. 서버는 응답 시간을 구간별로 나눠 요청 수를 기록해요. Prometheus는 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile">구간별 개수로 p99를 추정</a>하는데, 여기서는 0.2013초와 0.2237초 사이에서 구한 값을 반올림하니 0.224초였어요.</p>
 
 <h3>지표 요청도 같은 스레드를 기다리느라 15초 동안 수집이 끊겼어요</h3>
 
-<p>08:14:45부터 Prometheus가 세 번 연속 지표를 읽어 오지 못해서 수집 성공 여부를 나타내는 <code>up</code>이 0으로 바뀌었어요. 지표를 요청하는 <code>/actuator/prometheus</code>도 같은 스레드 20개를 쓰다 보니 순서를 기다리는 동안 5초가 지나 버렸어요.</p>
+<p>08:14:45부터 Prometheus가 세 번 연속 지표를 읽어 오지 못해서 수집 성공 여부를 나타내는 <code>up</code>이 0으로 바뀌었어요. <code>/actuator/prometheus</code>로 들어온 요청도 같은 작업 스레드 20개 중 하나가 빌 때까지 기다려야 해요. 이번에는 기다리다 5초가 지나 버렸어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 스크레이프 타임아웃 (scrape_timeout)</div>
@@ -250,7 +254,7 @@ k6 요약(주입분 45초): 3,629건 완료, 422건 보내지 못함, p99 6.56s,
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 서버 지연이 그대로인데 호출이 느려졌다면</div>
-  &bull; 3편에서처럼 호출하는 쪽의 <code>http.client.requests</code>나 게이트웨이 응답 시간을 서버 지연 옆에 놓고 비교해 보세요.<br>
+  &bull; 3편에서처럼 호출하는 쪽의 <code>http.client.requests</code>나 요청을 받아 서비스로 전달하는 게이트웨이에서 잰 응답 시간을 서버 지연 옆에 놓고 비교해 보세요.<br>
   &bull; 작업 스레드 사용률이 1에 얼마나 오래 머무는지도 경고 기준으로 검토해 보세요. 이번에는 k6 지연과 함께 가장 먼저 달라졌어요.<br>
   &bull; 관리용 엔드포인트를 별도 포트(<code style="overflow-wrap:anywhere">management.server.port</code>)로 분리하는 방법도 있어요. 이번에는 분리했을 때 수집이 계속되는지 시험하지 않았어요.<br>
   &bull; 그래프가 비면 <code>up == 0</code>인지 확인하세요. 수집에 실패한 동안에는 서버가 정상인지 그 그래프로 알기 어려워요.
@@ -258,14 +262,14 @@ k6 요약(주입분 45초): 3,629건 완료, 422건 보내지 못함, p99 6.56s,
 
 <h2>4. GC 횟수가 100배 가까이 늘어도 응답은 힙이 거의 찬 뒤에야 느려졌어요</h2>
 
-<p>Grafana에서 payments를 고르고 <code style="overflow-wrap:anywhere">bash scripts/gc-steps.sh</code>를 실행해요. 이 스크립트로 두 가지를 조절할 수 있어요. <code>allocMbPerSec</code>을 올리면 백그라운드 스레드가 64KB짜리 배열을 그만큼 더 많이 만들었다가 바로 버려요. <code>retainMb</code>를 올리면 1MB짜리 배열을 지정한 개수만큼 보관해서 GC가 끝나도 메모리에 남게 해요.</p>
+<p>Grafana에서 payments를 고르고 <code style="overflow-wrap:anywhere">bash scripts/gc-steps.sh</code>를 실행해요. <code>allocMbPerSec</code>으로 초당 몇 MB를 할당할지 정해요. 백그라운드 스레드는 이 설정에 맞춰 64KB짜리 배열을 계속 만들었다가 바로 버려요. <code>retainMb</code>를 올리면 1MB짜리 배열을 지정한 개수만큼 보관해서 GC가 끝나도 메모리에 남게 해요.</p>
 
 <div class="obsv-code">09:19:00  1) 버려지는 객체만 초당 300MB      allocMbPerSec=300
 09:21:00  2) 붙잡아 두는 데이터 90MB 추가     retainMb=90
 09:23:00  3) 붙잡는 데이터 118MB, 초당 600MB  retainMb=118&amp;allocMbPerSec=600
 09:26:00  4) 되돌림</div>
 
-<p>첫 실행은 09:19부터 09:26까지였어요. 2단계에서도 초당 300MB씩 만들던 작업은 계속했어요. 3단계가 끝나면 스크립트가 두 설정을 모두 0으로 돌려놔요. 아래는 부하를 주기 전 1분 평균과 비교해 어떤 값이 얼마나 달라졌는지 정리한 기록이에요. 3절처럼 5초마다 기록했고, p99와 초당 GC 횟수 등은 직전 30초치로 계산했어요.</p>
+<p>첫 실행은 09:19부터 09:26까지였어요. 2단계에서도 초당 300MB씩 배열을 만들었다가 바로 버렸어요. 3단계가 끝나면 스크립트가 두 설정을 모두 0으로 돌려놔요. 아래는 부하를 주기 전 1분 평균과 비교해 어떤 값이 얼마나 달라졌는지 정리한 기록이에요. 3절처럼 5초마다 기록했고, p99와 초당 GC 횟수 등은 직전 30초치로 계산했어요.</p>
 
 <div class="obsv-code">                 1) 할당만           2) 남는 데이터       3) 꽉 찬 힙 + 할당
 GC 횟수/초       0.08 → 7.7 (6초)    변화 없음            7.4 → 30~57 (11초)
@@ -283,9 +287,9 @@ k6 p99           18ms 그대로          18ms 그대로          18ms → 86ms �
 
 <p><b>1단계</b>에서 초당 GC 횟수가 0.08번에서 7.7번으로 100배 가까이 늘었어요. 그래도 한 번에 1~2ms씩 멈추다 보니 전체 시간 중 GC로 멈춘 비중은 1% 남짓이었어요. 서버 p99는 20ms, k6 p99는 18ms 그대로였어요. 3편에서 GC 횟수와 함께 멈춘 시간의 비중을 보자고 한 이유예요.</p>
 
-<p><b>2단계</b>에서 90MB를 보관하기 시작한 지 6초 만에 ‘GC 직후 힙 사용률’이 7.8%에서 77%로 뛰었어요. <code style="overflow-wrap:anywhere">jvm_memory_usage_after_gc</code>는 마지막 GC가 끝났을 때 오래 살아남은 객체를 두는 영역을 얼마나 쓰고 있는지 나타내요. 여기선 그 영역의 최대 크기가 전체 힙 크기인 256MB와 같아요. 사용률 차이를 용량으로 환산하면 힙의 약 69%인 177MB가 늘어난 셈이에요.</p>
+<p><b>2단계</b>에서 90MB를 보관하기 시작한 지 6초 만에 ‘GC 직후 힙 사용률’이 7.8%에서 77%로 뛰었어요. <code style="overflow-wrap:anywhere">jvm_memory_usage_after_gc</code>는 마지막 GC가 끝났을 때 오래 살아남은 객체를 두는 영역을 얼마나 쓰고 있는지 나타내요. 여기선 그 영역의 최대 크기가 전체 힙 크기인 256MB와 같아요. 사용률 차이를 용량으로 환산해 보면 이 영역의 사용량이 약 177MB 늘었어요. 전체 힙의 약 69%에 해당해요.</p>
 
-<p>왜 보관한 양의 두 배 가까이 늘었을까요? 이번에 G1이 힙을 나눈 단위는 1MB였어요(<code style="overflow-wrap:anywhere">G1HeapRegionSize = 1048576</code>). 1MB 배열에 배열 자체의 정보가 몇 바이트 더 붙으면 한 영역에 들어가지 않아요. <a href="https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-g1-garbage-collector1.html">Oracle의 G1 거대 객체 설명</a>에 따르면 이런 배열은 영역 두 개를 차지하고 두 번째 영역의 남는 공간은 다른 객체가 쓸 수 없어요. 이렇게 보면 증가량이 설명돼요. GC 원인에도 <code style="overflow-wrap:anywhere">G1 Humongous Allocation</code>이 찍혔어요. 이때까지도 서버와 k6에서 잰 응답 시간은 그대로였어요.</p>
+<p>왜 보관한 양의 두 배 가까이 늘었을까요? 이번에 G1이 나눈 힙 영역 하나의 크기는 1MB, 즉 1,048,576바이트였어요(<code style="overflow-wrap:anywhere">G1HeapRegionSize = 1048576</code>). 배열에 담은 데이터만 해도 1,048,576바이트라서 배열의 길이 같은 정보를 담는 헤더까지 더하면 한 영역에 들어가지 않아요. <a href="https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-g1-garbage-collector1.html">Oracle의 G1 거대 객체 설명</a>에 따르면 이런 배열은 영역 두 개를 차지하고 두 번째 영역의 남는 공간은 다른 객체가 쓸 수 없어요. 이렇게 보면 증가량이 설명돼요. GC 원인에도 <code style="overflow-wrap:anywhere">G1 Humongous Allocation</code>이 찍혔어요. 이때까지도 서버와 k6에서 잰 응답 시간은 그대로였어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: Full GC (G1 Compaction Pause)</div>
@@ -294,15 +298,15 @@ k6 p99           18ms 그대로          18ms 그대로          18ms → 86ms �
 
 <p><b>3단계</b>에서 힙 사용률이 99%에 이르자 Full GC가 잇따랐어요. 6초 뒤 CPU 사용률이 1%에서 19%로 오르면서 서버 p99도 20ms에서 77ms로 늘었어요. 이후 서버 p99는 149ms, k6 p99는 164ms까지 올랐어요. 주문 서비스에서는 요청이 작업 스레드를 배정받기 전에 한참 기다렸어요. 결제 서비스에서는 요청을 처리하던 도중에 앱이 멈춰서 서버와 k6 모두 그 시간을 쟀어요.</p>
 
-<h2>5. Full GC가 잦을 때는 실제 횟수의 10분의 1쯤만 제때 집계됐어요</h2>
+<h2>5. Full GC가 잦을 때는 카운터 증가량이 로그에 찍힌 Full GC 횟수의 10분의 1쯤에 그쳤어요</h2>
 
 <p>부하를 거둔 직후인 09:26:06에 GC로 멈춘 시간의 비중이 533%로 뛰었어요. 초당 GC 횟수도 1,516번이었어요. 둘 다 직전 30초치로 계산한 값이에요. Grafana에서 더 짧은 구간으로 보면 GC로 멈춘 시간의 비중은 약 830%까지, 초당 GC 횟수는 약 1,500번까지 올라갔어요. 1초 동안 5초 넘게 멈출 수는 없잖아요. 그래서 Full GC가 일어날 때마다 지표에 바로 반영됐는지 JVM 로그와 대조해 봤어요.</p>
 
-<p>1절에 적어 둔 대로 payments에 <code>-Xlog:gc:stdout</code>을 붙여 다시 띄웠어요. 이번에는 3단계만 2분 동안 유지한 뒤 원래대로 돌렸어요. 같은 조건으로 비교하려면 <code>gc-steps.sh</code>에서 3단계와 되돌림에 해당하는 설정만 차례로 <code>POST /chaos</code>에 보내세요. 첫 요청을 보내고 2분 뒤에 두 번째 요청으로 설정을 되돌리세요. 그 뒤에도 로그와 지표를 계속 기록하세요.</p>
+<p>1절에 적어 둔 대로 payments에 <code>-Xlog:gc:stdout</code>을 붙여 다시 띄웠어요. 이번에는 3단계만 2분 동안 유지한 뒤 원래대로 돌렸어요. 같은 조건으로 비교하려면 먼저 <code>gc-steps.sh</code>의 3단계 설정을 <code>POST /chaos</code>로 보내세요. 2분 뒤에는 같은 경로로 4단계 설정을 보내 두 값을 모두 0으로 되돌리세요. 부하를 거둔 뒤에도 로그와 지표는 계속 기록해요.</p>
 
 <p><code>panel-log.py</code>가 남긴 CSV에는 전체 GC의 초당 횟수가 있어서 Full GC 누적 횟수는 따로 조회해야 해요. 재기동한 payments 한 대에서 GC 원인별로 나뉜 횟수를 더하려면 Prometheus에서 <code style="overflow-wrap:anywhere">sum(jvm_gc_pause_seconds_count{application="payments", gc="G1 Old Generation"})</code>을 조회하세요. 같은 JVM이 돌아간 구간에서 조회 간격을 10초로 맞추고 <code style="overflow-wrap:anywhere">docker compose logs -t payments</code>에 찍힌 시각과 조회 시각을 모두 UTC로 맞춰요.</p>
 
-<p>아래는 10초씩 나눠 대조한 기록 중 일부예요. JVM 로그에서는 해당 10초 동안의 Full GC 횟수와 멈춘 시간을 구했어요. 오른쪽은 Micrometer가 그때까지 센 누적 횟수라서 한 구간에 몇 번 늘었는지 알려면 10초 전 값을 빼야 해요.</p>
+<p>아래 표에는 10초씩 나눠 비교한 기록 중 일부만 실었어요. JVM 로그에서 구한 Full GC 횟수와 멈춘 시간은 각 시각을 기준으로 직전 10초 동안의 값이에요. 맨 오른쪽 열은 Micrometer가 그때까지 집계한 Full GC 누적 횟수예요. 이 누적값을 카운터라고 해요. 카운터가 10초 동안 얼마나 늘었는지 보려면 10초 전 값을 빼세요.</p>
 
 <div class="obsv-code">10초 구간 끝   GC 로그의 Full GC   로그의 멈춤 합   Micrometer 누적 Full GC
 09:31:10            943           6,244ms            108
@@ -313,36 +317,32 @@ k6 p99           18ms 그대로          18ms 그대로          18ms → 86ms �
 09:33:10            190           1,489ms         11,159     ← 10초 만에 9,594 증가
 합계             11,159          87,449ms         11,159</div>
 
-<p>부하를 주는 동안 JVM 로그를 10초씩 끊어 보니 Full GC가 900번 안팎으로 찍혔어요. 앱은 그 10초 중 약 7.2초 동안 멈춰 있었어요. 같은 구간에 Micrometer가 집계한 Full GC는 56~184번이었어요.</p>
+<p>부하를 주는 동안 JVM 로그에는 Full GC가 초당 90번쯤 찍혔어요. 10초에 900번 안팎이었고 앱은 그 10초 중 약 7.2초 동안 멈춰 있었어요. 당시 실습 기록을 보면 같은 10초 동안 카운터는 56~184씩 늘었어요. 표에서 09:32:40과 09:33:00 사이에 카운터가 351만큼 늘었는데, 두 행의 간격이 20초라서 10초씩 나눠 얼마나 늘었는지는 이 두 값만으로 알 수 없어요.</p>
 
-<p>09:33:00부터 10초 동안은 반대였어요. 로그에는 Full GC가 190번 찍혔는데 Micrometer는 9,594번을 더 집계해 누적 횟수가 1,565에서 11,159로 늘었어요. 그 사이 09:33:01에 부하를 거뒀어요. <b>마지막에 두 쪽 모두 11,159번으로 합계가 같아졌어요.</b></p>
+<p>마지막 두 시각은 10초 간격이라 바로 비교할 수 있어요. 09:33:00부터 09:33:10까지 로그에는 Full GC가 190번 찍혔는데 카운터는 1,565에서 11,159로 9,594나 늘었어요. 그 사이 09:33:01에 부하를 거뒀어요. <b>마지막에는 카운터 값이 11,159로 올라 로그에서 센 Full GC 횟수와 같아졌어요.</b></p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: GC 알림 (GarbageCollectionNotification)</div>
   JVM은 GC가 끝날 때마다 관리 인터페이스인 JMX로 어떤 GC를 왜 했고 얼마나 걸렸는지 알려 줘요. Micrometer는 알림을 받은 뒤에 <code>jvm_gc_pause_seconds</code>와 <code>jvm_gc_overhead</code>를 갱신해요.
 </div>
 
-<p>Micrometer의 <code>JvmGcMetrics</code>에서 횟수를 세는 시점은 알림을 받을 때예요. <span class="obsv-mark">Full GC가 초당 90번쯤 이어지는 동안에는 그중 10분의 1 정도만 제때 집계됐고 부하를 거둔 뒤에야 누적 횟수가 맞았어요.</span> 어느 스레드에서 무슨 이유로 알림 처리가 밀렸는지는 확인하지 못했어요.</p>
+<p><a href="https://github.com/micrometer-metrics/micrometer/blob/v1.17.1/micrometer-core/src/main/java/io/micrometer/core/instrument/binder/jvm/JvmGcMetrics.java">Micrometer 1.17.1의 <code>JvmGcMetrics</code></a>는 알림을 받을 때 횟수를 세요. <span class="obsv-mark">그래서 카운터가 늘어난 시각과 실제로 Full GC가 일어난 시각이 다를 수 있어요.</span> 이번에 어느 스레드에서 왜 알림 처리가 밀렸는지는 확인하지 못했어요.</p>
 
 <p>4절의 첫 실행에서 GC에 쓴 시간의 비율을 나타내는 <code>jvm_gc_overhead</code>는 더 늦게 올라갔어요. 3단계가 이어진 3분 동안 0.009에서 0.097까지 올랐는데 부하를 거두자 0.526으로 뛰었어요. 그 뒤로도 한동안 높은 값이 남았어요. 경고 기준을 어디에 두느냐에 따라 응답이 느린 동안엔 조용하다가 부하를 거둔 뒤에야 경고가 울릴 수도 있어요.</p>
-
-<p>Micrometer 1.17.1의 <code style="overflow-wrap:anywhere">JvmHeapPressureMetrics</code>를 보면 알림이 올 때마다 GC에 걸린 시간을 더하고 기본값인 5분으로 나눠요. 새 값은 바로 더하지만 오래된 값은 1분 단위로 빼요. 알림이 제때 와도 짧은 구간의 변화가 이 비율에는 천천히 나타나요.</p>
-
-<p>Micrometer의 지표 설명에는 “percent of CPU time”이라고 적혀 있어요. 그런데 <a href="https://github.com/micrometer-metrics/micrometer/blob/v1.17.1/micrometer-core/src/main/java/io/micrometer/core/instrument/binder/jvm/JvmHeapPressureMetrics.java">Micrometer 1.17.1 소스</a>를 보면 앱과 동시에 진행하는 단계는 빼고 GC로 앱이 멈춘 동안 실제로 흐른 시간을 더해요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 응답이 빨라진 뒤 GC 비중이 100%를 넘었다면</div>
   &bull; 그래프가 솟은 시각에 장애가 시작됐다고 보기 전에 알림이 밀렸을 가능성도 살펴보세요.<br>
-  &bull; GC 로그(<code>-Xlog:gc</code>)에서 실제로 멈춘 시각을 찾아 서버와 호출 쪽의 지연이 늘어난 시각과 맞춰 보세요. 이번에는 로그가 밀리지 않았어요.
+  &bull; GC 로그(<code>-Xlog:gc</code>)에서 앱이 실제로 멈춘 시각을 찾아보세요. 그때 서버와 호출하는 쪽에서 잰 응답 시간도 늘었는지 확인해 보세요. 이번에는 로그가 밀리지 않았어요.
 </div>
 
 <h2>6. 스레드가 다 찼을 때는 k6 p99만 올랐고 Full GC 때는 서버 p99도 올랐어요</h2>
 
-<p>두 경우 모두 가용성은 100%였어요. 차이는 응답 시간을 나란히 놓았을 때 보였어요. 주문 서비스에서는 k6 p99가 늘어난 시각에 작업 스레드가 다 찼고, 결제 서비스에서는 양쪽 p99가 늘어날 때 CPU와 GC 직후 힙 사용률도 함께 올랐어요. 부하를 바꾼 뒤 5초마다 남긴 기록을 보면 어느 지표가 먼저 달라졌는지 알 수 있어요. 다만 같은 시각에 찍힌 값끼리는 순서를 가릴 수 없어요.</p>
+<p>두 서비스 모두 가용성이 100%였어요. 다만 서버에 요청 기록이 남아 가용성을 계산할 수 있었던 구간만 봤어요. 응답이 늦어졌다면 두 p99를 나란히 놓고 어디부터 살펴볼지 정해 보세요.</p>
 
-<p>주문 서비스에서 처리 중인 요청 수는 사용 중인 스레드 수와 함께 4초 만에 7에서 20으로 늘었어요. 그 뒤로는 대기열이 더 길어져도 20에서 멈췄어요. 15초 동안 주문 서비스에서 새 지표를 세 번 연속 읽어 오지 못했는데도 k6 p99는 계속 올랐어요. 이때 직전 30초를 조회하면 수집이 끊기기 전의 서버 지표도 남아 있을 수 있어요.</p>
+<p>k6 p99만 올랐다면 톰캣 작업 스레드가 다 찼는지, Prometheus가 서버 지표를 계속 읽어 왔는지 확인하세요. 수집이 끊겨도 직전 30초를 조회하면 그 전에 수집한 값이 남아 있을 수 있어요. 서버 p99도 함께 올랐다면 같은 시각의 CPU 사용률과 GC 직후 힙 사용률을 살펴보세요.</p>
 
-<p>결제 서비스에서 실험을 다시 하고 JVM 로그와 대조해 보니 Micrometer가 제때 집계한 Full GC 횟수는 로그에 찍힌 횟수의 약 10분의 1이었어요. GC로 멈춘 시간의 비중은 첫 실행에서 부하를 거둔 직후에 치솟았어요.</p>
+<p>아래 표는 부하를 바꾼 뒤 5초마다 남긴 기록을 비교한 결과예요. 같은 시각에 변화가 보인 지표끼리는 어느 쪽이 먼저 달라졌는지 알 수 없어요.</p>
 
 <div class="obsv-code">장애               제일 먼저(주입 뒤)          늦거나 끝까지 모른 패널
 스레드 풀 포화     톰캣 스레드 20/20 (4초)       서버 p99(끝까지 평평), 가용성(100%), 진행 중 요청(20에서 멈춤)
@@ -353,8 +353,8 @@ k6 p99           18ms 그대로          18ms 그대로          18ms → 86ms �
 
 <div class="obsv-summary">
   <div class="obsv-st2">✍️ 오늘의 요약</div>
-  <b>서비스를 바꿔도 같은 자리에서 서버와 호출 쪽의 응답 시간을 비교할 수 있게 대시보드 파일 하나를 두 서비스에 같이 썼어요.</b> 앱 지표는 <code>application</code> 태그로 골랐어요. GC 종류에 따라 힙 영역 이름이 달라서 각 영역의 최대 크기 중 양수만 더했어요.<br><br>
-  주문 서비스에서는 지표 요청까지 스레드를 기다리느라 15초 동안 서버 지표가 끊겼어요. 결제 서비스에서는 Full GC가 가장 잦을 때보다 부하를 거둔 직후에 카운터가 더 크게 늘었어요. 응답이 느렸는데도 서버 그래프가 평소와 같다면 어디서부터 시간을 쟀는지, 그 시각에 지표가 들어왔는지 함께 확인해 보세요.
+  <b>두 서비스에 같은 대시보드 파일을 썼어요. 어느 서비스를 골라도 같은 화면에서 서버와 요청을 보낸 쪽이 각각 잰 응답 시간을 비교할 수 있어요.</b> 앱 지표는 <code>application</code> 태그로 골랐어요. GC 종류에 따라 힙 영역 이름이 달라서 각 영역의 최대 크기 중 양수만 더했어요.<br><br>
+  주문 서비스에서는 지표 요청까지 스레드를 기다리느라 15초 동안 서버 지표가 끊겼어요. 결제 서비스에서는 부하를 거둔 직후에 Full GC 카운터가 급격히 늘었어요. 이럴 땐 같은 시간에 JVM 로그에 찍힌 횟수와 카운터 증가량을 비교해 보세요. 응답이 느렸는데도 서버 그래프가 평소와 같다면 어디서부터 시간을 쟀는지, 그 시각에 지표가 들어왔는지 함께 확인해 보세요.
 </div>
 
 <p>이번에는 부하를 바꿨을 때 어느 지표가 먼저 달라지는지 봤어요. <a href="https://dding-shark.tistory.com/618">실습-3</a>에서는 동시에 보내는 요청 수를 늘려 가며 처리량이 어떻게 달라지는지 살펴봐요.</p>
