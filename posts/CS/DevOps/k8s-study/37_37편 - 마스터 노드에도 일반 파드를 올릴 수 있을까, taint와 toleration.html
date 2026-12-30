@@ -165,11 +165,12 @@
   <b>37편. 마스터 노드에도 일반 파드를 올릴 수 있을까, taint와 toleration</b> &larr; 지금 이 글
 </div>
 
+<p>실습에서는 가상 머신 네 대를 쿠버네티스로 묶어 클러스터를 만들었어요. 각 머신을 노드라고 하는데, 클러스터를 관리하는 마스터가 한 대, 주로 애플리케이션을 돌리는 워커가 세 대예요. 쿠버네티스는 함께 실행할 컨테이너를 하나 이상 묶어 파드라는 단위로 노드에 배치해요.</p>
 <p>"마스터도 상황에 따라 서비스 파드 올릴 때도 있어?"</p>
 <p>이 질문을 하고 마스터(k8s-master)에 떠 있는 파드 아홉 개를 살펴봤어요. 그중 두 개가 눈에 띄었어요. 제가 마스터에 직접 올린 적이 없거든요. 하나는 클러스터 안에서 이름으로 주소를 찾을 때 쓰는 DNS 서버인 coredns였고, 다른 하나는 네트워크를 관리하는 calico-kube-controllers였어요. 둘 다 쿠버네티스에 기능을 더해 주는 애드온인데, 어떻게 마스터에 왔을까요?</p>
 <p>5편에서 클러스터를 만들 때 쓴 kubeadm은 마스터에 <b>taint</b>라는 표시를 붙여요. 새 파드를 어느 노드에 둘지 고르는 스케줄러는 이 표시를 보고 마스터를 후보에서 빼요. 다만 파드에 이 taint를 허용한다고 적어 두면 마스터도 후보가 될 수 있어요. 파드 쪽에 적는 이 예외가 <b>toleration</b>이에요.</p>
-<p>그럼 일반 파드에도 같은 예외를 주면 마스터에 뜰까요? 먼저 마스터를 지정한 파드 두 개를 비교했어요. 그다음엔 노드를 지정하지 않고 파드 6개를 띄워 봤어요. 그날은 "taint 무슨 뜻이야?"라고도 물었어요. 이야기를 마칠 때는 "마스터 죽으면 큰일 나니까 나중에 마스터끼리의 클러스터도 해 보자"라는 메모를 남겼고요.</p>
-<p>실습에는 Lima 가상 머신 4대(각 2 CPU, 4GiB)에 kubeadm v1.37.2로 만든 클러스터를 썼어요. 이 시리즈 저장소의 <code>labs/devops/k8s-study/out/</code>에서 37로 시작하는 파일을 열면 스크립트와 출력을 함께 볼 수 있어요. 3절의 nodeName 실험은 이름이 36으로 시작하는 파일에 기록했어요. 1절에서 worker3에 있던 파드를 내보낸 기록과 4절에서 cordon을 실행한 기록은 이름이 25로 시작하는 파일에 있어요.</p>
+<p>그럼 일반 파드에도 같은 예외를 주면 마스터에 뜰까요? 마스터만 고르도록 설정한 파드 두 개 중 예외를 준 파드만 마스터에 떴어요. 노드를 지정하지 않고 예외만 줬더니 이번엔 6개 중 1개가 마스터에 떴어요. 마스터도 후보에 들지만 어느 노드를 고를지는 여전히 스케줄러가 정해요.</p>
+<p>가상 머신 4대는 Lima로 띄웠고(각 2 CPU, 4GiB) 클러스터는 kubeadm v1.37.2로 만들었어요. 이 시리즈 저장소의 <code>labs/devops/k8s-study/out/</code>에서 37로 시작하는 파일을 열면 스크립트와 출력을 함께 볼 수 있어요. 3절에서는 파드를 띄울 노드의 이름을 nodeName에 직접 적어 봤어요. 이 실험 기록은 이름이 36으로 시작하는 파일에 있어요. 이름이 25로 시작하는 파일에는 이 글에서 다룰 실험 기록이 두 가지 있어요. 1절에서는 worker3에 있던 파드를 내보낸 기록을, 4절에서는 새 파드가 배치되지 않도록 노드에 cordon 명령을 실행한 기록을 살펴볼게요.</p>
 <p><b>이 글에서 다룰 것</b><br>
 &middot; 마스터에 떠 있는 파드 아홉 개는 각각 누가 어떻게 띄웠을까?<br>
 &middot; toleration 없이 마스터를 지정하면 어떻게 되고, toleration을 더하면 무엇이 달라질까?<br>
@@ -184,13 +185,13 @@
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: taint와 toleration을 적는 칸 (key, value, effect, operator)</div>
   노드의 <code>spec.taints</code>에 넣는 taint는 <code style="font-family:Menlo,monospace;font-size:14px;">key=value:effect</code> 꼴로 써요. 마스터의 taint는 key가 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/control-plane</code>이고 value는 비어 있고 effect가 NoSchedule이에요. key와 value는 어떤 taint인지 구별하는 데 쓰고, 실제로 무슨 일이 일어날지는 effect에 달려 있어요. 맞는 toleration이 없을 때 NoSchedule이면 스케줄러가 새 파드를 그 노드에 놓지 않고, NoExecute면 이미 떠 있는 파드까지 내보내요(4절).<br>
-  toleration이 taint와 맞는지는 key, operator, value, effect 네 칸으로 따져요. operator의 기본값은 Equal인데(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">Taints and Tolerations 문서</a>), 이때는 key와 effect뿐 아니라 value까지 같아야 그 taint를 견딜 수 있어요. Exists로 적으면 value는 보지 않아요. key를 비우고 Exists를 쓰면 key와 value가 무엇이든 견디고("matches all keys and values", 14편), effect를 비우면 그 key의 모든 effect를 견뎌요.
+  toleration이 taint와 맞는지는 key, operator, value, effect 네 칸으로 따져요. operator의 기본값은 Equal인데(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">Taints and Tolerations 문서</a>), 이때는 key와 effect뿐 아니라 value까지 같아야 그 taint를 견딜 수 있어요. Exists로 적으면 value는 보지 않아요. key를 비우고 Exists를 쓰면 key와 value를 따지지 않아요("matches all keys and values", 14편). effect를 비우면 나머지 조건이 맞는 taint는 effect와 상관없이 모두 견뎌요.
 </div>
 
 <div class="obsv-fig">
-<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/37/01-master-pods.png" alt="37-master-workload.sh 실행 화면의 1절. 마스터에 떠 있는 파드 9개. calico-kube-controllers-846669895c-rgvhh owner=ReplicaSet toleration node-role.kubernetes.io/control-plane, calico-node-tvx2h owner=DaemonSet key 없이 NoSchedule 전부 견딤, coredns-559f6c778d-r2776 owner=ReplicaSet toleration node-role.kubernetes.io/control-plane, etcd·kube-apiserver·kube-controller-manager·kube-scheduler는 owner=Node 정적 파드로 kubelet이 파일로 띄우고 스케줄러를 거치지 않음, kube-proxy-292qw owner=DaemonSet key와 effect 없이 operator Exists로 모든 taint 견딤, node-exporter-47twj owner=DaemonSet toleration node-role.kubernetes.io/control-plane" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/37/01-master-pods.png" alt="37-master-workload.sh 실행 화면의 1절. 마스터에 떠 있는 파드 9개. calico-kube-controllers-846669895c-rgvhh owner=ReplicaSet toleration node-role.kubernetes.io/control-plane, calico-node-tvx2h owner=DaemonSet key 없이 NoSchedule 전부 견딤, coredns-559f6c778d-r2776 owner=ReplicaSet toleration node-role.kubernetes.io/control-plane, etcd·kube-apiserver·kube-controller-manager·kube-scheduler는 kubelet이 파일을 읽어 직접 띄운 정적 파드의 미러로 owner=Node, kube-proxy-292qw owner=DaemonSet key와 effect 없이 operator Exists로 모든 taint 견딤, node-exporter-47twj owner=DaemonSet toleration node-role.kubernetes.io/control-plane" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
-<div class="obsv-figcap">그림 1. 정적 파드가 넷, DaemonSet 파드가 셋, ReplicaSet 파드가 둘이에요. ReplicaSet 파드 둘에는 control-plane taint를 견디는 toleration이 있었어요.</div>
+<div class="obsv-figcap">그림 1. 정적 파드의 미러가 넷, DaemonSet 파드가 셋, ReplicaSet 파드가 둘이에요. ReplicaSet 파드 둘에는 control-plane taint를 견디는 toleration이 있었어요.</div>
 
 <p>실습 스크립트는 파드 목록을 뽑은 뒤 마스터 노드의 <code>spec.taints</code>를 따로 조회해요. <code>37-master-workload.txt</code> 1절 마지막 줄을 보니 마스터에 붙은 taint는 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/control-plane:NoSchedule</code> 하나였어요. 5편에서 본 kubeadm init의 [mark-control-plane] 단계에서 붙은 taint예요. 직접 확인하려면 <code>kubectl get node k8s-master -o yaml</code>에서 <code>spec.taints</code>를 찾거나 2절의 <code>describe node</code> 명령으로 Taints 항목을 보세요.</p>
 <div class="obsv-term">
@@ -198,8 +199,8 @@
   kubectl get nodes의 ROLES 칸은 노드 라벨 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/&lt;역할&gt;</code>에서 나와요(35편). 이 라벨은 표시일 뿐이라 그 자체로 파드 배치를 막지는 않아요. 파드가 마스터에 못 가게 막는 건 이 라벨과 이름이 같은 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/control-plane:NoSchedule</code> taint예요. 공식 문서에서는 중요한 작업만 컨트롤 플레인에 두려고 이 taint를 쓴다고 설명해요. 다만 2절에서 보듯 스케줄러가 후보 노드를 추릴 때는 파드에 이 taint와 맞는 toleration이 있는지 확인해요("If this Taint is applied, control plane nodes allow only critical workloads to be scheduled onto them.", <a href="https://kubernetes.io/docs/reference/labels-annotations-taints/">Well-Known Labels, Annotations and Taints 문서</a>).
 </div>
 <p>파드 아홉 개가 마스터에 뜬 과정은 소유자에 따라 달랐어요.</p>
-<p>&middot; <b>정적 파드 넷(소유자 Node)</b>은 노드에서 컨테이너를 실행하고 관리하는 kubelet이 <code style="font-family:Menlo,monospace;font-size:14px;">/etc/kubernetes/manifests</code>에 있는 파일을 읽어서 직접 띄워요(<a href="https://dding-shark.tistory.com/760">36편</a>). 스케줄러를 거치지 않으니 스케줄러가 새 파드를 놓을 때 보는 NoSchedule taint와는 상관이 없어요. v1.37.2 kubelet 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/config/common.go">pkg/kubelet/config/common.go</a>)를 보면 kubelet은 파일에서 읽은 파드의 spec.nodeName에 자기 노드 이름을 넣고, NoExecute taint를 모두 견디는 toleration도 더해요. 노드에 문제가 생겨도 정적 파드가 쫓겨나지 않게 이 toleration을 더한다고 주석에 적혀 있어요("Applying the default Taint tolerations to static pods, so they are not evicted when there are node problems.").<br>
-&middot; <b>DaemonSet 파드 셋</b>에는 마스터의 taint를 견디는 toleration이 있어야 해요. DaemonSet 컨트롤러는 파드가 견디지 못하는 NoSchedule이나 NoExecute taint가 있는 노드는 건너뛰어요(v1.37.2 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/controller/daemon/daemon_controller.go">컨트롤러 소스</a>). 그래서 이 toleration이 없으면 컨트롤러는 파드를 띄울 노드 수(DESIRED)를 셀 때 마스터를 빼요. 마스터에 띄울 파드는 처음부터 만들지 않으니 Pending으로 남을 파드도 없어요(11편, 14편). 만들어진 파드는 스케줄러의 taint 필터도 거쳐요. calico-node는 key를 비워 둬서 NoSchedule taint를 모두 견디고, kube-proxy는 key도 effect도 없이 operator Exists 하나로 모든 taint를 견뎌요. node-exporter에는 11편에서 제가 control-plane toleration을 직접 더했어요. DaemonSet 컨트롤러가 알아서 붙여 주는 toleration은 not-ready나 disk-pressure처럼 노드 상태를 나타내는 taint를 견디는 것이라, 여기에 control-plane은 없거든요(<a href="https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/">DaemonSet 문서</a>).<br>
+<p>&middot; <b>정적 파드 넷</b>은 노드에서 컨테이너를 실행하고 관리하는 kubelet이 <code style="font-family:Menlo,monospace;font-size:14px;">/etc/kubernetes/manifests</code>에 있는 파일을 읽어서 직접 띄워요(<a href="https://dding-shark.tistory.com/760">36편</a>). kubelet은 이 정적 파드를 API 서버에서도 볼 수 있게 미러 파드를 만들어요. 위 목록에서 소유자가 Node로 나온 네 개가 바로 이 미러 파드예요. 정적 파드는 스케줄러를 거치지 않으니 스케줄러가 새 파드를 놓을 때 보는 NoSchedule taint와는 상관이 없어요. v1.37.2 kubelet 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/config/common.go">pkg/kubelet/config/common.go</a>)를 보면 kubelet은 파일에서 읽은 파드의 spec.nodeName에 자기 노드 이름을 넣고, NoExecute taint를 모두 견디는 toleration도 더해요. 노드에 문제가 생겨도 정적 파드가 쫓겨나지 않게 이 toleration을 더한다고 주석에 적혀 있어요("Applying the default Taint tolerations to static pods, so they are not evicted when there are node problems.").<br>
+&middot; <b>DaemonSet 파드 셋</b>에는 마스터의 taint를 견디는 toleration이 있어야 해요. DaemonSet 컨트롤러는 파드가 견디지 못하는 NoSchedule이나 NoExecute taint가 있는 노드는 건너뛰어요(v1.37.2 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/controller/daemon/daemon_controller.go">컨트롤러 소스</a>). 그래서 이 toleration이 없으면 컨트롤러는 파드를 띄울 노드 수(DESIRED)를 셀 때 마스터를 빼요. 마스터에 띄울 파드를 아예 만들지 않으니 배치를 기다리는 상태(Pending)로 남을 파드도 없어요(11편, 14편). 만들어진 파드는 스케줄러의 taint 필터도 거쳐요. calico-node는 key를 비워 둬서 NoSchedule taint를 모두 견디고, kube-proxy는 key도 effect도 없이 operator Exists 하나로 모든 taint를 견뎌요. node-exporter에는 11편에서 제가 control-plane toleration을 직접 더했어요. DaemonSet 컨트롤러는 not-ready나 disk-pressure처럼 노드 상태를 나타내는 taint에 맞춰 toleration을 자동으로 붙여 줘요. control-plane taint에 맞는 toleration은 이 목록에 없어요(<a href="https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/">DaemonSet 문서</a>).<br>
 &middot; <b>ReplicaSet 파드 둘</b>도 스케줄러를 거쳤어요. 두 파드가 생긴 시각을 worker3이 응답하지 않던 때의 기록과 맞춰 봤어요.</p>
 
 <div class="obsv-code"># 37-master-taints-now.txt 2절 발췌 (2026-11-14 22:05)
@@ -217,10 +218,11 @@
   kube-system/kube-apiserver-k8s-master  owner=Node  created=2026-11-14T08:22:03Z  cpu=250m mem=-
         toleration: (key 없음) Exists NoExecute</div>
 <p>&rarr; 마스터에 뜬 coredns-559f6c778d-r2776과 calico-kube-controllers-846669895c-rgvhh는 둘 다 08:28:26Z(한국 시각 17:28:26)에 만들어졌어요. 정적 파드인 kube-apiserver에는 kubelet이 더한 toleration 한 줄만 있는데, key 없이 NoExecute를 모두 견딘다는 뜻이에요. ReplicaSet 파드에서 300s로 끝나는 두 줄은 API 서버의 어드미션 단계에서 붙은 거예요. 객체를 저장하기 전에 내용을 고치거나 요청을 거절하는 단계인데, 여기서 DefaultTolerationSeconds 플러그인이 not-ready와 unreachable을 300초 동안 견디는 toleration을 넣어 줘요(33편).</p>
-<p>25편에서 worker3의 kubelet을 멈추기 전에는 그 노드에 myweb 파드 둘과 coredns-559f6c778d-sqvxb, calico-kube-controllers-846669895c-j4sd8가 떠 있었어요. 17:23:26에 worker3에 응답이 없다는 표시인 unreachable taint가 붙었고, 거기서 300초를 더하면 17:28:26이에요. worker3의 myweb 파드를 대신할 새 파드 둘도, 마스터에서 찾은 애드온 둘도 이때 만들어졌어요.</p>
-<p>파드를 노드에서 내보내는 걸 축출이라고 해요. 25편에서는 17:28:32에 myweb 파드의 축출이 이미 시작됐다는 걸 처음 확인했어요. 두 애드온도 같은 때에 축출 대상이 되면서 각각의 ReplicaSet이 새 파드를 만들었다고 볼 수 있어요. 반면 DaemonSet 파드는 이 taint를 시간 제한 없이 견뎌서 그대로 남았어요(25편).</p>
-<p>worker3은 unreachable taint가 붙어 있어서 후보에서 빠졌지만, 이 두 파드는 control-plane taint를 견디니까 마스터도 후보가 될 수 있었어요. 필터를 통과한 노드가 여럿이면 점수로 정하는데(23편), worker1과 worker2를 두고 왜 마스터가 뽑혔는지는 기록하지 않아서 알 수 없어요.</p>
-<p>17:51에 worker3을 되살리고 19:46에 배치 실험을 했어요. 소유자 분류 문구를 고쳐 19:47에 목록을 다시 뽑아 보니 두 파드 모두 여전히 마스터에 있었어요. 파드는 없어질 때까지 한 번만 스케줄링돼서("Pods are only scheduled once in their lifetime", <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">Pod Lifecycle 문서</a>) 워커가 돌아와도 저절로 옮겨 가지는 않아요.</p>
+<p>25편에서 worker3의 kubelet을 멈추기 전에는 그 노드에 myweb 파드 둘과 coredns-559f6c778d-sqvxb, calico-kube-controllers-846669895c-j4sd8가 떠 있었어요. worker3이 응답하지 않자 17:23:26에 이 노드에 unreachable taint가 두 개 붙었어요. 25-eviction.txt를 보면 하나는 unreachable:NoSchedule이고 다른 하나는 unreachable:NoExecute였어요. 기존 파드가 NoExecute를 견디는 300초가 지나면 17:28:26이에요. worker3의 myweb 파드를 대신할 새 파드 두 개가 이때 만들어졌어요.</p>
+<p>파드를 노드에서 내보내는 걸 축출이라고 해요. 25편에서 myweb 파드의 축출이 시작된 걸 처음 확인한 시각은 17:28:32예요. 기존 파드 두 개를 지워 달라는 요청이 API 서버에 들어가 두 파드에 모두 삭제 예정 시각이 찍혀 있었어요. 새 파드 두 개는 이미 Running이었어요. worker3에서 기존 컨테이너가 실제로 언제 멈췄는지는 이 기록으로 알 수 없어요.</p>
+<p>마스터에 뜬 애드온 파드 두 개의 생성 시각도 17:28:26이었어요. 이 시각으로 미루어 보면 worker3에 있던 애드온 파드도 myweb 파드와 함께 축출 대상이 돼서 각 ReplicaSet이 새 파드를 만든 듯해요. 반면 DaemonSet 파드는 unreachable:NoExecute를 시간 제한 없이 견뎌서 그대로 남았어요(25편).</p>
+<p>새 애드온 파드 두 개의 toleration에도 unreachable을 300초 동안 견딘다고 적혀 있어요. 그런데 왜 worker3은 후보에서 빠졌을까요? 이 예외는 NoExecute에만 맞아서 새 파드를 배치할 때는 NoSchedule에 걸렸어요. 반면 두 파드 모두 control-plane taint를 견딜 수 있어서 마스터는 후보에 남았어요. 필터를 통과한 노드가 여럿이면 점수로 정하는데(23편), worker1과 worker2를 두고 왜 마스터가 뽑혔는지는 기록하지 않아서 알 수 없어요.</p>
+<p>17:51:57에 worker3의 kubelet을 다시 시작했어요. 17:52:22에 Ready=True로 돌아오고 taint가 사라진 걸 확인한 뒤 19:46에 배치 실험을 했어요. 소유자 분류 문구를 고쳐 19:47에 목록을 다시 뽑아 보니 두 파드 모두 여전히 마스터에 있었어요. 파드는 없어질 때까지 한 번만 스케줄링돼서("Pods are only scheduled once in their lifetime", <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">Pod Lifecycle 문서</a>) 워커가 돌아와도 저절로 옮겨 가지는 않아요.</p>
 
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 432" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="정적 파드는 kubelet이 매니페스트 파일을 읽어 taint와 상관없이 마스터에 띄우고, 이 실습의 마스터에 DaemonSet과 ReplicaSet 파드를 배치하려면 해당 taint에 맞는 toleration과 나머지 배치 조건을 충족해야 해요">
@@ -271,13 +273,13 @@
 <circle class="fm-mo k8s37a-d2" r="6" fill="#4a7fb5"/>
 <g class="k8s37a-r3l">
 <path d="M10 305 C 69 303, 147 307, 206 305 C 208 322, 207 338, 206 355 C 147 357, 69 353, 11 355 C 9 338, 10 322, 10 305 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="108" y="326" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">ReplicaSet</text>
-<text x="108" y="347" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">coredns 등 2개를 만들어요</text>
+<text x="108" y="326" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">각 ReplicaSet</text>
+<text x="108" y="347" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">애드온 파드를 하나씩 만들어요</text>
 </g>
 <g class="k8s37a-r3m">
 <path d="M236 305 C 286 303, 352 307, 402 305 C 404 322, 403 338, 402 355 C 352 357, 286 353, 237 355 C 235 338, 236 322, 236 305 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="319" y="326" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">스케줄러</text>
-<text x="319" y="347" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">taint 필터 다음에 점수</text>
+<text x="319" y="347" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">후보 노드에 점수를 매겨요</text>
 <path d="M209 330 C 216 329, 224 331, 232 330" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k37a1)"/>
 <text x="206" y="378" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">control-plane toleration이 있어서 마스터도 후보가 됐어요</text>
 </g>
@@ -295,12 +297,17 @@
 </div>
 <div class="obsv-figcap">그림 2. 정적 파드는 taint와 상관없이 kubelet이 띄워요. DaemonSet과 ReplicaSet의 파드는 toleration이 있어야 마스터에 갈 수 있어요.</div>
 
-<p><a href="https://kubernetes.io/docs/concepts/architecture/">Cluster Architecture 문서</a>의 "Workload placement considerations" 절에서도 컨트롤 플레인 노드에 다른 파드를 함께 두느냐를 세 경우로 나눠 설명해요. 작은 클러스터나 개발용 클러스터에서는 컨트롤 플레인과 사용자 워크로드가 같은 노드에서 돌기도 하고("control plane components and user workloads might run on the same nodes"), 큰 운영 클러스터에서는 대개 컨트롤 플레인 노드를 사용자 워크로드와 떼어 놓아요. 중요한 애드온이나 모니터링 도구를 컨트롤 플레인 노드에서 돌리는 조직도 있고요("Some organizations run critical add-ons or monitoring tools on control plane nodes."). 이 클러스터에서도 두 애드온과 모니터링에 쓰는 node-exporter가 마스터에서 돌고 있었어요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/architecture/">Cluster Architecture 문서</a>의 "Workload placement considerations" 절에서도 컨트롤 플레인 노드에 어떤 파드를 함께 두는지 세 가지 사례를 들어 설명해요. 작은 클러스터나 개발용 클러스터에서는 컨트롤 플레인과 사용자 워크로드가 같은 노드에서 돌기도 하고("control plane components and user workloads might run on the same nodes"), 큰 운영 클러스터에서는 대개 컨트롤 플레인 노드를 사용자 워크로드와 떼어 놓아요. 중요한 애드온이나 모니터링 도구를 컨트롤 플레인 노드에서 돌리는 조직도 있고요("Some organizations run critical add-ons or monitoring tools on control plane nodes."). 이 클러스터에서도 두 애드온과 모니터링에 쓰는 node-exporter가 마스터에서 돌고 있었어요.</p>
 <p>calico-kube-controllers에는 control-plane 말고 <code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/master</code>를 견디는 줄도 있었어요. 앞에서 본 Well-Known 문서를 찾아보니 kubeadm이 예전에 붙이던 taint였어요. 지금 kubeadm은 control-plane taint를 붙이고, 이름에 master가 들어간 옛 taint는 붙이지도 쓰지도 않아요("kubeadm no longer sets or uses this deprecated taint"). 옛 클러스터에서도 돌도록 두 이름을 함께 적어 둔 것으로 보여요.</p>
 
 <h2>2. 마스터를 지정한 두 파드 중 toleration을 넣은 파드만 떴어요</h2>
 
-<p>이번에는 제가 직접 일반 파드를 두 개 만들어 봤어요. 두 파드에는 모두 별다른 작업을 하지 않는 pause 이미지를 썼어요. 마스터에서만 뜨도록 두 파드의 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#nodeselector">nodeSelector</a>에 마스터의 hostname 라벨 값을 적고, 두 번째 파드에만 control-plane taint를 견디는 toleration을 넣었어요.</p>
+<p>이번에는 제가 직접 일반 파드를 두 개 만들어 봤어요. 두 파드에는 모두 별다른 작업을 하지 않는 pause 이미지를 썼어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: nodeSelector</div>
+  어떤 라벨이 붙은 노드에 띄울지 파드 spec에 적는 조건이에요. 적어 둔 라벨이 모두 붙어 있는 노드만 그 파드의 후보가 돼요. 여기서는 노드마다 붙어 있는 <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes.io/hostname</code> 라벨로 마스터 한 대를 골랐어요. 스케줄러에서는 NodeAffinity 필터가 이 조건을 봐요(23편).
+</div>
+<p>마스터에서만 뜨도록 두 파드의 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#nodeselector">nodeSelector</a>에 마스터의 hostname 라벨 값을 적고, 두 번째 파드에만 control-plane taint를 견디는 toleration을 넣었어요.</p>
 <p>같이 해 보려면 Mac에서 <a href="https://github.com/DDINGJOO/k8s-playground">실습 저장소</a>의 <code>./lab</code>이 있는 디렉터리로 가세요. <code>./lab kubectl describe node k8s-master</code>로 hostname 라벨 값이 k8s-master인지, Taints에 control-plane:NoSchedule이 있는지 먼저 확인해요.</p>
 <p>시리즈 저장소에서 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/37-master-workload.sh">마스터 배치 실험 스크립트</a>를 받아 실습 저장소의 <code>shared/components/</code>에 복사하세요. 원본 경로는 시리즈 저장소 루트에서 <code>labs/devops/k8s-study/out/37-master-workload.sh</code>예요.</p>
 <p>실습용 파드를 다른 파드와 구분해 두려고 클러스터 안에 <code>cp-demo</code>라는 공간(네임스페이스)을 따로 써요. 스크립트는 이 네임스페이스를 만들고 마지막에 통째로 지워요. 생성에 실패해도 삭제까지 진행하니 실행 직전에 같은 터미널에서 <code>./lab kubectl get namespace cp-demo</code>로 확인하세요. <code>cp-demo</code>가 없다는 <code>NotFound</code>가 나올 때만 진행해요. 목록에 이름이 나오거나 권한이나 연결 문제로 조회에 실패하면 여기서 멈추세요.</p>
@@ -313,13 +320,9 @@
   nodeSelector: {kubernetes.io/hostname: k8s-master}
   tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
   containers: [{name: c, image: registry.k8s.io/pause:3.10.2}]</div>
-<div class="obsv-term">
-  <div class="obsv-tt">📖 용어: nodeSelector</div>
-  어떤 라벨이 붙은 노드에 띄울지 파드 spec에 적는 조건이에요. 적어 둔 라벨이 모두 붙어 있는 노드만 그 파드의 후보가 돼요. 여기서는 노드마다 붙어 있는 <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes.io/hostname</code> 라벨로 마스터 한 대를 골랐어요. 스케줄러에서는 NodeAffinity 필터가 이 조건을 봐요(23편).
-</div>
 
 <div class="obsv-fig">
-<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/37/02-taint-toleration-test.png" alt="37-master-workload.sh 실행 화면의 2~4절. 19:46:02 on-master-no-tol Pending NODE=none, Warning FailedScheduling 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match Pod's node affinity/selector. 19:46:03 on-master-tol Running NODE=k8s-master. toleration만 준 Deployment 6개의 노드별 개수 k8s-master=1 k8s-worker1=1 k8s-worker2=2 k8s-worker3=2" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/37/02-taint-toleration-test.png" alt="37-master-workload.sh 실행 화면의 2~4절. 19:46:02 on-master-no-tol Pending NODE=none, Warning FailedScheduling 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 node(s) didn't match Pod's node affinity/selector. 19:46:03 on-master-tol Running NODE=k8s-master. toleration만 준 Deployment 하나가 만든 파드 6개의 노드별 개수 k8s-master=1 k8s-worker1=1 k8s-worker2=2 k8s-worker3=2" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
 </div>
 <div class="obsv-figcap">그림 3. 같은 마스터를 지정했는데 NODE 칸에 첫 번째 파드는 &lt;none&gt;, 두 번째 파드는 k8s-master가 찍혔어요.</div>
 
@@ -338,7 +341,7 @@
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 428" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="nodeSelector만 주면 후보가 0개라 Pending이고 toleration만 주면 파드가 네 노드에 퍼져요. 둘 다 줘야 마스터만 후보로 남아서 Running이 돼요">
 <text x="350" y="26" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34" text-anchor="middle">nodeSelector와 toleration을 조합했을 때 후보가 되는 노드</text>
-<text x="300" y="60" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">toleration 없음</text>
+<text x="300" y="60" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">control-plane toleration 없음</text>
 <text x="562" y="60" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">control-plane toleration 있음</text>
 <text x="88" y="144" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">nodeSelector 없음</text>
 <text x="88" y="272" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">nodeSelector:</text>
@@ -356,7 +359,7 @@
 <g class="fm-mo k8s37b-awas"><path d="M193 97 C 207 95.8, 224 98.2, 239 97 C 240.2 108, 240 120, 239 131 C 224 132.2, 207 130, 194 131 C 192 120, 193 108, 193 97 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2"/><text x="216" y="119" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">M</text></g>
 </g>
 <g class="k8s37b-atxt">
-<text x="300" y="160" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">워커 셋 중 한 곳에 배치돼요</text>
+<text x="300" y="160" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">예시 · 워커 세 대만 후보예요</text>
 <text x="300" y="184" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">마스터는 taint 필터에서 빠져요</text>
 </g>
 <g class="k8s37b-b">
@@ -426,15 +429,15 @@
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: nodeName으로 직접 지정하면 NoSchedule taint를 건너뛰어요</div>
   &bull; 파드 spec에 nodeName을 직접 적으면 스케줄러는 그 파드를 아예 건드리지 않고 nodeName에 적힌 노드의 kubelet이 바로 띄우려고 해요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/">Assigning Pods to Nodes 문서</a>의 "the scheduler ignores the Pod and the kubelet on the named node tries to place the Pod on that node"). 문서에는 커스텀 스케줄러에서 쓰거나, 설정해 둔 스케줄러를 일부러 건너뛰어야 하는 특수한 경우에 쓰는 필드라는 경고도 있어요<br>
-  &bull; 그 노드의 kubelet도 taint를 다 보지는 않아요. 정적 파드가 아닌 파드를 받을 때 NoExecute taint만 확인해요("Kubelet is only interested in the NoExecute taint.", v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/lifecycle/predicate.go">pkg/kubelet/lifecycle/predicate.go</a>)<br>
+  &bull; 정적 파드를 제외하면 kubelet은 파드를 받을 때 NoExecute taint만 확인해요("Kubelet is only interested in the NoExecute taint.", v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/lifecycle/predicate.go">pkg/kubelet/lifecycle/predicate.go</a>)<br>
   &bull; 실제로 마스터에 control-plane:NoSchedule taint가 붙은 상태에서 toleration 없이 <code style="font-family:Menlo,monospace;font-size:14px;">spec.nodeName: k8s-master</code>만 적은 파드를 만들고 8초 뒤에 확인하니 마스터에서 Running이었어요(NODE=k8s-master). 이벤트도 kubelet이 남긴 Pulled, Created, Started 셋뿐이고 스케줄러가 남기는 Scheduled는 없었어요. 파드에 있는 toleration도 어드미션에서 붙은 두 줄뿐인데(1절), not-ready와 unreachable을 300초 동안 견디는 줄이라 마스터의 taint에는 소용이 없어요<br>
   &bull; 그러니 마스터를 지정할 때는 nodeName 말고 nodeSelector와 toleration을 함께 써요. nodeName을 쓰면 taint뿐 아니라 스케줄러의 다른 필터도 모두 건너뛰어요
 </div>
 
 <h2>4. 새 파드를 막은 건 NoSchedule이고, 떠 있던 파드까지 내보낸 건 NoExecute예요</h2>
 
-<p>이제 "taint 무슨 뜻이야?"라는 질문에 답할 차례예요. taint는 "오염, 흠"을 뜻하는 영어 낱말이에요. 쿠버네티스에서 노드에 taint를 붙였다고 해서 파드가 꼭 막히는 건 아니에요. 파드에 맞는 toleration(견딤, 허용)이 없을 때 어떻게 할지는 taint의 effect에 따라 달라져요. 노드에 직접 붙일 때는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl taint nodes &lt;노드&gt; key=value:effect</code>를 치고, 지울 때는 끝에 <code style="font-family:Menlo,monospace;font-size:14px;">-</code>를 붙여요.</p>
-<p><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#concepts">공식 문서에 나온 세 가지 효과</a>를 새 파드와 이미 떠 있는 파드로 나눠 볼게요.</p>
+<p>그날은 "taint 무슨 뜻이야?"라고도 물었어요. taint는 "오염, 흠"을 뜻하는 영어 낱말이에요. 쿠버네티스에서 노드에 taint를 붙였다고 해서 파드가 꼭 막히는 건 아니에요. 파드에 해당 taint와 맞는 toleration(견딤, 허용)이 없으면 새 파드를 배치할 수 있는지, 이미 떠 있는 파드를 그대로 둘지는 taint의 effect에 따라 달라져요. 노드에 직접 붙일 때는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl taint nodes &lt;노드&gt; key=value:effect</code>를 치고, 지울 때는 끝에 <code style="font-family:Menlo,monospace;font-size:14px;">-</code>를 붙여요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#concepts">공식 문서에 나온 세 가지 효과</a>가 새 파드와 이미 떠 있는 파드에 각각 어떻게 작용하는지 볼게요.</p>
 <p>&middot; <b>NoSchedule</b>: 맞는 toleration이 없는 새 파드는 그 노드에 배치하지 않고 이미 떠 있는 파드는 그대로 둬요("No new Pods will be scheduled on the tainted node unless they have a matching toleration. Pods currently running on the node are not evicted.").<br>
 &middot; <b>PreferNoSchedule</b>: 문서에서는 NoSchedule의 "soft" 버전이라고 불러요. taint를 견디지 못하는 파드는 되도록 그 노드에 놓지 않지만, 꼭 그렇게 된다는 보장은 없어요("The control plane will try to avoid placing a Pod that does not tolerate the taint on the node, but it is not guaranteed."). 필터에서 그 노드를 걸러 내지는 않고 점수 단계에서 점수를 낮게 주거든요. 23편에서 본 TaintToleration 점수(가중치 3)는 파드가 견디지 못하는 PreferNoSchedule taint가 적은 노드일수록 높게 나와요.<br>
 &middot; <b>NoExecute</b>: 새 파드를 막는 건 NoSchedule과 같고, 이미 떠 있는 파드도 내보내요. taint를 견디지 못하는 파드는 바로 쫓겨나고, tolerationSeconds를 적은 파드는 그 시간이 지날 때까지 taint가 남아 있으면 쫓겨나요. tolerationSeconds 없이 견디는 파드는 계속 남아요(25편).</p>
@@ -442,7 +445,7 @@
 <div class="obsv-fig">
 <svg class="fm fm-long" viewBox="0 0 700 464" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="NoSchedule은 새 파드만 막고 PreferNoSchedule은 점수만 낮춰요. NoExecute는 새 파드를 막으면서 이미 떠 있는 파드도 시간 제한 없이 견디는 것만 남기고 내보내요">
 <defs><marker id="k37c1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#b3502f" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
-<text x="350" y="26" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34" text-anchor="middle">taint effect 세 가지</text>
+<text x="350" y="26" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34" text-anchor="middle">taint의 세 가지 효과</text>
 <text x="97" y="58" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">effect</text>
 <text x="258" y="58" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">새 파드</text>
 <text x="428" y="58" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">이미 떠 있는 파드</text>
@@ -456,7 +459,7 @@
 <text x="295" y="104" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">노드</text>
 <path d="M256 78 C 257 91, 255 104, 256 118" fill="none" stroke="#b3502f" stroke-width="3.4" stroke-linecap="round"/>
 <path class="k8s37c-new1" d="M232 90 C 237 89.4, 243 90.6, 248 90 C 248.6 95, 248.4 101, 248 106 C 243 106.6, 237 105.4, 232.4 106 C 231.4 101, 232 95, 232 90 Z" fill="#b3502f" stroke="#b3502f" stroke-width="1.2" stroke-linejoin="round"/>
-<text x="258" y="138" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">toleration이 없으면 안 받아요</text>
+<text x="258" y="138" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">못 견디면 배치하지 않아요</text>
 </g>
 <g class="k8s37c-r1o">
 <path d="M399 82 C 417 81, 439 83, 457 82 C 458 93, 458 104, 457 114 C 439 115, 417 113, 400 114 C 398 104, 399 93, 399 82 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="1.8" stroke-linejoin="round"/>
@@ -496,7 +499,7 @@
 <text x="295" y="304" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">노드</text>
 <path d="M256 278 C 257 291, 255 304, 256 318" fill="none" stroke="#b3502f" stroke-width="3.4" stroke-linecap="round"/>
 <path class="k8s37c-new3" d="M232 290 C 237 289.4, 243 290.6, 248 290 C 248.6 295, 248.4 301, 248 306 C 243 306.6, 237 305.4, 232.4 306 C 231.4 301, 232 295, 232 290 Z" fill="#b3502f" stroke="#b3502f" stroke-width="1.2" stroke-linejoin="round"/>
-<text x="258" y="338" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">toleration이 없으면 안 받아요</text>
+<text x="258" y="338" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">못 견디면 배치하지 않아요</text>
 </g>
 <g class="k8s37c-r3o">
 <path d="M351 282 C 377 281, 409 283, 434 282 C 435 293, 435 304, 434 314 C 409 315, 377 313, 352 314 C 350 304, 351 293, 351 282 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="1.8" stroke-linejoin="round"/>
@@ -518,7 +521,7 @@
 </g>
 <g class="k8s37c-r3s">
 <text x="601" y="329" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">unreachable</text>
-<text x="601" y="353" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">300초 뒤 축출</text>
+<text x="601" y="353" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">300초 뒤 대체 파드 생성</text>
 </g>
 <g class="k8s37c-end">
 <text x="350" y="425" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f" text-anchor="middle">NoSchedule taint는 스케줄러와 DaemonSet 컨트롤러가 봐요</text>
@@ -526,9 +529,9 @@
 </g>
 </svg>
 </div>
-<div class="obsv-figcap">그림 5. effect에 따라 새 파드를 받는지, 이미 떠 있는 파드를 내보내는지가 달라요. unreachable taint는 NoSchedule과 NoExecute 두 effect로 함께 붙었어요.</div>
+<div class="obsv-figcap">그림 5. effect에 따라 새 파드를 받는지, 이미 떠 있는 파드를 내보내는지가 달라요. 응답이 없던 worker3에는 unreachable taint가 두 개 붙었어요. 하나는 NoSchedule이고 다른 하나는 NoExecute였어요.</div>
 
-<p>NoSchedule은 스케줄러뿐 아니라 DaemonSet 컨트롤러도 파드를 만들 노드를 고를 때 확인해요(1절). 스케줄러의 TaintToleration 필터는 NoSchedule과 NoExecute를 둘 다 보는데(v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/helper/taint.go">plugins/helper/taint.go</a>), kubelet은 3절의 주의에서 본 대로 NoExecute만 봐요. 이미 떠 있는 파드를 내보내는 일은 컨트롤러 매니저 안의 taint-eviction-controller가 하는데, 25편에서 본 TaintManagerEviction 이벤트도 이 컨트롤러가 파드를 축출하면서 남긴 거예요.</p>
+<p>NoSchedule은 스케줄러뿐 아니라 DaemonSet 컨트롤러도 파드를 만들 노드를 고를 때 확인해요(1절). 스케줄러의 TaintToleration 필터는 NoSchedule과 NoExecute를 모두 확인해요(v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/helper/taint.go">plugins/helper/taint.go</a>). 반면 3절에서 살펴본 것처럼 kubelet은 일반 파드를 받을 때 NoExecute만 확인해요. 이미 떠 있는 파드를 내보내는 일은 컨트롤러 매니저 안의 taint-eviction-controller가 하는데, 25편에서 본 TaintManagerEviction 이벤트도 이 컨트롤러가 파드를 축출하면서 남긴 거예요.</p>
 <p>이번에는 이 클러스터에서 실제로 본 taint를 모아 볼게요. 아래는 22:05에 노드 네 대를 찍은 화면이에요. 이때는 다른 실험 때문에 worker3이 응답하지 않고 있어서 25편에서 본 것과 똑같은 taint가 붙어 있었어요.</p>
 
 <div class="obsv-fig">
@@ -537,18 +540,18 @@
 <div class="obsv-figcap">그림 6. 마스터에는 control-plane taint가 있고 응답하지 않던 worker3에는 unreachable taint 두 개가 붙어 있었어요.</div>
 
 <p>&middot; <b><code style="font-family:Menlo,monospace;font-size:14px;">node-role.kubernetes.io/control-plane:NoSchedule</code></b>은 kubeadm init이 붙인 거예요(5편). 사람이 지우기 전까지는 그대로 남아 있어요.<br>
-&middot; <b><code style="font-family:Menlo,monospace;font-size:14px;">node.kubernetes.io/unreachable</code></b>은 노드가 응답하지 않을 때 컨트롤러 매니저의 node-lifecycle-controller가 NoSchedule과 NoExecute 두 effect로 붙여요(25편).<br>
+&middot; <b><code style="font-family:Menlo,monospace;font-size:14px;">node.kubernetes.io/unreachable</code></b>은 노드가 응답하지 않을 때 붙는 taint의 key예요. 컨트롤러 매니저의 node-lifecycle-controller가 이 key로 taint를 두 개 붙여요. 하나는 effect가 NoSchedule이고 다른 하나는 NoExecute예요(25편).<br>
 &middot; <b><code style="font-family:Menlo,monospace;font-size:14px;">node.kubernetes.io/unschedulable:NoSchedule</code></b>은 25편에서 kubectl cordon(새 파드가 오지 않게 노드를 막는 명령)을 했을 때 붙었다가 uncordon하니 사라졌어요.</p>
-<p>노드 상태에 따라 자동으로 붙는 기본 taint는 문서의 "Taint based Evictions" 절에 모여 있어요. Ready가 False면 not-ready가 붙고 Unknown이면 unreachable이 붙어요. 그 밖에 memory-pressure, disk-pressure, pid-pressure, network-unavailable, unschedulable과, 외부 클라우드 제공자를 쓸 때 붙는 node.cloudprovider.kubernetes.io/uninitialized가 있어요. 이 목록에는 PreferNoSchedule을 쓰는 taint가 없고 우리 클러스터에서도 본 적이 없어요.</p>
+<p>노드 상태에 따라 자동으로 붙는 기본 taint는 문서의 "Taint based Evictions" 절에 모여 있어요. Ready가 False면 not-ready가 붙고 Unknown이면 unreachable이 붙어요. 그 밖에 memory-pressure, disk-pressure, pid-pressure, network-unavailable, unschedulable도 있어요. 외부 클라우드 제공자를 쓸 때는 node.cloudprovider.kubernetes.io/uninitialized도 붙어요. 이 목록에는 PreferNoSchedule을 쓰는 taint가 없고 우리 클러스터에서도 본 적이 없어요.</p>
 
 <h2>5. 마스터가 한 대라면 일반 파드와 컨트롤 플레인이 함께 멈출 수 있어요</h2>
 
-<p>일반 파드가 마스터에 갈 수 있게 하는 방법은 두 가지예요. 2절에서 한 것처럼 필요한 파드에만 toleration을 넣어도 되고 아예 마스터의 taint를 지워도 돼요.</p>
+<p>이 클러스터에서 기본 스케줄러가 일반 파드를 배치할 때 마스터도 후보에 넣게 하려면 어떻게 해야 할까요? 2절에서 한 것처럼 필요한 파드에만 toleration을 넣어도 되고 아예 마스터의 taint를 지워도 돼요.</p>
 <p><a href="https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/#control-plane-node-isolation">kubeadm 클러스터 만들기 문서</a>의 "Control plane node isolation" 절을 보면 설정을 따로 바꾸지 않는 한 컨트롤 플레인 노드에는 보안 때문에 파드를 배치하지 않는다고 해요("By default, your cluster will not schedule Pods on the control plane nodes for security reasons."). 그 뒤에는 노드가 한 대뿐인 클러스터처럼 마스터에도 파드를 올려야 할 때 치는 명령이 나와요.</p>
 <div class="obsv-code"># kubeadm 문서의 Control plane node isolation 절에 나오는 명령 (이 클러스터에서는 실행하지 않음)
 kubectl taint nodes --all node-role.kubernetes.io/control-plane-
 kubectl label nodes --all node.kubernetes.io/exclude-from-external-load-balancers-</div>
-<p>&rarr; 첫 줄은 모든 노드에서 control-plane taint를 지워요. 이제 일반 파드도 이 taint 때문에 마스터에서 걸러지지는 않아요. 둘째 줄은 외부 로드밸런서가 트래픽을 보낼 대상에서 노드를 빼는 라벨("excludes it from the list of backend servers")을 지워요. 파드 배치와는 별개예요.</p>
+<p>&rarr; 첫 줄은 모든 노드에서 control-plane taint를 지워요. 그러면 스케줄러가 일반 파드를 배치할 때 이 taint 때문에 마스터를 후보에서 빼는 일은 없어요. 둘째 줄은 외부 로드밸런서가 트래픽을 보낼 대상에서 노드를 빼는 라벨("excludes it from the list of backend servers")을 지워요. 파드 배치와는 별개예요.</p>
 <p>어느 방법을 쓰든 마스터에 올린 파드는 컨트롤 플레인과 같은 노드를 나눠 쓰니까, 감수해야 할 게 세 가지 있어요.</p>
 
 <p><b>첫째는 자원이에요.</b> 마스터에서 파드에 나눠 줄 수 있는 CPU(allocatable)는 2개(2000m)인데, 그중 1000m(50%)가 이미 requests(파드마다 이만큼은 있어야 한다고 적어 둔 양)로 잡혀 있었어요. 파드별로 보면 API 서버 250m, calico-node 250m, 컨트롤러 매니저 200m, etcd 100m, 스케줄러 100m, coredns 100m이에요. 22:05에 집계한 요청량이라 CPU를 실제로 절반 쓰고 있었다는 얘기는 아니에요. 19:47에 다시 뽑은 마스터의 파드 목록과 22:05의 목록을 비교해 보니 파드 아홉 개의 종류는 같았어요.</p>
@@ -562,22 +565,23 @@ kubectl label nodes --all node.kubernetes.io/exclude-from-external-load-balancer
 <p>파드 설정에 CPU 요청량을 적지 않아도 네임스페이스에 정해 둔 기본값이 들어갈 수 있어요. 별도 기본값 없이 CPU 상한만 적으면 그 값이 요청량으로도 들어가요. 그래서 <code>kubectl get pod -n &lt;네임스페이스&gt; &lt;파드 이름&gt; -o yaml</code>로 파드 설정을 조회해 보세요. 컨테이너마다 <code>resources.requests.cpu</code>에 어떤 값이 들어갔는지 확인할 수 있어요. 기본값을 적용한 뒤에도 파드에 CPU 요청량이 없으면 스케줄러는 노드에 배치할 수 있는지 따질 때 그 파드의 CPU 요청량을 0으로 계산해요(<a href="https://dding-shark.tistory.com/745">21편</a>). 이런 파드도 CPU를 쓰니까 요청량만 보면 마스터에 실제보다 CPU가 많이 남은 것처럼 보일 수 있어요.</p>
 <p>디스크도 마찬가지예요. <a href="https://etcd.io/docs/v3.6/op-guide/hardware/">etcd 하드웨어 문서</a>에는 etcd가 디스크 쓰기 지연에 아주 민감하다고 나와요("etcd is very sensitive to disk write latency."). 36편에서 봤듯이 노드는 10초마다 Lease를 갱신해 자신이 살아 있다고 알려요. 그때마다 API 서버는 갱신한 내용을 etcd에 저장해요. 다른 파드가 같은 디스크를 많이 쓰면 클러스터 전체에서 쓰기 작업이 늦어질 수 있어요.</p>
 <p><b>둘째는 장애 범위예요.</b> 이 클러스터에는 마스터가 한 대뿐이에요. 컨트롤 플레인 파드의 우선순위는 system-node-critical로 높지만(36편), 메모리가 부족할 때 어떤 파드가 먼저 쫓겨날지는 우선순위만으로 정해지지 않아요. <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/#pod-selection-for-kubelet-eviction">kubelet이 축출할 파드를 고르는 기준</a>을 보면 요청량을 넘겨 썼는지도 따져요.</p>
-<p>노드 자체가 멈추면 우선순위가 높아도 소용없어요. 일반 파드와 함께 API 서버, etcd, 스케줄러, 컨트롤러 매니저도 멈춰서 20편에서 본 것처럼 API 서버에 변경을 요청할 수 없어요. 이번에 메모리를 바닥내거나 노드를 멈춰 보지는 않았어요. 처음에 적은 메모처럼 마스터를 여러 대로 늘려 보고 싶어도 이 클러스터는 공용 주소(controlPlaneEndpoint) 없이 만들어서 kubeadm으로 늘릴 수 없어요(21편). 마스터를 여러 대 두고 실습하려면 클러스터부터 새로 만들어야 해요.</p>
-<p><b>셋째는 보안이에요.</b> kubeadm 문서에는 이유가 "for security reasons" 한마디로만 나오고 그 이상의 설명은 없어요. 마스터 디스크에는 클러스터 안에서 쓸 인증서를 발급하는 인증 기관(CA)의 개인 키(5편)와 etcd 데이터(22편)가 있어요. 그래서 문서에서 보안을 이유로 든 건 컨테이너 안의 프로세스가 격리를 벗어났을 때 워커보다 마스터에서 피해가 더 크기 때문인 것 같아요.</p>
+<p>노드 자체가 멈추면 우선순위가 높아도 소용없어요. 일반 파드와 함께 API 서버, etcd, 스케줄러, 컨트롤러 매니저도 멈춰서 20편에서 본 것처럼 API 서버에 변경을 요청할 수 없어요. 이번에 메모리를 바닥내거나 노드를 멈춰 보지는 않았어요.</p>
+<p>그날 이야기를 마치면서 "마스터 죽으면 큰일 나니까 나중에 마스터끼리의 클러스터도 해 보자"라는 메모를 남겼어요. 그런데 이 클러스터는 공용 주소(controlPlaneEndpoint) 없이 만들어서 kubeadm으로 마스터를 늘릴 수 없어요(21편). 마스터를 여러 대 두고 실습하려면 클러스터부터 새로 만들어야 해요.</p>
+<p><b>셋째는 보안이에요.</b> kubeadm 문서에는 이유가 "for security reasons" 한마디로만 나오고 그 이상의 설명은 없어요. 마스터 디스크에는 클러스터 안에서 쓸 인증서를 발급하는 인증 기관(CA)의 개인 키(5편)와 etcd 데이터(22편)가 있어요. 컨테이너 안의 프로세스가 격리된 환경을 벗어나면 워커에서보다 마스터에서 피해가 더 클 수 있어요. 제 생각엔 이 때문에 문서에서도 보안을 이유로 든 것 같아요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 실무에서는: 마스터에 무엇을 올릴지 정하는 기준</div>
   &bull; 노드가 한 대뿐인 개발 클러스터라면 문서에 나온 명령으로 control-plane taint를 지워요. 노드가 여러 대면 taint는 그대로 두고, 마스터에 꼭 둬야 하는 파드에 toleration과 nodeSelector를 함께 넣어요<br>
   &bull; 운영 클러스터의 마스터에는 문서에 예로 나온 중요한 애드온이나 모니터링 도구 정도만 올려요<br>
   &bull; 마스터에 올리는 파드에는 requests와 limits를 꼭 적어요. 메모리는 limits가 없으면 노드에 있는 만큼 다 쓸 수도 있어요(<a href="https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/">메모리 할당 문서</a>)<br>
-  &bull; 로그 수집이나 데이터베이스처럼 디스크를 많이 쓰는 파드는 etcd와 같은 디스크에 두지 않아요<br>
+  &bull; 로그를 수집하거나 데이터베이스를 운영하느라 디스크를 많이 쓰는 파드는 etcd와 디스크를 따로 쓰게 해요<br>
   &bull; 관리형 쿠버네티스에서는 클라우드 제공자가 컨트롤 플레인을 감춰 두는 경우가 많아서(Cluster Architecture 문서의 "abstract away the control plane") 대개 이런 걸 고를 일이 없어요
 </div>
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 주의: 애드온 파드가 장애 때 마스터로 몰릴 수 있어요</div>
   &bull; coredns와 calico-kube-controllers에는 control-plane toleration이 들어 있어서(1절), 이번처럼 워커가 응답하지 않으면 마스터도 후보에 들어가요<br>
   &bull; 워커가 돌아왔을 때 이런 파드를 지우면 ReplicaSet이 만든 새 파드를 스케줄러가 다시 배치해요. 다만 toleration이 있으니 또 마스터가 뽑힐 수도 있어요<br>
-  &bull; 워커가 여러 대 한꺼번에 죽으면 이런 파드가 마스터로 더 모일 수 있으니, 마스터에 자리가 얼마나 남았는지 평소에 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe node</code>의 Allocated resources에서 봐 둬요<br>
+  &bull; 워커 여러 대가 한꺼번에 멈추면 이런 파드가 마스터로 더 몰릴 수 있어요. 평소에 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe node</code>로 마스터의 Allocated resources에 나온 Requests 합계와 Allocatable을 비교해 보세요. 새 파드가 CPU와 메모리를 얼마나 더 요청할 수 있을지 가늠할 수 있어요. 실제 CPU 사용량과 디스크 쓰기 지연은 따로 살펴보세요<br>
   &bull; 마스터의 taint를 지웠다면 애드온뿐 아니라 일반 파드도 똑같이 마스터로 몰릴 수 있어요
 </div>
 
