@@ -35,9 +35,9 @@
 
 <p>애플리케이션 로그에 <code style="overflow-wrap:anywhere">Deadlock found when trying to get lock; try restarting transaction</code>이 찍혔어요. DB에서 여러 작업을 한 트랜잭션으로 묶으면 한꺼번에 확정하거나 되돌릴 수 있어요. 이번에는 두 트랜잭션이 서로 잠금을 풀어 주길 기다리느라 어느 쪽도 더 진행할 수 없었어요. 이런 상태를 교착이라고 해요.</p>
 
-<p>MySQL 8.4에서 이 교착을 재현하고 <code style="overflow-wrap:anywhere">SHOW ENGINE INNODB STATUS</code>를 실행해 봤어요. 마지막 교착을 기록한 <code style="overflow-wrap:anywhere">LATEST DETECTED DEADLOCK</code>을 보니 양쪽 다 <code>SELECT … FOR UPDATE</code>에서 막혔어요. 같은 행을 읽으면서 다른 트랜잭션이 그 행을 바꾸지 못하도록 양쪽 모두 배타 잠금을 요청했거든요. 그런데 상대를 막은 잠금은 그 전에 <code>INSERT IGNORE</code>로 행을 넣으려다 잡았어요. 키가 중복되면 그 행은 넣지 않고 넘어가는 문장인데, 정작 이 문장은 출력에 없었어요.</p>
+<p>MySQL 8.4에서 이 교착을 재현하고 <code style="overflow-wrap:anywhere">SHOW ENGINE INNODB STATUS</code>를 실행해 봤어요. 마지막 교착을 기록한 <code style="overflow-wrap:anywhere">LATEST DETECTED DEADLOCK</code>을 보니 양쪽 다 <code>SELECT … FOR UPDATE</code>에서 막혔어요. 두 트랜잭션 모두 같은 행을 읽을 때 상대가 그 행을 바꾸지 못하게 하려고 배타 잠금을 요청했거든요. 두 트랜잭션은 그전에 <code>INSERT IGNORE</code>로 행을 넣으려다 잠금을 잡았어요. 키가 중복돼서 새 행은 넣지 않고 넘어갔는데, 그때 잡은 잠금 때문에 서로를 막고 있었어요. 정작 <code>INSERT IGNORE</code>는 출력에 없었어요.</p>
 
-<p>어느 문장에서 막혔는지와 어느 문장이 상대를 막았는지를 어떻게 구별할까요? DB에 여러 번 접속해서 두 가지 교착을 재현해 봤어요. 여기서는 접속 하나를 세션이라고 부를게요. 세션이 잠금을 기다리는 동안에는 <code style="overflow-wrap:anywhere">performance_schema.data_locks</code>에서 잠금 상태를 확인하고, 교착이 난 뒤에는 STATUS와 에러 로그를 대조했어요.</p>
+<p>그럼 두 트랜잭션이 어느 SQL에서 그 잠금을 잡았는지 어떻게 확인할 수 있을까요? DB에 여러 번 접속해서 두 가지 교착을 재현해 봤어요. 여기서는 접속 하나를 세션이라고 부를게요. 세션이 잠금을 기다리는 동안에는 <code style="overflow-wrap:anywhere">performance_schema.data_locks</code>에서 잠금 상태를 확인하고, 교착이 난 뒤에는 STATUS와 에러 로그를 대조했어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
@@ -50,7 +50,7 @@
 
 <h2>1. 같은 키를 넣을 때와 두 행을 거꾸로 잠글 때 모두 교착이 났어요</h2>
 
-<p>MySQL 8.4.11 컨테이너 하나에 <code>mysql</code> 클라이언트로 여러 번 접속했어요. 다른 트랜잭션이 바꾼 값을 언제부터 읽을 수 있는지 정하는 격리 수준은 기본값인 REPEATABLE-READ로 뒀어요.</p>
+<p>Docker로 독립된 실행 환경인 컨테이너를 하나 만들고 그 안에 MySQL 8.4.11을 띄웠어요. 여기에 <code>mysql</code> 클라이언트로 여러 번 접속했어요. 격리 수준은 기본값인 REPEATABLE-READ로 뒀어요. 이 설정에 따라 다른 트랜잭션이 바꾼 값을 언제부터 읽을 수 있는지가 달라져요.</p>
 
 <p>아래 예시에서 <code>id</code>는 각 행을 구별하는 기본 키(PK)예요. 방문 기록 테이블에서는 같은 사용자 키로 두 행을 넣을 수 없도록 <code>user_key</code>에 <code>UNIQUE</code> 제약을 걸었어요.</p>
 
@@ -73,14 +73,16 @@ B. 두 행을 서로 반대 순서로 갱신
 
 C. 교착 없이 갭 잠금, 삽입 의도 잠금을 만들어 표기만 대조</div>
 
-<p>세 차례 반복했더니 매번 A와 B에서 교착이 한 번씩 났어요. 직접 재현하려면 호스트에 Docker Compose와 Bash, Python 3를 준비하고 아래 순서로 실행해 보세요. 스크립트는 실험을 반복할 때마다 실습 테이블을 새로 만들고 세 차례 실험이 끝나면 Python 3로 결과를 요약해요. 마지막 명령을 실행하면 컨테이너와 볼륨이 지워지니 그전에 결과를 확인하세요.</p>
+<p>세 차례 반복했더니 매번 A와 B에서 교착이 한 번씩 났어요. 직접 재현하려면 호스트에 Docker Compose와 Bash, Python 3를 준비하고 아래 순서로 실행해 보세요. 스크립트는 실험을 반복할 때마다 실습 테이블을 새로 만들고 세 차례 실험이 끝나면 Python 3로 결과를 요약해요. 마지막 명령을 실행하면 컨테이너가 지워져요. 실습 DB의 데이터가 담긴 볼륨도 함께 지워져요. DB에서 직접 확인할 게 있다면 그전에 살펴보세요.</p>
+
+<p><code>scripts/run_all.sh</code>가 끝나면 먼저 <code>out/r1/00-settings.txt</code>에서 <code>@@version</code>과 첫 실험을 시작할 때의 설정값을 확인하세요. <code>compose.yaml</code>에 이미지 태그를 <code>mysql:8.4</code>로 지정해서 직접 실행할 때는 제가 쓴 8.4.11과 패치 버전이 다를 수 있어요.</p>
 
 <div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
 cd Platform-study/labs/db/dl-03-read-deadlock
 scripts/run_all.sh        # MySQL(127.0.0.1:39030) + 세 바퀴, 약 1분
 docker compose down -v</div>
 
-<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/db/dl-03-read-deadlock">실습 코드</a>에서 <code>scripts/run.sh</code>를 열면 어느 시점에 잠금을 조회했는지 볼 수 있어요. 각 차례가 끝날 때마다 에러 로그도 저장했어요. 첫 번째 실행 기록은 <code>out/r1</code>에 남아요. <code>A-waiting.txt</code>에서 기다리던 접속을 찾고 <code>A-status.txt</code>에서 교착에 얽힌 접속과 비교해 보세요. B도 같은 순서로 읽으면 돼요. 세 차례 결과는 <code>results/summary.txt</code>에 모아 뒀어요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/db/dl-03-read-deadlock">실습 코드</a>에서 <code>scripts/run.sh</code>를 열면 어느 시점에 잠금을 조회했는지 볼 수 있어요. 각 차례가 끝날 때마다 에러 로그도 저장했어요. 첫 번째 실행 기록은 <code>out/r1</code>에 남아요. <code>A-waiting.txt</code>에서 잠금을 기다리던 두 세션의 접속 번호(<code>req_conn</code>)를 찾아보세요. <code>A-status.txt</code>에 나온 두 세션의 <code>MySQL thread id</code>와 일치하나요? B에서는 아직 한 세션만 기다리고 있었어요. <code>B-waiting.txt</code>에서 기다리는 쪽(<code>req_conn</code>)과 막는 쪽(<code>blk_conn</code>)의 접속 번호를 찾아 <code>B-status.txt</code>와 대조해 보세요. 세 차례 결과는 <code>results/summary.txt</code>에 모아 뒀어요.</p>
 
 <h2>2. 두 세션 모두 FOR UPDATE에서 막혔는데, 먼저 잠근 건 INSERT IGNORE였어요</h2>
 
@@ -93,7 +95,7 @@ docker compose down -v</div>
 </div>
 <div class="obsv-figcap">그림 1. A에서 교착을 감지한 순간 두 트랜잭션 모두 같은 레코드에 S를 잡은 채 X를 기다렸어요</div>
 
-<p>트랜잭션 1941부터 따라가 볼게요. <code>uk_user_key</code>는 사용자 키가 중복되지 않도록 만든 인덱스예요. 여기에 사용자 키와 함께 기본 키(PK)인 <code>id</code>도 들어 있어요.</p>
+<p>트랜잭션 1941부터 따라가 볼게요. 기본 키 외에 다른 값으로도 행을 찾을 수 있게 따로 만든 인덱스를 보조 인덱스라고 해요. A의 <code>uk_user_key</code>는 사용자 키로 행을 찾을 때 쓰는 보조 인덱스인데, 같은 키가 두 번 들어가는 것도 막아요. 여기에 사용자 키와 함께 기본 키(PK)인 <code>id</code>도 들어 있어요.</p>
 
 <div class="obsv-code">*** (1) TRANSACTION:
 TRANSACTION 1941, ACTIVE 3 sec starting index read      ← 트랜잭션 번호, 시작한 지 3초
@@ -151,11 +153,11 @@ SELECT * FROM visit WHERE user_key='u-1' FOR UPDATE
   <text x="524" y="182" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">uk_user_key 'u-1'  lock mode S</text>
   <path d="M376 214 C 470 212, 580 216, 672 213 C 674 236, 673 254, 674 270 C 580 272, 470 269, 378 271 C 375 254, 377 234, 376 214 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="524" y="236" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">WAITING FOR THIS LOCK</text>
-  <text x="524" y="256" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">lock_mode X … rec but not gap</text>
+  <text x="524" y="256" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">lock_mode X … rec but not gap waiting</text>
   <path d="M258 222 C 340 214, 352 120, 372 106" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#dl3a1)"/>
   <path d="M258 244 C 300 244, 330 243, 372 243" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#dl3a1)"/>
   <path d="M258 168 C 300 168, 330 169, 372 168" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round"/>
-  <text x="300" y="160" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">문장은 안 남는다</text>
+  <text x="300" y="160" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">SQL 없음</text>
   <text x="350" y="318" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">STATUS에는 S가 보이지만 INSERT IGNORE는 나오지 않는다</text>
   <text x="350" y="344" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">실습 A의 첫 실행에서 교착이 났을 때 실행 중이던 SQL은 SELECT … FOR UPDATE였다</text>
   <text x="350" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f">S를 잡은 SQL은 실행 순서와 대기 기록을 대조해 찾는다</text>
@@ -174,11 +176,11 @@ undo log entries N                  (없음)                    undo log entries
 MySQL thread id …, … root 상태      statistics                updating                        교착 순간의 스레드 상태
 starting index read                 둘 다                      둘 다                            인덱스로 행을 찾기 시작한 문장에서 막혔다</div>
 
-<p>변경을 되돌릴 때 쓰는 기록이 <code>undo log</code>예요. <code>undo log entries</code>가 출력에 없다고 해서 그동안 아무 행도 바꾸지 않았다고 단정할 수는 없어요. A에서 두 트랜잭션 모두 행을 바꾸지 않았다는 건 실행 순서로 확인했어요. <code>INSERT IGNORE</code>에서 중복이라 행을 넣지 못했고, 갱신하기도 전에 <code>FOR UPDATE</code>에서 막혔거든요. 그래도 S는 쥐고 있었어요. B에서는 각각 한 행을 바꾼 뒤 두 번째 행에서 막혀서 양쪽에 <code>undo log entries 1</code>이 나왔어요.</p>
+<p>변경을 되돌릴 때 쓰는 기록이 <code>undo log</code>예요. <code>undo log entries</code>가 출력에 없다고 해서 그동안 아무 행도 바꾸지 않았다고 단정할 수는 없어요. A에서 두 트랜잭션 모두 행을 바꾸지 않았다는 건 실행 순서로 확인했어요. 키가 중복돼서 <code>INSERT IGNORE</code>는 새 행을 넣지 않고 넘어갔고, 두 세션 모두 기존 행을 갱신하기 전에 <code>FOR UPDATE</code>에서 막혔거든요. 그래도 S는 쥐고 있었어요. B에서는 각각 한 행을 바꾼 뒤 두 번째 행에서 막혀서 양쪽에 <code>undo log entries 1</code>이 나왔어요.</p>
 
 <p>그런데 <code>results/r1-A-s2.txt</code>를 보면 접속 128이 오류 1213을 받은 뒤에 <code>UPDATE</code>로 한 행을 바꿨어요. <code>scripts/run.sh</code>에서 <code>mysql</code>에 <code>--force</code> 옵션을 줘서 오류가 나도 클라이언트가 다음 SQL을 보냈거든요. 이때는 교착이 난 트랜잭션이 이미 롤백된 뒤예요.</p>
 
-<p>InnoDB는 삽입하거나 갱신하거나 삭제한 행 수로 트랜잭션 크기를 가늠해 작은 쪽을 되돌리려고 해요. B에서는 두 트랜잭션의 크기가 같았는데도 세 차례 모두 InnoDB가 (2)를 되돌렸어요. 크기가 같을 때 어느 쪽을 되돌릴지는 매뉴얼에 나와 있지 않아요. 어느 경로에서든 오류 1213을 받으면 트랜잭션을 다시 시도할 수 있게 준비해요.</p>
+<p>InnoDB는 삽입하거나 갱신하거나 삭제한 행 수로 트랜잭션 크기를 가늠해 작은 쪽을 되돌리려고 해요. B에서는 두 트랜잭션의 크기가 같았어요. InnoDB는 세 차례 모두 (2)를 되돌렸어요. 크기가 같을 때 어느 쪽을 되돌릴지는 매뉴얼에 나와 있지 않아요. 어느 경로에서든 오류 1213을 받으면 트랜잭션을 다시 시도할 수 있게 준비해요.</p>
 
 <p>드물게 STATUS의 <code style="overflow-wrap:anywhere">LATEST DETECTED DEADLOCK</code>에 <code style="overflow-wrap:anywhere">TOO DEEP OR LONG SEARCH IN THE LOCK TABLE WAITS-FOR GRAPH, WE WILL ROLL BACK FOLLOWING TRANSACTION</code>이 찍히기도 해요. 매뉴얼(<a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlock-detection.html">17.7.5.2</a>)에 따르면 대기 목록의 트랜잭션이 200개에 이르렀거나 살펴봐야 할 잠금이 100만 개를 넘은 경우예요. 이때는 실제 순환이 없어도 교착으로 처리돼요. 이 메시지가 보이면 잠금 순서와 함께 특정 행에 대기가 집중됐는지도 확인해요.</p>
 
@@ -191,7 +193,7 @@ starting index read                 둘 다                      둘 다        
 
 <p>A와 B에서 <code>data_locks</code>로 확인한 건 교착이 나기 전의 잠금이고, STATUS에 남은 건 교착을 감지한 순간의 잠금이에요. 같은 대기 상태를 두 곳에서 비교하려고 C에서는 <code style="overflow-wrap:anywhere">innodb_status_output_locks = ON</code>으로 설정해 STATUS의 <code>TRANSACTIONS</code>에도 현재 잠금을 표시했어요.</p>
 
-<p>예를 들어 C에서 <code>id = 5</code>를 찾았는데 2 다음에 바로 10이 있었어요. 10 앞의 갭을 잠갔더니 다른 세션이 6을 넣으려다 기다렸어요. 아래 표에서 <code>X,GAP</code>과 <code style="overflow-wrap:anywhere">X,GAP,INSERT_INTENTION</code>을 차례로 찾아보세요.</p>
+<p>예를 들어 C에서 <code>id = 5</code>를 찾았는데 2 다음에 바로 10이 있었어요. 10 앞의 갭을 잠갔더니 다른 세션이 6을 넣으려다 기다렸어요. 아래 표에서 ‘등치’는 <code>id = 5</code>처럼 값이 같은지 <code>=</code>로 비교하는 조건을 말해요. 표에서 <code>X,GAP</code>과 <code style="overflow-wrap:anywhere">X,GAP,INSERT_INTENTION</code>을 차례로 찾아보세요.</p>
 
 <div class="obsv-code">STATUS 표기                                          data_locks.LOCK_MODE      실습에서 나온 곳
 lock mode S                                          S                         A: INSERT IGNORE 가 중복을 만나 잡음
@@ -207,7 +209,7 @@ TABLE LOCK … lock mode IX / IS                       IX / IS (LOCK_TYPE=TABLE)
 
 <p><a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-locks-table.html">data_locks의 LOCK_MODE 설명(29.12.13.1)</a>에 나오는 InnoDB 값은 <code>S[,GAP]</code>, <code>X[,GAP]</code>, <code>IS[,GAP]</code>, <code>IX[,GAP]</code>, <code>AUTO_INC</code>, <code>UNKNOWN</code>이에요. 실습에서는 여기에 없는 <code>REC_NOT_GAP</code>과 <code>INSERT_INTENTION</code>도 붙어 나왔어요.</p>
 
-<p>어느 행이 잠겼는지는 <code>data_locks.LOCK_DATA</code>에서 찾아요. A의 보조 인덱스에서는 <code>'u-1', 1</code>처럼 사용자 키 뒤에 PK가 붙어 있어요. STATUS에서는 레코드 덤프의 <code>asc</code> 칸에서 문자열을 읽을 수 있지만 정수는 <code>hex</code> 칸을 봐야 해요.</p>
+<p>잠긴 레코드의 키는 <code>data_locks.LOCK_DATA</code>에서 확인해요. InnoDB는 데이터 페이지를 메모리의 버퍼 풀에 보관해요. 해당 페이지가 버퍼 풀에서 빠지면 잠금이 있어도 <code>NULL</code>이 나올 수 있어요. A의 보조 인덱스에서는 <code>'u-1', 1</code>처럼 사용자 키 뒤에 PK가 붙어 있어요. STATUS에서는 레코드 덤프의 <code>asc</code> 칸에서 문자열을 읽을 수 있지만 정수는 <code>hex</code> 칸을 봐야 해요.</p>
 
 <p>B의 기본 키는 부호 있는 INT라서 맨 앞 비트를 뒤집어 저장해요. PK 1은 <code>hex 80000001</code>, PK 2는 <code>hex 80000002</code>에 해당해요. 공개한 덤프에서는 이 여덟 자리 16진수 값을 가려 뒀어요. 이 두 값은 맨 앞의 8을 0으로 바꾸면 읽을 수 있어요. 음수도 같은 방식으로 저장해서 -1은 <code>7fffffff</code>가 되지만 모든 음수가 7로 시작하진 않아요.</p>
 
@@ -239,7 +241,7 @@ TRANSACTION 1949, ACTIVE 4 sec starting index read
 …
 … [Note] [MY-012469] [InnoDB] *** WE ROLL BACK TRANSACTION (2)</div>
 
-<p>A를 세 번 실행했는데 에러 로그에는 매번 트랜잭션과 잠금 정보가 남았어요. 시각과 <code style="overflow-wrap:anywhere">[MY-012468] … Transactions deadlock detected</code>가 나오는 머리말은 없었어요. <code style="overflow-wrap:anywhere">*** (1) HOLDS THE LOCK(S):</code> 같은 소제목도, 어느 트랜잭션을 되돌렸는지 알려 주는 <code>WE ROLL BACK</code>도 빠졌어요. 줄 끝에 <code>waiting</code>이 붙었는지 보고 기다리는 잠금을 구별해야 했어요.</p>
+<p>A를 세 번 실행했는데 매번 에러 로그에 트랜잭션과 잠금 정보만 남고 시각과 <code style="overflow-wrap:anywhere">[MY-012468] … Transactions deadlock detected</code>가 나오는 머리말은 없었어요. 어느 트랜잭션을 되돌렸는지 알려 주는 <code>WE ROLL BACK</code>도 빠졌어요. <code style="overflow-wrap:anywhere">*** (1) HOLDS THE LOCK(S):</code> 같은 소제목이 없으니 이 로그에서는 줄 끝에 <code>waiting</code>이 붙었는지 보고 기다리는 잠금을 구별하세요.</p>
 
 <p>실습 환경에서 머리말과 소제목은 Note 등급으로 남아요. <a href="https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_log_error_verbosity">log_error_verbosity</a>가 기본값 2면 ERROR와 WARNING만 남기고 3이면 INFORMATION까지 남겨요. InnoDB는 이 필터를 거치지 않고 트랜잭션과 잠금 정보를 표준 오류(stderr)에 바로 써요. 그래서 두 설정 모두에서 교착 기록의 본문을 볼 수 있었어요. 이 부분은 <a href="https://dding-shark.tistory.com/677">4편</a>에서 소스 코드와 대조했어요. 3으로 올리면 다른 Note도 함께 쌓이니 조사가 끝나면 이전 값으로 돌려놓으세요.</p>
 
@@ -247,7 +249,7 @@ TRANSACTION 1949, ACTIVE 4 sec starting index read
 SET GLOBAL log_error_verbosity = 3;           -- 머리말, 소제목, 희생자 줄, 시각까지 남기려면
 -- 재시작 뒤에도 유지하려면 SET PERSIST 나 설정 파일에. 관리형 DB 는 파라미터 그룹에서 바꾼다</div>
 
-<p>교착이 몇 번 났는지는 <code style="overflow-wrap:anywhere">INFORMATION_SCHEMA.INNODB_METRICS</code>에서 <code>lock_deadlocks</code>를 조회해 확인했어요. 매번 A와 B에서 한 번씩 교착이 나서 이 값이 2씩 늘었어요. 같은 8.4.11에서 <code style="overflow-wrap:anywhere">SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'</code>를 실행하면 한 행도 나오지 않았어요. 이 카운터로 알람을 거는 방법은 <a href="https://dding-shark.tistory.com/677">4편</a>에서 다뤄요.</p>
+<p>교착이 몇 번 났는지는 <code style="overflow-wrap:anywhere">INFORMATION_SCHEMA.INNODB_METRICS</code>에서 <code>lock_deadlocks</code>를 조회해 확인했어요. 매번 A와 B에서 한 번씩 교착이 나서 이 값이 2씩 늘었어요. 같은 8.4.11에서 <code style="overflow-wrap:anywhere">SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'</code>를 실행하면 한 행도 나오지 않았어요. <code>lock_deadlocks</code>로 알람을 거는 방법은 <a href="https://dding-shark.tistory.com/677">4편</a>에서 다뤄요.</p>
 
 <h2>5. 스레드 번호로 찾으니 자기가 자기를 막는 것처럼 보였어요</h2>
 
@@ -269,7 +271,7 @@ req_thr  req_mode  blk_thr  blk_mode       req_sql_now / blk_sql_now
 
 <p>첫 줄을 보면 기다리는 쪽도 막는 쪽도 167이에요. 세 차례 모두 막는 쪽에 대기 중인 스레드 번호가 나왔어요. 반면 X를 잡은 트랜잭션 번호는 첫 실행에서 1940으로 정확히 나왔어요.</p>
 
-<p><a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-locks-table.html">data_locks의 열 설명</a>을 보면 잠금 소유자는 <code>ENGINE_TRANSACTION_ID</code>로 찾을 수 있어요. <code>THREAD_ID</code>와 <code>EVENT_ID</code>를 함께 보면 메모리에 잠금 자료 구조를 만든 시점을 찾을 수 있는데, 그 시점이 지금의 잠금 요청보다 이를 수도 있어요. 이번에는 기다리던 세션이 그 구조를 만든 게 아닐까 짐작했지만 내부 동작까지 확인하진 못했어요.</p>
+<p><a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-locks-table.html">data_locks의 열 설명</a>을 보면 잠금 소유자는 <code>ENGINE_TRANSACTION_ID</code>로 찾을 수 있어요. <code>THREAD_ID</code>와 <code>EVENT_ID</code>를 함께 보면 메모리에 잠금 자료 구조를 만든 이벤트를 찾을 수 있어요. 지금의 잠금 요청이 들어오기 전에 이미 만들어 둔 구조일 수도 있어요. 이번에는 기다리던 세션이 그 구조를 만든 게 아닐까 짐작했지만 내부 동작까지 확인하진 못했어요.</p>
 
 <p>그래서 요청한 쪽과 막는 쪽의 트랜잭션 번호를 각각 <code>INNODB_TRX.trx_id</code>와 맞춰서 접속 번호를 구했어요.</p>
 
@@ -287,9 +289,9 @@ req_conn  req_mode  data       blk_conn  blk_mode       req_sql_now       blk_sq
 127       S         'u-1', 1   126       X,REC_NOT_GAP  INSERT IGNORE …   SELECT SLEEP(4)
 128       S         'u-1', 1   126       X,REC_NOT_GAP  INSERT IGNORE …   SELECT SLEEP(4)</div>
 
-<p>이제 접속 127과 128을 막은 쪽이 둘 다 126으로 나와요. 그런데 126에서 실행 중인 SQL은 <code>SELECT SLEEP(4)</code>예요. 실제 서비스라면 이미 다른 SQL을 실행 중이거나 외부 API 응답을 기다리느라 실행 중인 SQL이 없을 수도 있어요.</p>
+<p>두 줄 모두 <code>blk_conn</code>에 126이 나와요. 접속 126이 접속 127과 128을 막고 있었어요. 그런데 126에서 실행 중인 SQL은 <code>SELECT SLEEP(4)</code>예요. 실제 서비스라면 이미 다른 SQL을 실행 중이거나 외부 API 응답을 기다리느라 실행 중인 SQL이 없을 수도 있어요.</p>
 
-<p>접속 126이 잠들기 전에 무슨 일을 했는지 보려고 <a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-events-statements-history-table.html">최근에 끝난 문장을 저장하는 events_statements_history(29.12.6.2)</a>를 조회했어요. 실습에서는 별도 설정 없이 이력이 남았어요. 스레드마다 최근 N개까지 남는데 기본 설정에서는 서버가 시작할 때 N을 정해요. 내 서버의 값은 <code style="overflow-wrap:anywhere">SHOW VARIABLES LIKE 'performance_schema_events_statements_history_size'</code>로 확인해요.</p>
+<p>접속 126에서는 <code>SELECT SLEEP(4)</code> 전에 어떤 SQL을 실행했을까요? 최근에 실행을 마친 SQL이 남아 있는 <a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-events-statements-history-table.html">events_statements_history(29.12.6.2)</a>를 조회해 봤어요. 실습에서는 별도 설정 없이 이력이 남았어요. 스레드마다 최근 N개까지 남는데 기본 설정에서는 서버가 시작할 때 N을 정해요. 내 서버의 값은 <code style="overflow-wrap:anywhere">SHOW VARIABLES LIKE 'performance_schema_events_statements_history_size'</code>로 확인해요.</p>
 
 <div class="obsv-code">SELECT t.PROCESSLIST_ID AS conn, h.EVENT_ID, h.SQL_TEXT
 FROM performance_schema.events_statements_history h
@@ -301,9 +303,9 @@ ORDER BY h.EVENT_ID;
 
 <p>세 차례 모두 A에서는 먼저 행을 넣은 세션의 이력에서 <code>INSERT IGNORE</code>를 찾았어요. 첫 실행에서는 접속 126이 <code>BEGIN</code> 다음에 이 문장을 실행해 X를 잡았어요. B에서도 세 차례 모두 id 2를 잠근 세션의 이력에 <code style="overflow-wrap:anywhere">UPDATE acct … WHERE id = 2</code>가 있었어요.</p>
 
-<p>그럼 A에서 접속 127과 128이 S를 잡은 문장은 어떻게 찾았을까요? 앞에서 이력을 조회한 건 두 세션을 막고 있던 접속 126이에요. 대기 기록을 보니 접속 127과 128에서 당시 어떤 SQL을 실행하고 있었는지 알 수 있었어요. 둘 다 <code>INSERT IGNORE</code>를 실행하며 S를 기다리고 있었는데, 교착 당시의 STATUS를 보니 두 세션 모두 S를 잡고 있었어요. 실습 코드에서 두 세션은 <code>INSERT IGNORE</code>가 끝나면 <code>SELECT NOW(6)</code>으로 시각을 확인한 뒤 <code>FOR UPDATE</code>를 실행해요. 이 순서와 두 시점의 잠금 기록을 대조해 중복을 검사하면서 S를 잡았다고 판단했어요.</p>
+<p>그럼 A에서 접속 127과 128이 S를 잡은 문장은 어떻게 찾았을까요? 앞에서 조회한 건 두 세션을 막고 있던 접속 126의 이력이에요. 대기 기록을 보면 접속 127과 128은 둘 다 <code>INSERT IGNORE</code>를 실행하며 S를 기다리고 있었는데, 교착 당시의 STATUS를 보니 두 세션 모두 S를 잡고 있었어요. 실습 코드에서 두 세션은 <code>INSERT IGNORE</code>가 끝나면 <code>SELECT NOW(6)</code>으로 시각을 확인한 뒤 <code>FOR UPDATE</code>를 실행해요. 이 순서와 두 시점의 잠금 기록을 대조해 중복을 검사하면서 S를 잡았다고 판단했어요.</p>
 
-<p>DB 접속을 미리 만들어 뒀다가 요청이 올 때마다 빌려주는 커넥션 풀을 쓰면 한 접속을 여러 요청이 돌려 써요. 이력에 이전 요청의 SQL도 섞일 수 있으니 이번 트랜잭션이 어디서 시작됐는지 같이 보세요. 접속을 빌려줄 때 보내는 <code>SELECT 1</code> 같은 검증 쿼리도 이력 한 칸을 차지해요. 그 사이에 N개가 넘는 문장이 끝나면 앞 문장은 밀려나요.</p>
+<p>DB 접속을 미리 만들어 뒀다가 요청이 올 때마다 빌려주는 커넥션 풀을 쓰면 한 접속을 여러 요청이 돌려 써요. 이력에 이전 요청의 SQL도 섞일 수 있으니 이번 트랜잭션이 어디서 시작됐는지 같이 보세요. 접속을 빌려줄 때 보내는 <code>SELECT 1</code> 같은 검증 쿼리도 이력 한 칸을 차지해요. 찾는 문장 뒤로 같은 스레드에서 문장 N개가 더 기록되면 그 문장은 이력에서 사라져요.</p>
 
 <p>대기 관계와 문장 이력을 함께 남기려면 아래처럼 2초마다 대기가 있는지 확인할 수 있어요. A처럼 몇 초간 기다리면 그 사이에 기록할 기회가 있지만, 조회 사이에 교착이 났다가 풀리면 놓쳐요. 운영에 적용하기 전에는 조회 권한과 부하도 확인하세요.</p>
 
@@ -318,11 +320,13 @@ done</div>
 
 <p>예시의 SQL 파일 두 개는 직접 만들어야 해요. 실습의 <code>scripts/run.sh</code>에서 <code>WAITS2</code>에 담은 쿼리를 <code>lock_waits_by_trx.sql</code>에, <code>HIST</code>에 담은 쿼리를 <code>blocker_history.sql</code>에 저장해요. 뒤의 쿼리는 실행 시점에 막고 있는 접속을 다시 찾기 때문에 그새 대기가 풀리면 이력이 빠질 수 있어요.</p>
 
+<p>실습용 <code>WAITS2</code>로 조회하면 잠금을 기다리는 쪽의 SQL은 처음 50자까지, 잠금을 쥔 쪽의 SQL은 처음 30자까지만 보여요. <code>HIST</code>도 문장마다 앞에서 60자까지만 보여 주니 긴 SQL은 <code>WHERE</code> 조건이 통째로 빠질 수 있어요. 어떤 행을 어떤 순서로 잠갔는지 확인하려면 민감한 값을 가린 SQL 기록이나 요청별 애플리케이션 로그에서 조건과 실행 순서를 함께 살펴보세요.</p>
+
 <h2>6. 같은 행에서 막혔다면 앞 문장을, 두 행이 엇갈렸다면 잠근 순서를 봐요</h2>
 
 <p>B의 STATUS에서 (1)의 SQL은 id 2를 갱신하는 문장이에요. 그럼 (1)이 이미 잠근 행은 어느 쪽일까요?</p>
 
-<p>먼저 <code style="overflow-wrap:anywhere">results/r1-B-waiting.txt</code>에서 (1)의 트랜잭션 번호 1949를 찾아보세요. <code>PRIMARY</code>에서 <code>GRANTED</code> 옆에는 1이, <code>WAITING</code> 옆에는 2가 나와요. 이어서 <code style="overflow-wrap:anywhere">results/r1-B-status.txt</code>에서 같은 페이지 안의 레코드 번호(<code>heap no</code>)를 비교해 보세요. (1)은 <code>HOLDS</code>에 2, <code>WAITING</code>에 3이 찍혔는데 (2)는 3과 2로 순서가 바뀌어요. 공개한 STATUS에서는 기본 키 값을 가려 둬서 아래 요약의 <code>hex</code> 값은 3장에서 설명한 방식으로 id 1과 2를 변환해 적었어요.</p>
+<p>먼저 <code style="overflow-wrap:anywhere">results/r1-B-waiting.txt</code>에서 (1)의 트랜잭션 번호 1949를 찾아보세요. <code>PRIMARY</code>에서 <code>GRANTED</code> 옆에는 1이, <code>WAITING</code> 옆에는 2가 나와요. 이어서 <code style="overflow-wrap:anywhere">results/r1-B-status.txt</code>에서 같은 페이지 안의 레코드 번호(<code>heap no</code>)를 비교해 보세요. (1)은 <code>HOLDS</code>에 2, <code>WAITING</code>에 3이 찍혔는데 (2)는 3과 2로 순서가 바뀌어요. 공개한 STATUS에서는 기본 키 값을 가려 뒀어요. 아래 요약의 <code>hex</code> 칸에는 3장에서 설명한 방식으로 id 1과 2를 16진수로 바꿔 적었어요.</p>
 
 <div class="obsv-code">(results/r1-B-status.txt, 요약)
 (1) thread 138  SQL: UPDATE acct SET bal = bal + 10 WHERE id = 2
@@ -354,7 +358,7 @@ WE ROLL BACK TRANSACTION (2)</div>
   <path d="M282 94 C 276 120, 262 140, 246 154" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" marker-end="url(#dl3a2)"/>
   <text x="60" y="130" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">X 요청</text>
   <text x="300" y="130" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">X 요청</text>
-  <text x="176" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">HOLDS와 WAITING에 같은 레코드가 나온다</text>
+  <text x="176" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">HOLDS와 WAITING의 키가 같다</text>
   <text x="176" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">앞서 S를 잡은 SQL을 찾는다</text>
   <path d="M420 100 C 450 98, 480 101, 500 99 C 502 116, 501 128, 502 140 C 480 142, 450 139, 422 141 C 419 128, 421 112, 420 100 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="461" y="126" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">id 1</text>
@@ -364,7 +368,7 @@ WE ROLL BACK TRANSACTION (2)</div>
   <text x="601" y="80" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">T1950이 잠금</text>
   <path d="M470 148 C 500 190, 560 196, 596 150" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" marker-end="url(#dl3a2)"/>
   <path d="M592 148 C 570 214, 490 222, 458 150" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" marker-end="url(#dl3a2)"/>
-  <text x="530" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">서로 상대가 잠근 행에 X 요청</text>
+  <text x="530" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">각자 상대가 잠근 행에 X를 요청한다</text>
   <text x="530" y="258" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">HOLDS와 WAITING의 두 행이 엇갈린다</text>
   <text x="530" y="284" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">두 경로에서 행을 잠그는 순서를 맞춘다</text>
   <text x="350" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f">두 트랜잭션이 잠근 행과 기다리는 행을 비교한다</text>
@@ -372,36 +376,33 @@ WE ROLL BACK TRANSACTION (2)</div>
 </div>
 <div class="obsv-figcap">그림 4. 같은 레코드에서 S를 X로 올리려다 막히는 교착과, 두 행을 반대 순서로 잠그는 교착</div>
 
-<p>실제 코드를 고칠 때는 아래 순서로 대조해요. 먼저 배포된 빌드를 확인해야 이미 수정된 코드나 다른 서비스의 코드를 조사하는 일을 줄일 수 있어요.</p>
+<p>실제 코드를 고칠 때도 먼저 오류가 난 시점의 기록을 찾아야 해요. 그때 어떤 빌드가 돌고 있었는지 확인한 뒤에 잠금을 잡은 순서를 따라가 보세요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">✅ 교착 원인 확정 체크리스트</div>
-  <b>1. 이 SQL을 실행한 빌드를 찾아요.</b> 컨테이너 이미지 태그나 배포 이력으로 당시 배포된 커밋을 확인해요. Spring Boot에서 Git 정보를 넣어 뒀다면 <code>/actuator/info</code>에서도 확인할 수 있어요. main의 최신 커밋과 다를 수 있으니 배포된 커밋에서 SQL을 찾아요. 애플리케이션의 객체와 DB 테이블을 연결해 주는 도구(ORM)가 SQL을 자동으로 만들었다면 테이블 이름과 WHERE 조건에 쓴 컬럼으로 검색해요. 그래도 없다면 다른 서비스나 배치에서 실행했는지, 수정한 코드가 아직 배포되지 않았는지 살펴봐요.<br>
-  <b>2. 이미 잡은 잠금부터 봐요.</b> HOLDS에 S가 나오면 INSERT나 INSERT IGNORE의 중복 검사, FOR SHARE, 외래 키 검사를 찾아요. X라면 UPDATE, DELETE, FOR UPDATE 등을 살펴봐요. 갭이나 삽입 의도 잠금이 보이면 범위를 조회했거나 없는 값을 찾은 문장도 확인해요.<br>
-  <b>3. 어느 인덱스를 잠갔는지 확인해요.</b> <code>index PRIMARY</code>라면 기본 키를, A의 <code>uk_user_key</code>처럼 보조 유니크 인덱스라면 해당 인덱스의 컬럼을 확인해요. 그 컬럼에 값을 넣거나 그 값으로 행을 찾는 SQL을 살펴봐요. UPDATE에 적절한 인덱스가 없으면 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html">잠그는 범위가 넓어질 수 있어요</a>. EXPLAIN으로 예상한 인덱스를 쓰는지도 확인해요.<br>
-  <b>4. 어느 SQL이 잠금을 잡았는지 확인해요.</b> 배포된 코드에서 같은 트랜잭션 안의 SQL을 실행 순서대로 따라가요. 재현할 수 있다면 잠금을 기다릴 때 실행 중이던 SQL과 <code style="overflow-wrap:anywhere">events_statements_history</code>에 남은 완료 이력을 함께 확인해요. A에서 S를 기다리던 INSERT IGNORE는 아직 끝나지 않았으니 완료 이력 대신 실행 중인 SQL에서 찾아야 해요. 한 문장이 여러 행을 잠근다면 그 문장이 앞서 잠근 행도 살펴봐요.<br>
-  <b>5. 잠금을 잡는 순서에 맞춰 수정안을 골라요.</b> A처럼 같은 레코드에서 S를 X로 바꾸다 막혔다면 처음부터 X를 잡거나 앞에서 S를 잡지 않는 방법을 검토해요. 구체적인 수정안은 <a href="https://dding-shark.tistory.com/679">6편</a>에 모아 뒀어요. INSERT IGNORE를 ON DUPLICATE KEY UPDATE로 바꾼다면 <a href="https://dding-shark.tistory.com/675">2편</a>에서 본 반환값도 확인하세요. Connector/J 기본 설정에서는 새로 넣어도, 중복이라 기존 값이 그대로여도 1이 나왔어요. B라면 두 경로가 모두 PK 오름차순처럼 같은 순서로 행을 잠그도록 맞춰요.
+  <b>1. 이번 오류가 STATUS에 남아 있는지 확인해요.</b> 오류가 난 DB 서버와 시각을 확인하고 그 서버의 STATUS를 바로 저장해요. 마지막 교착 시각을 오류 시각과 비교하고, 오류 1213을 받은 접속 번호도 안다면 롤백된 쪽의 <code>MySQL thread id</code>와 맞춰 보세요. 기록이 맞지 않으면 당시 DB 에러 로그와 애플리케이션 로그에서 해당 교착을 찾아요. 대조할 기록이 없으면 어떤 SQL 때문에 교착이 났는지 추정만 할 수 있어요.<br>
+  <b>2. 이 SQL을 실행한 빌드를 찾아요.</b> 컨테이너 이미지 태그나 배포 이력으로 당시 배포된 커밋을 확인해요. Spring Boot에서 Git 정보를 넣어 뒀다면 <code>/actuator/info</code>에서도 확인할 수 있어요. main의 최신 커밋과 다를 수 있으니 배포된 커밋에서 SQL을 찾아요. 애플리케이션의 객체와 DB 테이블을 연결해 주는 도구(ORM)가 SQL을 자동으로 만들었다면 테이블 이름과 WHERE 조건에 쓴 컬럼으로 검색해요. 그래도 없다면 다른 서비스나 배치에서 실행했는지, 수정한 코드가 아직 배포되지 않았는지 살펴봐요.<br>
+  <b>3. 이미 잡은 잠금부터 봐요.</b> HOLDS에 S가 나오면 INSERT나 INSERT IGNORE의 중복 검사, FOR SHARE, 외래 키 검사를 찾아요. X라면 UPDATE, DELETE, FOR UPDATE 등을 살펴봐요. 갭이나 삽입 의도 잠금이 보이면 범위를 조회했거나 없는 값을 찾은 문장도 확인해요.<br>
+  <b>4. 어느 인덱스를 잠갔는지 확인해요.</b> <code>index PRIMARY</code>라면 기본 키를, A의 <code>uk_user_key</code>처럼 보조 유니크 인덱스라면 해당 인덱스의 컬럼을 확인해요. 그 컬럼에 값을 넣거나 그 값으로 행을 찾는 SQL을 살펴봐요. UPDATE에 적절한 인덱스가 없으면 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html">잠그는 범위가 넓어질 수 있어요</a>. EXPLAIN으로 예상한 인덱스를 쓰는지도 확인해요.<br>
+  <b>5. 어느 SQL이 잠금을 잡았는지 확인해요.</b> 배포된 코드에서 같은 트랜잭션 안의 SQL을 실행 순서대로 따라가요. 재현할 수 있다면 잠금을 기다릴 때 실행 중이던 SQL과 <code style="overflow-wrap:anywhere">events_statements_history</code>에 남은 완료 이력을 함께 확인해요. A에서 S를 기다리던 INSERT IGNORE는 아직 끝나지 않았으니 완료 이력 대신 실행 중인 SQL에서 찾아야 해요. 한 문장이 여러 행을 잠근다면 그 문장이 앞서 잠근 행도 살펴봐요.<br>
+  <b>6. 잠금을 잡는 순서에 맞춰 수정안을 골라요.</b> A에서 <code>FOR UPDATE</code>를 빼면 어떻게 될까요? 바로 다음 문장인 <code style="overflow-wrap:anywhere">UPDATE … WHERE user_key = 'u-1'</code>도 같은 레코드에 X를 요청해요. 상대가 <code>INSERT IGNORE</code>로 잡은 S와 여전히 충돌할 수 있으니 처음부터 X를 잡거나 앞에서 S를 잡지 않는 방법을 검토해요. 구체적인 수정안은 <a href="https://dding-shark.tistory.com/679">6편</a>에 모아 뒀어요. INSERT IGNORE를 ON DUPLICATE KEY UPDATE로 바꾼다면 <a href="https://dding-shark.tistory.com/675">2편</a>에서 본 반환값도 확인하세요. Connector/J 기본 설정에서는 새로 넣어도, 중복이라 기존 값이 그대로여도 1이 나왔어요. B라면 두 경로가 모두 PK 오름차순처럼 같은 순서로 행을 잠그도록 맞춰요.
 </div>
 
-<p>제가 배포된 빌드부터 확인하게 된 건 운영에서 겪은 일 때문이에요. 당시 빌드와 배포 기록 원본은 이번에 다시 대조하지 못했어요. 앞에서 로컬로 재현한 건 두 가지 잠금 순서예요.</p>
+<p>제가 SQL을 찾기 전에 배포된 빌드부터 확인하게 된 건 운영에서 겪은 일 때문이에요. 당시 빌드와 배포 기록 원본은 이번에 다시 대조하지 못했어요. 앞에서 로컬로 재현한 건 두 가지 잠금 순서예요.</p>
 
-<p>1편에서 다룬 <code>INSERT IGNORE</code> 다음에 같은 행을 <code>FOR UPDATE</code>로 잠그는 코드를 고쳤어요. 코드 변경을 제안한 풀 리퀘스트(PR)를 합친 뒤에도 교착 알람이 계속 왔어요. 확인해 보니 운영 서버에서는 여전히 수정 전 커밋으로 만든 빌드가 돌고 있었어요. STATUS에 찍힌 SQL이 수정한 코드에서는 이미 사라졌다는 걸 먼저 확인했다면 미배포 사실을 더 빨리 알 수 있었어요. 배포 뒤에는 다른 테이블에서도 교착을 확인했는데 B처럼 두 행을 반대 순서로 잠근 경우도 있었어요.</p>
+<p>1편에서 다룬 코드에서는 <code>INSERT IGNORE</code>를 실행한 다음 <code>FOR UPDATE</code>로 같은 행을 잠갔어요. 제가 고친 부분이 바로 여기예요. 코드 변경을 제안한 풀 리퀘스트(PR)를 합친 뒤에도 교착 알람이 계속 왔어요. 확인해 보니 운영 서버에서는 여전히 수정 전 커밋으로 만든 빌드가 돌고 있었어요. STATUS에 찍힌 SQL이 수정한 코드에 없다는 걸 먼저 확인했다면 새 빌드가 아직 배포되지 않았다는 걸 더 빨리 알아챘을 거예요. 배포 뒤에는 다른 테이블에서도 교착을 확인했는데 B처럼 두 행을 반대 순서로 잠근 경우도 있었어요.</p>
 
-<p>A처럼 요청은 세 개였는데 STATUS에는 두 개만 나올 수도 있어요. 1940(접속 126)은 이미 커밋을 마쳤고 그 뒤에 1941과 1942 사이에서 교착이 났으니까요. 먼저 같은 키를 넣은 요청이 있었는지 확인하려면 5장에서처럼 대기 중에 남긴 기록이나 애플리케이션 로그가 필요해요.</p>
+<p>A처럼 요청이 세 개 들어와도 STATUS에는 교착에 얽힌 트랜잭션 두 개만 나올 수 있어요. 1940(접속 126)은 이미 커밋을 마쳤고 그 뒤에 1941과 1942 사이에서 교착이 났으니까요. 먼저 같은 키를 넣은 요청이 있었는지 확인하려면 5장에서처럼 대기 중에 남긴 기록이나 애플리케이션 로그가 필요해요.</p>
 
-<h3>FOR UPDATE를 빼도 다음 UPDATE에서 같은 잠금을 요청해요</h3>
+<h3>격리 수준을 바꾸면 교착이 줄어들까요?</h3>
 
-<p><b>“SQL 줄이 FOR UPDATE니까 FOR UPDATE를 빼면 된다.”</b> A의 코드를 보면 바로 다음 문장이 <code style="overflow-wrap:anywhere">UPDATE … WHERE user_key = 'u-1'</code>이에요. 이 문장도 같은 유니크 인덱스 레코드에 X를 요청하니 상대가 쥔 S와 충돌할 수 있어요. 앞서 <code>INSERT IGNORE</code>로 S를 잡은 뒤 X로 바꾸는 순서까지 살펴봐야 해요.</p>
+<p>격리 수준을 바꿔도 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlocks.html">쓰기 작업끼리 교착이 날 수 있어요(17.7.5)</a>. 다만 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlocks-handling.html">MySQL 매뉴얼의 교착 대처법(17.7.5.3)</a>에서는 읽을 때 잠금을 건다면 READ COMMITTED(RC)를 검토해 보라고 권해요. <a href="https://dding-shark.tistory.com/674">1편</a>에서 요청 두 개를 동시에 보내 보니 REPEATABLE READ(RR)와 RC에서 갭 잠금과 대기 순서가 달랐어요. 조건마다 세 번씩 실행해 봐서 어느 격리 수준에서 교착이 날 확률이 더 낮은지는 알 수 없어요.</p>
 
-<p><b>“격리 수준을 READ COMMITTED로 내리면 된다.”</b> <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlocks.html">교착 개요(17.7.5)</a>에 따르면 격리 수준을 바꾸면 데이터를 읽는 방식은 달라져도 쓰기 작업 중에 교착이 생길 가능성은 달라지지 않아요. 한편 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlocks-handling.html">교착 대처법(17.7.5.3)</a>에서는 읽을 때 잠금을 건다면 READ COMMITTED(RC)를 검토해 보라고 권해요.</p>
+<p>먼저 사용자 키와 기본 키를 따로 둔 테이블에 <b>같은 사용자 키가 이미 있는 경우</b>를 살펴봤어요. 두 요청 모두 <code>INSERT IGNORE</code>를 실행한 뒤 <code>FOR UPDATE</code>로 그 행을 잠그려고 했어요. RC에서는 세 번 모두 교착이 났지만 RR에서는 세 번 모두 대기로 끝났어요. RR에서는 두 번째 요청이 중복 검사 전에 기본 키 인덱스의 마지막 값 뒤에서 기다려서 두 세션이 동시에 S를 잡지 못했어요. 중복으로 끝난 첫 번째 <code>INSERT IGNORE</code>가 왜 그 구간에 잠금을 남겼는지는 확인하지 못했어요.</p>
 
-<p><a href="https://dding-shark.tistory.com/674">1편</a>에서는 요청 두 개를 보내 격리 수준에 따라 교착이 몇 번 나는지 비교했어요. 먼저 사용자 키와 별도로 기본 키를 둔 테이블에 이미 행이 있을 때예요. 두 요청이 각각 <code>INSERT IGNORE</code> 다음에 <code>FOR UPDATE</code>를 실행하자 REPEATABLE READ(RR)에서는 세 차례 모두 대기로 끝났는데 RC에서는 세 차례 모두 교착이 났어요.</p>
+<p><b>행이 없을 때</b>는 두 요청 모두 <code>FOR UPDATE</code>로 먼저 조회한 뒤 <code>INSERT</code>를 실행했어요. 이번에는 결과가 반대였어요. 사용자 키를 기본 키로 쓰든 기본 키를 따로 두든 교착은 RR에서 세 번, RC에서 0번 났어요. RR에서는 두 요청이 같은 갭을 잠근 뒤 각자 행을 넣으려다 상대의 갭 잠금에 막혔어요.</p>
 
-<p>RR에서는 두 번째 요청이 사용자 키 중복을 검사하기도 전에 기본 키 인덱스의 마지막 값 뒤에서 기다렸어요. 첫 번째 요청이 그 구간을 잠가 둔 탓에 두 세션이 동시에 S를 잡을 수 없었거든요. 다만 중복으로 끝난 첫 번째 <code>INSERT IGNORE</code>가 왜 그 구간에 잠금을 남겼는지는 확인하지 못했어요.</p>
-
-<p>행이 없을 때는 두 요청 모두 <code>FOR UPDATE</code>로 먼저 조회한 뒤 <code>INSERT</code>를 실행했어요. RR에서는 두 요청이 같은 갭을 잠근 채 조회를 마쳐요. 그다음에 각자 행을 넣으려다 상대의 갭 잠금에 막히죠. 사용자 키를 기본 키로 쓸 때도 기본 키를 따로 둘 때도 결과는 같았어요. 세 번씩 실행했더니 교착 횟수는 RR에서 세 번, RC에서 0번이었어요.</p>
-
-<p><b>“교착은 재시도하면 끝이다.”</b> 롤백된 트랜잭션을 다시 시도하더라도 같은 SQL에서 교착이 반복된다면 잠금을 잡는 순서를 확인해 보세요. <a href="https://dding-shark.tistory.com/674">1편</a>에서는 A처럼 행이 없는 상태에서 세 요청이 겹치고 첫 요청이 커밋하는 경우를 실험했어요. 키 구조와 격리 수준을 바꿔 가며 열두 번 실행했는데 모두 교착이 났어요. RC에서도 중복 키를 확인할 때 S를 잡아서 이 교착은 사라지지 않았어요.</p>
+<p>A처럼 <b>세 세션이 아직 없는 키를 동시에 넣으려고 할 때</b>는 어땠을까요? 먼저 행을 넣은 세션이 커밋하자 나머지 두 세션은 RC에서도 중복 키를 검사하면서 S를 잡았어요. <a href="https://dding-shark.tistory.com/674">1편</a>에서 키 구조와 격리 수준을 바꿔 가며 열두 번 실행했는데 모두 교착이 났어요. 롤백된 트랜잭션을 다시 시도해도 같은 SQL에서 교착이 반복된다면 앞서 어떤 잠금을 잡았는지 확인해 보세요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 희생자 (victim)</div>
@@ -415,7 +416,7 @@ WE ROLL BACK TRANSACTION (2)</div>
       <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
     </marker>
   </defs>
-  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">교착 하나를 언제, 어디서 볼 수 있나</text>
+  <text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">교착 기록은 언제 어디서 볼 수 있을까?</text>
   <path d="M40 120 C 250 118, 450 122, 660 119" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#dl3a3)"/>
   <text x="120" y="108" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">대기 중</text>
   <text x="330" y="108" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">🔥 교착 감지</text>
@@ -427,9 +428,9 @@ WE ROLL BACK TRANSACTION (2)</div>
   <text x="436" y="224" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">STATUS: 다음 교착이 덮어쓴다</text>
   <path d="M310 250 C 450 248, 560 252, 660 249 C 662 266, 661 276, 662 288 C 560 290, 450 287, 312 289 C 309 276, 311 262, 310 250 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="486" y="274" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">에러 로그 (print_all + verbosity 3)</text>
-  <text x="166" y="214" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">당시 대기 관계는 사라진다</text>
+  <text x="166" y="214" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">교착이 풀리면 대기 관계도 사라진다</text>
   <text x="166" y="238" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">실행 중인 SQL은 trx_query</text>
-  <text x="166" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">완료 이력은 events_statements_history</text>
+  <text x="166" y="276" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">이력은 events_statements_history</text>
 </svg>
 </div>
 <div class="obsv-figcap">그림 5. 대기 중에는 data_locks, 교착 직후에는 STATUS를 보고 에러 로그로 이전 교착을 확인해요</div>
@@ -437,9 +438,8 @@ WE ROLL BACK TRANSACTION (2)</div>
 <div class="obsv-callout">
   <div class="obsv-ct">🛠️ 운영 환경에 적용하기 전 확인할 것</div>
   &bull; 실습에서는 <code style="overflow-wrap:anywhere">innodb_print_all_deadlocks = ON</code>이어도 <code>log_error_verbosity</code>가 기본값 2면 머리말, HOLDS와 WAITING 소제목, WE ROLL BACK 줄이 빠졌어요.<br>
-  &bull; 교착 건수는 <code>INNODB_METRICS</code>의 <code>lock_deadlocks</code>로 셌어요. 8.4.11에서 <code>Innodb_deadlocks</code> 상태 변수는 나오지 않았어요.<br>
   &bull; 대기 중에는 <code>data_lock_waits</code>의 트랜잭션 번호를 <code>INNODB_TRX</code>와 맞춰 잠금을 쥔 접속을 찾아요.<br>
-  &bull; 알람을 보낼 때 STATUS 원문을 바로 저장해 두면 다음 교착에 덮이기 전에 기록을 남길 수 있어요. 그때 배포한 코드가 Git의 어느 커밋인지 알려 주는 식별자(커밋 해시)도 같이 남겨 두면 SQL을 찾기 쉬워요.
+  &bull; 다음 교착이 나면 STATUS에서 이번 교착 기록이 사라져요. 알람을 보낼 때 STATUS 원문도 바로 저장해 두세요. 그때 배포한 코드가 Git의 어느 커밋인지 알려 주는 식별자(커밋 해시)도 같이 남겨 두면 SQL을 찾기 쉬워요.
 </div>
 
 <div class="obsv-summary">

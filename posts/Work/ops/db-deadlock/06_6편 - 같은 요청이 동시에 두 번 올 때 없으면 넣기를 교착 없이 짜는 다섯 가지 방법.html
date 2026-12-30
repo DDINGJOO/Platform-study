@@ -40,7 +40,8 @@
 
 <p>첫 요청에 대한 응답이 늦어지면 클라이언트가 같은 본문으로 요청을 다시 보낼 수 있어요. 이때 요청을 여러 서버에 나눠 주는 로드밸런서가 두 요청을 서로 다른 서버로 보낼 수도 있어요. 두 서버가 같은 키로 “없으면 넣기”를 실행하다가 각자 상대가 잠금을 풀기를 기다리면 교착에 빠져요. 이때 볼 수 있는 오류가 <code style="overflow-wrap:anywhere">Deadlock found when trying to get lock</code>이에요.</p>
 
-<p>MySQL 8.4에서 “없으면 넣기”를 다섯 가지 방법으로 구현했어요. 한 라운드에 <b>같은 키로 요청 4건을 동시에</b> 보냈어요. 방법마다 90라운드씩 돌렸으니 총 360건씩이에요. 어느 요청이 실제로 행을 넣었는지 대조하고 교착이 났을 때는 앞서 어떤 잠금을 잡았는지 살펴봤어요.</p>
+<p>MySQL 8.4에서 “없으면 넣기”를 다섯 가지 방법으로 구현했어요. DB에서 여러 작업을 묶어 한 단위로 처리하는 걸 트랜잭션이라고 해요. 바꾼 내용을 한꺼번에 확정하면 커밋, 모두 되돌리면 롤백이에요. 다른 트랜잭션이 커밋한 값을 언제부터 읽을 수 있는지는 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html">격리 수준</a>에 따라 달라져요.</p>
+<p>라운드마다 <b>같은 키로 요청 4건을 동시에</b> 보냈어요. 실험 한 번에 90라운드, 총 360건을 처리했어요. 방법과 격리 수준을 바꿔 가며 각 조합으로 세 번씩 실험했어요. 어느 요청이 실제로 행을 넣었는지 대조하고 교착이 났을 때는 앞서 어떤 잠금을 잡았는지 살펴봤어요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">🧭 비교할 항목</div>
@@ -53,7 +54,7 @@
 
 <h2>1. 어느 요청이 실제로 행을 넣었는지 inserted_by에 기록한 ID로 확인했어요</h2>
 
-<p>한 사용자에게는 첫 방문 기록이 하나만 있어야 하니까 <code>user_key</code>에 같은 값이 두 번 들어가지 못하도록 유니크 인덱스를 뒀어요. 행마다 번호를 자동으로 매기는 기본 키(<code>AUTO_INCREMENT</code>)와 별개로 만든 보조 인덱스예요. 새 키가 기존 키 사이에 들어가도록 무작위 키로 1000행을 미리 채웠어요.</p>
+<p>행을 구분하는 기본 키로 <code>id</code>를 쓰고 새 행을 넣을 때마다 번호가 자동으로 붙도록 <code>AUTO_INCREMENT</code> 속성을 줬어요. 그런데 같은 사용자의 첫 방문 기록을 두 번 넣어도 번호는 다르게 붙어요. 그래서 <code>user_key</code>에 같은 값이 두 번 들어가지 못하도록 유니크 인덱스를 뒀어요. 이렇게 기본 키 인덱스 외에 따로 만든 인덱스를 보조 인덱스라고 해요. 새 키가 기존 키 사이에 들어가도록 무작위 키로 1000행을 미리 채웠어요.</p>
 
 <div class="obsv-code">CREATE TABLE visit (
   id          BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -63,11 +64,10 @@
   UNIQUE KEY uk_user_key (user_key)
 );</div>
 
-<p>라운드마다 새 키를 하나 정하고 본문까지 같은 요청 4건을 준비했어요. 서로 다른 서버에서 요청을 하나씩 처리하는 상황을 흉내 내려고 DB 연결을 4개 따로 열었어요. 미리 열어 둔 연결을 빌려 쓰고 반납하는 연결 풀은 공유하지 않았어요. 각 요청은 나머지 요청도 준비될 때까지 기다렸다가 함께 출발해요. 이렇게 시작 시점을 맞추는 장치를 배리어라고 해요.</p>
+<p>라운드마다 새 키를 하나 정하고 본문까지 같은 요청 4건을 준비했어요. 서로 다른 서버에서 요청을 하나씩 처리하는 상황을 흉내 내려고 DB 연결을 4개 따로 열었어요. 미리 열어 둔 연결을 빌려 쓰고 반납하는 연결 풀은 공유하지 않았어요. 네 요청이 모두 준비될 때까지 기다렸다가 동시에 DB 작업을 시작했어요. 이렇게 시작 시점을 맞추는 장치를 배리어라고 해요.</p>
 
-<p>요청마다 DB 작업을 하나의 트랜잭션으로 묶어서 시작했어요. 트랜잭션에서 바꾼 내용을 한꺼번에 확정하는 게 커밋이고, 모두 되돌리는 게 롤백이에요. ④에서는 중복 오류가 나면 롤백하고 새 트랜잭션에서 다시 읽었어요.</p>
 
-<p>행을 넣을 때 <code>inserted_by</code>에 자기 요청 ID를 적어 두면 나중에 누가 넣었는지 알 수 있죠. 서버는 여기에 ID가 적힌 요청에만 <code>SAVED</code>(내가 넣었다)라고 답하고 나머지 요청에는 <code>DUPLICATE</code>(이미 있었다)라고 답해야 해요. 처음엔 실패해도 재시도하지 않았어요.</p>
+<p>행을 넣을 때 <code>inserted_by</code>에 그 요청의 ID를 적어 두면 나중에 어느 요청이 행을 넣었는지 알 수 있죠. 서버는 여기에 ID가 적힌 요청에만 <code>SAVED</code>(내가 넣었다)라고 답하고 나머지 요청에는 <code>DUPLICATE</code>(이미 있었다)라고 답해야 해요. 다섯 가지 방법을 처음 비교할 때는 요청이 실패해도 다시 시도하지 않았어요.</p>
 
 <p>아래에서 <code>1062</code>는 같은 키가 이미 있다는 오류예요. ②는 중복이면 기존 행을 갱신하는 <code style="overflow-wrap:anywhere">ON DUPLICATE KEY UPDATE</code>(ODKU)를 쓰되 값은 그대로 둬요. ②'는 자바에서 MySQL에 연결하는 드라이버인 Connector/J의 설정을, ④'는 중복 오류 뒤에 다시 읽는 시점을 바꿔 봤어요.</p>
 
@@ -85,9 +85,9 @@
   트랜잭션들이 서로 잠금을 풀어 주길 기다리느라 더는 진행할 수 없는 상태예요. MySQL에서 데이터 저장과 잠금 관리를 맡는 InnoDB는 교착을 감지하면 한 트랜잭션을 골라 전체를 롤백하고 <code>1213</code>을 반환해요. 남은 트랜잭션은 계속 진행할 수 있어요.
 </div>
 
-<p>다른 트랜잭션이 커밋한 값을 언제부터 읽을 수 있는지는 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html">격리 수준</a>에 따라 달라져요. 잠금 없이 조회할 때 <b>REPEATABLE READ(RR)</b>에서는 처음 조회한 시점의 데이터를 계속 읽고 <b>READ COMMITTED(RC)</b>에서는 조회할 때마다 그때까지 커밋된 데이터를 읽어요. 같은 키를 두 번 조회하는 ④'에서 이 차이가 드러나요.</p>
+<p>잠금 없이 조회할 때 <b>REPEATABLE READ(RR)</b>에서는 처음 조회한 시점의 데이터를 계속 읽고 <b>READ COMMITTED(RC)</b>에서는 조회할 때마다 그때까지 커밋된 데이터를 읽어요. 같은 키를 두 번 조회하는 ④'에서 이 차이가 드러나요.</p>
 
-<p>실습에는 MySQL 8.4.11, Spring Boot 4.1.1(Spring Framework 7.0.9), Connector/J 9.7.0, Java 25를 썼어요. 자바에서는 표준 인터페이스인 JDBC로 DB에 접속해 SQL을 실행했어요. ②'에서만 <code>useAffectedRows=true</code>로 설정하고 나머지는 이 속성의 기본값인 <code>false</code>를 썼어요. 두 격리 수준에서 패턴별로 세 번씩 비교했는데 재시도를 빼면 실패 건수와 판정 결과가 세 번 다 같았어요. 재시도와 Spring의 트랜잭션 처리는 따로 확인했어요.</p>
+<p>실습에는 MySQL 8.4.11, Spring Boot 4.1.1(Spring Framework 7.0.9), Connector/J 9.7.0, Java 25를 썼어요. 자바에서는 표준 인터페이스인 JDBC로 DB에 접속해 SQL을 실행했어요. ②'에서만 <code>useAffectedRows=true</code>로 설정하고 나머지는 이 속성의 기본값인 <code>false</code>를 썼어요. 재시도와 Spring의 트랜잭션 처리는 따로 확인했어요.</p>
 
 <p>직접 비교하려면 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/db/dl-06-upsert-patterns">실습 코드와 실행 기록</a>을 내려받아 아래 순서로 실행하세요. <code>run_all.sh</code>로 비교를 마친 뒤 <code>summarize.py</code>를 실행하면 <code>results/summary.txt</code>에서 예외로 끝난 건수(<code>failed</code>)와 판정이 틀린 건수(<code>wrong</code>)를 따로 볼 수 있어요. 마지막 명령은 실습용 DB 볼륨까지 지우니 기록을 확인한 뒤에 실행하세요.</p>
 
@@ -99,6 +99,8 @@ python3 scripts/summarize.py  # results/summary.txt
 docker compose down -v</div>
 
 <h2>2. ①과 ⑤는 교착으로 실패했고 ②는 중복 270건을 새로 저장했다고 답했어요</h2>
+
+<p>아래 표는 각 방법으로 4건씩 90라운드 동안 재시도 없이 요청 360건을 처리한 결과예요. 같은 조건에서 세 번 모두 실패 건수와 판정 결과가 같았어요.</p>
 
 <p>RR에서 ②는 실패가 0건이었지만 요청 네 건을 모두 정확히 판정한 라운드는 하나도 없었어요. ④'도 예외 없이 끝났지만 중복 오류 뒤에 행을 찾지 못해 270건을 판정하지 못했어요. 집계할 때는 이렇게 답을 못 낸 요청도 틀린 판정에 넣고 예외로 끝난 요청은 실패로 따로 셌어요.</p>
 
@@ -114,9 +116,9 @@ docker compose down -v</div>
 READ COMMITTED 에서 달라진 것
 ① 그대로 180 (1213)    ④' 판정 불가 0    ⑤ 교착 0, 대신 1062 가 270</div>
 
-<p>한 라운드에서 요청 4건이 모두 예외 없이 끝났는지, 판정도 다 맞았는지 확인했어요. 이 두 조건을 충족하고 DB에 행이 정확히 하나 남아야 “맞은 라운드”로 셌어요. <span class="obsv-mark">이번엔 실패한 요청이 있어도 라운드마다 한 행씩 남았어요.</span> 행이 하나도 없는 라운드는 0번이었죠. 하지만 API에서 교착 오류를 처리하지 않으면 클라이언트는 실패 응답을 받아요.</p>
+<p>한 라운드에서 요청 4건이 모두 예외 없이 끝났는지, 판정도 다 맞았는지 확인했어요. 이 두 조건을 충족하고 DB에 행이 정확히 하나 남아야 “맞은 라운드”로 셌어요. <span class="obsv-mark">일부 요청이 실패한 라운드까지 포함해 매 라운드 DB에 행이 하나씩 남았어요.</span> 하지만 API에서 교착 오류를 처리하지 않으면 클라이언트는 실패 응답을 받아요.</p>
 
-<p>③과 ④는 90라운드 내내 판정이 맞았어요. RR과 RC에서 각각 세 번씩 잰 응답 시간의 중앙값을 비교해 보니 먼저 조회한 ④가 조금 더 걸렸어요. 곧바로 INSERT한 ③은 1.6~2.3ms, ④는 2.9~3.3ms였어요.</p>
+<p>③과 ④는 90라운드 내내 판정이 맞았어요. RR과 RC에서 각각 세 번씩 실험할 때마다 응답 시간 360개를 짧은 순서대로 정렬해 가운데에 해당하는 값(중앙값)을 구했어요. 곧바로 INSERT한 ③은 중앙값이 1.6~2.3ms였고 먼저 조회한 ④는 2.9~3.3ms로 조금 더 걸렸어요.</p>
 
 <img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/Work/ops/db-deadlock/images/lab-06/bench-rr.png" alt="upsert.jar bench 를 일곱 패턴에 RR 90라운드씩 돌린 화면. p1 은 fail_1213 180건, p2 는 SAVED 360건에 wrong_verdict 270, p2a·p3·p4 는 correct_rounds 90/90, p4b 는 UNKNOWN 270, p5 는 fail_1213 270건. Innodb_deadlocks 상태 변수는 -1(없음)" style="max-width:100%">
 
@@ -131,9 +133,9 @@ READ COMMITTED 에서 달라진 것
 
 <p>①에서 먼저 행을 넣은 요청이 커밋하면 나머지 요청은 <code>INSERT IGNORE</code>로 행을 넣지 못해요. 그런데 중복을 검사하면서 같은 인덱스 레코드에 <b>공유 잠금(S)</b>을 받아요. 여러 요청이 함께 잡을 수 있는 잠금이라 여기까지는 서로 막지 않아요.</p>
 
-<p>문제는 바로 다음 <code>SELECT … FOR UPDATE</code>예요. 같은 행에 자기 혼자 쓸 수 있는 <b>배타 잠금(X)</b>을 요청하는데 다른 요청이 S를 놓아야 X를 받을 수 있어요. <a href="https://dding-shark.tistory.com/674">1편</a>처럼 각자 S를 쥔 채 상대가 놓기를 기다리게 돼요. 4건 중 중복 요청이 3건이면 한 건을 롤백해도 둘이 남아 다시 서로를 기다릴 수 있어요. 이번에 라운드당 2건꼴로 실패한 이유예요.</p>
+<p>문제는 바로 다음 <code>SELECT … FOR UPDATE</code>예요. 각 트랜잭션은 같은 행에 <b>배타 잠금(X)</b>을 걸려고 해요. 그러려면 다른 트랜잭션이 먼저 그 행의 S를 풀어야 해요. <a href="https://dding-shark.tistory.com/674">1편</a>처럼 각자 S를 쥔 채 상대가 놓기를 기다리게 돼요. 이번에는 4건 중 3건이 중복 요청이었어요. 이 중 한 트랜잭션을 롤백해도 나머지 두 트랜잭션은 여전히 상대가 S를 풀기를 기다릴 수 있어요. 그래서 라운드당 2건꼴로 실패했어요.</p>
 
-<p>RC에서는 일반 검색을 할 때 인덱스 키 사이의 빈 구간을 잠그지 않지만 외래 키나 중복 키를 검사할 때는 이 구간을 잠글 수 있어요. ①에서 서로 기다리는 이유는 중복 검사 때 같은 레코드에 걸어 둔 S예요. RC로 낮춰도 이 잠금은 걸려요. 그래서 RR에서처럼 서로 S를 놓길 기다리다가 180건이 교착으로 실패했어요.</p>
+<p>RC에서는 일반 검색을 할 때 인덱스 키 사이의 빈 구간을 잠그지 않아요. 다만 중복 키나 외래 키를 검사할 때는 이 구간을 잠글 수 있어요. 외래 키는 다른 행을 참조하는 키라서 그 키가 가리키는 행이 실제로 있는지 확인해야 하거든요. ①에서 서로 기다리는 이유는 중복 검사 때 같은 레코드에 걸어 둔 S예요. RC로 낮춰도 이 잠금은 걸려요. 그래서 RR에서처럼 서로 S를 놓길 기다리다가 180건이 교착으로 실패했어요.</p>
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 갭 잠금 (gap lock)</div>
@@ -142,12 +144,12 @@ READ COMMITTED 에서 달라진 것
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: insert intention 잠금</div>
-  <code>INSERT</code>가 행을 넣기 직전에 해당 갭에 요청하는 특수한 갭 잠금이에요. 같은 갭이라도 서로 다른 위치에 행을 넣을 때는 서로 기다리지 않아요. 다만 다른 트랜잭션이 그 구간에 일반 갭 잠금을 걸어 뒀다면 잠금이 풀릴 때까지 기다려요.
+  트랜잭션이 <code>INSERT</code>로 행을 넣기 직전에 그 행이 들어갈 구간에 걸려고 하는 특수한 갭 잠금이에요. 같은 갭이라도 서로 다른 위치에 행을 넣을 때는 서로 기다리지 않아요. 다만 다른 트랜잭션이 그 구간에 일반 갭 잠금을 걸어 뒀다면 잠금이 풀릴 때까지 기다려요.
 </div>
 
-<p>⑤는 순서가 반대예요. RR에서 아직 없는 키를 <code>FOR UPDATE</code>로 찾으면 그 키가 들어갈 빈 구간을 잠가요. 4건이 같은 구간을 잠그고 다들 “행이 없다”는 결과를 받을 수 있죠. 이제 각자 <code>INSERT</code>를 하려고 하면 다른 세 트랜잭션이 잡은 갭 잠금 때문에 기다려요. 이번에는 셋이 롤백되고 하나가 행을 넣어 라운드마다 3건이 실패했어요.</p>
+<p>⑤는 순서가 반대예요. RR에서 아직 없는 키를 <code>FOR UPDATE</code>로 찾으면 그 키가 들어갈 빈 구간을 잠가요. 트랜잭션 4개가 같은 구간을 잠그고 모두 “행이 없다”는 결과를 받을 수 있죠. 이제 각자 <code>INSERT</code>를 하려고 하면 다른 세 트랜잭션이 잡은 갭 잠금 때문에 기다려요. 이번 실험에서는 라운드마다 트랜잭션 3개가 교착으로 롤백됐고 나머지 하나만 행을 넣었어요.</p>
 
-<p>어디에 잠금이 걸리는지 확인하려고 두 세션에서 SQL을 정해진 순서대로 실행해 봤어요. <code>k100 k200 k300</code>을 미리 넣고 두 세션에서 <code>k150</code>을 찾은 뒤 <code>data_locks</code>를 조회한 결과예요.</p>
+<p>어디에 잠금이 걸리는지 확인하려고 두 세션에서 SQL을 정해진 순서대로 실행해 봤어요. <code>k100</code>, <code>k200</code>, <code>k300</code>을 미리 넣고 두 세션에서 <code>k150</code>을 찾은 뒤 <code>data_locks</code>를 조회한 결과예요.</p>
 
 <div class="obsv-code">A&gt; SELECT id FROM visit WHERE user_key='k150' FOR UPDATE   =&gt; rows=0
 B&gt; SELECT id FROM visit WHERE user_key='k150' FOR UPDATE   =&gt; rows=0
@@ -169,8 +171,8 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
   <path d="M350 45 C 352 150, 348 260, 351 400" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="8 8" stroke-linecap="round"/>
 
   <path d="M24 50 C 110 47, 240 52, 330 49 C 332 75, 331 92, 330 106 C 240 109, 110 105, 26 107 C 23 92, 25 70, 24 50 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="36" y="73" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">1. A가 커밋한 뒤 B와 C가 중복 확인</text>
-  <text x="36" y="96" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">B와 C 모두 'k150'에 S 획득</text>
+  <text x="36" y="73" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">1. B와 C가 중복 검사 중 S를 요청하고 대기</text>
+  <text x="36" y="96" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">A가 커밋하면 둘 다 'k150'에 S 획득</text>
 
   <path d="M24 125 C 110 122, 240 127, 330 124 C 332 150, 331 168, 330 182 C 240 185, 110 181, 26 183 C 23 168, 25 145, 24 125 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.2" stroke-linecap="round"/>
   <text x="36" y="148" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">2. B가 FOR UPDATE로 X 요청</text>
@@ -211,11 +213,13 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
 
 <p>교착이 0건인 ②, ③, ④ 중에서 ②만 360건 전부 <code>SAVED</code>라고 답했어요. ②는 SQL을 실행하고 돌려받은 숫자가 1이면 새 행을 넣었다고 판단해요.</p>
 
-<p><a href="https://dev.mysql.com/doc/refman/8.4/en/insert-on-duplicate.html">MySQL의 ODKU 설명</a>을 보면 새 행을 넣으면 1, 기존 행을 바꾸면 2, 같은 값이라 바뀐 게 없으면 0이에요. 그런데 <a href="https://dding-shark.tistory.com/675">2편</a>에서 봤듯이 Connector/J는 기본 설정(<code>useAffectedRows=false</code>)에서 <code>CLIENT_FOUND_ROWS</code>를 켜요. 그러면 기존 값과 같아서 바뀐 게 없어도 1이 돌아와요.</p>
+<p><a href="https://dev.mysql.com/doc/refman/8.4/en/insert-on-duplicate.html">MySQL 문서</a>에 따르면 한 행을 처리할 때 ODKU의 반환값은 새 행을 넣으면 1, 기존 행을 바꾸면 2, 값이 그대로면 0이에요. 그런데 <a href="https://dding-shark.tistory.com/675">2편</a>에서 봤듯이 Connector/J는 기본 설정(<code>useAffectedRows=false</code>)에서 <code>CLIENT_FOUND_ROWS</code>를 켜요. 그러면 기존 값과 같아서 바뀐 게 없어도 1이 돌아와요.</p>
 
 <p>②'처럼 <code>useAffectedRows=true</code>로 바꾸니 90라운드 내내 저장과 중복을 정확히 구분했어요. 다만 <a href="https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-connection.html">Connector/J 연결 속성 설명</a>에는 이 설정이 JDBC 규약과 달라서 조건에 맞는 행 수를 쓰는 코드에 영향을 줄 수 있다고 나와요. 같은 연결에서 다른 UPDATE를 실행하는 코드에서도 반환값을 어떻게 쓰는지 확인하세요.</p>
 
-<p>③은 먼저 INSERT를 시도해요. 1062가 나면 실습 코드에서 직접 트랜잭션 전체를 롤백하고 중복이라고 답해요. 중복을 검사하다 잡은 S도 그때 풀리고 뒤이어 X를 요청할 일도 없어요. 코드가 짧고 이번에는 판정도 맞았지만 재방문이 잦으면 그때마다 INSERT와 롤백을 반복하게 돼요.</p>
+<p>③은 먼저 INSERT를 시도해요. 1062가 나면 실습 코드에서 직접 트랜잭션 전체를 롤백하고 중복이라고 답해요. 중복을 검사하다 잡은 S도 그때 풀리고 뒤이어 X를 요청할 일도 없어요. 다만 재방문이 잦으면 그때마다 INSERT와 롤백을 반복하게 돼요.</p>
+
+<p>실습에서는 기본 키를 자동으로 매기고 유니크 키는 <code>user_key</code> 하나만 따로 뒀어요. 다른 유니크 키도 있다면 1062가 어느 키에서 났는지 먼저 확인하세요. 엉뚱한 키가 겹쳤는데도 같은 요청이 다시 왔다고 답할 수 있거든요. 같은 키로 다른 본문이 올 수 있다면 ④처럼 저장된 값과 비교해야 해요.</p>
 
 <p>④에서는 먼저 일반 SELECT로 값을 읽어요. 이미 같은 값이 있으면 행을 잠그거나 INSERT를 시도할 필요 없이 중복이라고 답할 수 있어요. 반대로 행이 없어서 INSERT를 시도했다가 1062가 나면 롤백한 뒤 새 트랜잭션에서 값을 다시 읽어요. 같은 값이면 중복으로, 값이 다르면 충돌로 구분하는 코드예요. 이번에 보낸 요청은 본문이 다 같았어요.</p>
 
@@ -223,10 +227,10 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
 
 <div class="obsv-term">
   <div class="obsv-tt">📖 용어: 잠금 없는 읽기 (consistent read)</div>
-  <code>FOR UPDATE</code>/<code>FOR SHARE</code>가 없는 일반 SELECT예요. 행 잠금을 설정하지 않고 스냅숏에서 읽어요. REPEATABLE READ에서는 잠금 없이 처음 조회할 때 만든 스냅숏을 트랜잭션이 끝날 때까지 써요.
+  <code>FOR UPDATE</code>/<code>FOR SHARE</code>가 없는 일반 SELECT예요. 행을 잠그지 않고 특정 시점의 데이터인 스냅숏을 읽어요. REPEATABLE READ에서는 잠금 없이 처음 조회할 때 만든 스냅숏을 트랜잭션이 끝날 때까지 써요.
 </div>
 
-<p>④'에서는 롤백을 빼고 같은 트랜잭션에서 다시 읽었어요. RR에서 처음 SELECT를 실행했을 때는 행이 없었죠. 그 뒤 다른 요청이 행을 넣고 커밋하면 중복 검사에서는 그 행을 찾지만 일반 SELECT는 여전히 처음과 같은 시점의 데이터, 즉 스냅숏을 읽어요. 그래서 1062를 받고도 행을 찾지 못한 요청이 270건이나 됐어요.</p>
+<p>④'에서는 롤백을 빼고 같은 트랜잭션에서 다시 읽었어요. RR에서 처음 SELECT를 실행했을 때는 행이 없었죠. 그 뒤 다른 요청이 행을 넣고 커밋하면 중복 검사에서는 그 행을 찾지만 일반 SELECT는 여전히 처음 만든 스냅숏을 읽어요. 그래서 1062를 받고도 행을 찾지 못한 요청이 270건이나 됐어요.</p>
 
 <p>RC에서는 조회할 때마다 새 스냅숏을 쓰니 판정하지 못한 요청이 0건이었어요. <span class="obsv-mark">RR에서 ④처럼 일반 SELECT로 새 값을 확인하려면 기존 트랜잭션을 롤백하고 새로 시작해서 읽으세요.</span></p>
 
@@ -247,7 +251,7 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
   <text x="28" y="157" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">② ODKU 무변경</text>
   <text x="205" y="157" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">넣은 행 (암묵 X)</text>
   <text x="425" y="150" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">X next-key (보조 유니크)</text>
-  <text x="425" y="168" font-family="Menlo, monospace" font-size="11" fill="#c07f18">반환값 1 → 저장으로 오판</text>
+  <text x="425" y="168" font-family="Menlo, monospace" font-size="11" fill="#c07f18">드라이버 기본값에선 1 → 저장으로 오판</text>
   <path d="M20 180 C 200 178, 480 182, 680 179" fill="none" stroke="#d8cfba" stroke-width="1.4" stroke-dasharray="1 7" stroke-linecap="round"/>
 
   <text x="28" y="212" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">③ INSERT 후 1062 처리</text>
@@ -272,9 +276,10 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
 </div>
 <div class="obsv-figcap">그림 2. ④에서 이미 있는 행을 조회만 하고 중복이라고 답했을 때는 행 잠금이 보이지 않았어요.</div>
 
-<p>동시 요청과 별도로 새 키를 넣은 뒤 다른 연결에서 같은 키를 다시 처리했어요. 단계마다 한 세션에서만 SQL을 실행했어요. 실행 직후에 <code style="overflow-wrap:anywhere">performance_schema.data_locks</code>를 조회하면 ③은 중복 오류 뒤 롤백하기 전에 S가 보이고 ④는 이미 있는 키를 읽었을 때 행 잠금이 보이지 않아요. 새 행을 넣은 직후에는 암묵적으로 잡은 잠금이 목록에 안 나올 수 있어요. 다른 트랜잭션이 접근해 명시적인 잠금으로 바뀌면 그때 목록에 나타나요.</p>
+<p>단계마다 어떤 잠금을 잡는지도 따로 살펴봤어요. 이번에는 요청을 동시에 보내지 않고 새 키를 넣은 뒤 다른 연결에서 같은 키를 다시 처리했어요. 한 번에 한 세션에서만 SQL을 실행하고 각 단계가 끝나자마자 <code style="overflow-wrap:anywhere">performance_schema.data_locks</code>를 조회했어요.</p>
+<p>③에서는 중복 오류가 난 뒤 롤백하기 전에 S가 보인 반면 ④에서는 이미 있는 키를 읽은 직후에 행 잠금이 보이지 않았어요. 새 행을 넣은 직후에는 암묵적으로 잡은 잠금이 목록에 안 나올 수 있어요. 다른 트랜잭션이 접근해 명시적인 잠금으로 바뀌면 그때 목록에 나타나요.</p>
 
-<p>RR에서 ①·②·③으로 이미 있는 키를 처리하니 보조 유니크 인덱스 외에 기본 키 인덱스 맨 끝(<code style="overflow-wrap:anywhere">supremum pseudo-record</code>)에도 X가 보였어요. 기본 키가 AUTO_INCREMENT라 다른 사용자의 방문 기록을 넣을 때도 새 행은 이 인덱스 맨 끝에 들어가요. 이때 잠금을 기다릴 수 있지만 그 대기까지 따로 재 보진 않았어요. ④로 기존 값을 읽었을 때는 이 잠금도 없었어요.</p>
+<p>RR에서 ①·②·③으로 이미 있는 키를 처리하니 보조 유니크 인덱스 외에 기본 키 인덱스 맨 끝(<code style="overflow-wrap:anywhere">supremum pseudo-record</code>)에도 X가 보였어요. 기본 키에 AUTO_INCREMENT를 설정해서 다른 사용자의 방문 기록을 넣을 때도 새 행은 이 인덱스 맨 끝에 들어가요. 이때 잠금을 기다릴 수 있지만 그 대기까지 따로 재 보진 않았어요. ④로 기존 값을 읽었을 때는 이 잠금도 없었어요.</p>
 
 <p>아래 표의 ‘판정’ 열에는 예외 없이 끝난 요청만 골라 저장과 중복을 제대로 구분했는지 표시했어요. ②의 next-key 잠금은 인덱스 레코드와 그 앞 구간을 함께 잠가요.</p>
 
@@ -291,7 +296,7 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
                                       기존 키를 조회하면 레코드에 X
 (FU = SELECT … FOR UPDATE)</div>
 
-<p>그럼 ③과 ④에서는 교착을 걱정하지 않아도 될까요? 이번에는 먼저 행을 넣은 요청이 항상 커밋했어요. 그런데 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html">MySQL의 INSERT 잠금 예제</a>처럼 먼저 넣은 쪽이 <b>롤백</b>하면 중복 검사를 기다리던 두 세션이 S를 받은 뒤 서로 X를 얻지 못할 수 있어요. 삽입 뒤 다른 작업이 실패해서 롤백한다면 ③과 ④도 1213을 받을 수 있죠. 이 조건은 이번에 재현하지 않았어요.</p>
+<p>그럼 ③과 ④에서는 교착을 걱정하지 않아도 될까요? 이번에는 먼저 행을 넣은 요청이 항상 커밋했어요. 그런데 <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html">MySQL의 INSERT 잠금 예제</a>처럼 먼저 넣은 쪽이 <b>롤백</b>하면 중복 검사를 기다리던 두 세션이 모두 S를 받을 수 있어요. 그 상태에서 둘 다 X를 요청하면 각자 상대가 S를 풀기를 기다리게 돼요. 삽입 뒤 다른 작업이 실패해서 롤백한다면 ③과 ④도 1213을 받을 수 있죠. 이 조건은 이번에 재현하지 않았어요.</p>
 
 <p>④를 바꿔서 1062 뒤에 같은 트랜잭션으로 UPDATE까지 하면 ①처럼 S를 잡은 채 X를 요청하게 돼요. 이번에 교착이 없던 방식이라도 트랜잭션을 처음부터 다시 실행할 수 있게 준비하는 이유예요.</p>
 
@@ -317,15 +322,15 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
   <text x="75" y="225" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">다음 시도는 잠금 없이 시작</text>
   <text x="175" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">Spring 7.0.9 실습 기준 (기존 트랜잭션 없음)</text>
 
-  <text x="525" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#b3502f">실패한 문장만 재시도</text>
+  <text x="525" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#b3502f">실패한 SQL만 재시도</text>
   <path d="M378 45 C 470 42, 580 47, 672 44 C 675 120, 674 200, 673 270 C 580 273, 470 269, 380 272 C 377 200, 379 120, 378 45 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
-  <text x="396" y="72" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">트랜잭션 하나</text>
+  <text x="396" y="72" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">처음 시작한 트랜잭션</text>
   <path d="M403 85 C 480 83, 570 87, 650 84 C 652 140, 651 190, 650 250 C 570 252, 480 249, 405 251 C 402 190, 404 140, 403 85 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.2" stroke-linecap="round"/>
-  <text x="418" y="110" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">🔁 재시도 (문장만 다시)</text>
-  <text x="423" y="145" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">1213 뒤 이미 롤백됨</text>
-  <text x="423" y="167" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">앞 문장 결과도 사라짐</text>
-  <text x="423" y="197" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">남은 문장만 다시 돌리면</text>
-  <text x="423" y="225" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">앞 문장 없이 커밋될 수 있다</text>
+  <text x="418" y="110" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">🔁 SQL 한 문장만 재시도</text>
+  <text x="423" y="145" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">교착(1213)으로 전체 롤백</text>
+  <text x="423" y="167" font-family="Menlo, monospace" font-size="12" fill="#3d3a34">앞선 SQL의 변경도 취소됨</text>
+  <text x="423" y="197" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">실패한 SQL만 다시 실행하면</text>
+  <text x="423" y="225" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">앞선 변경이 빠진 채 커밋될 수 있다</text>
   <text x="525" y="300" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">트랜잭션 안에서 재시도하면 생기는 문제</text>
 </svg>
 </div>
@@ -345,7 +350,7 @@ B&gt; INSERT INTO visit(...) VALUES ('k150', ...)
 Verdict v = retry.invoke(() -&gt; tx.execute(s -&gt; firstVisit(key, payload)));
 //          ↑ 바깥: 재시도            ↑ 안쪽: 시도마다 새 트랜잭션</div>
 
-<p>위 예시는 Spring 예외 클래스로 대상을 골라요. 아래 실험에서는 JDBC를 직접 쓰면서 예외를 받아 재시도할지 결정하는 함수(<code>predicate</code>)를 지정했어요. MySQL 오류 코드가 교착(1213)이거나 잠금 대기 시간 초과(1205)일 때만 다시 시도했어요.</p>
+<p>위 예제에서는 Spring 예외 클래스에 따라 재시도할지 결정해요. 아래 실험에서는 JDBC를 직접 쓰면서 예외를 받아 재시도할지 결정하는 함수(<code>predicate</code>)를 지정했어요. MySQL 오류 코드가 교착(1213)이거나 잠금 대기 시간 초과(1205)일 때만 다시 시도했어요.</p>
 
 <p>RR에서 ①과 ⑤에 각각 요청을 360건씩 보냈어요. 각 요청이 배리어를 통과한 직후부터 최종적으로 성공하거나 실패할 때까지 걸린 시간을 쟀어요. 재시도할 때 기다린 시간도 포함했어요. 이렇게 잰 응답 시간을 짧은 순서대로 정렬해 중앙값(p50)과 99번째 백분위수(p99)를 구했어요.</p>
 
@@ -362,7 +367,7 @@ Verdict v = retry.invoke(() -&gt; tx.execute(s -&gt; firstVisit(key, payload)));
 
 <p>어노테이션으로 설정하려면 <code style="overflow-wrap:anywhere">@EnableResilientMethods</code>를 켜고 실패했을 때 다시 실행할 메서드에 <code>@Retryable</code>을 붙여요. 당시 문서에 따르면 기본 설정에서는 어떤 예외가 나든 1초 간격으로 작업을 최대 3번 더 시도해요. 그래서 <code>includes</code>로 재시도할 예외의 범위를 좁혔어요.</p>
 
-<p>메서드 안의 작업을 한 트랜잭션으로 묶으려면 <code>@Transactional</code>을 붙여요. 같은 메서드에 두 어노테이션을 다 붙이면 어느 쪽이 바깥에서 실행될까요? 당시 7.0.9 문서에는 순서가 없었어요. 개발 중이던 <a href="https://docs.spring.io/spring-framework/reference/7.1/core/resilience.html">7.1 문서</a>(7.1.0-M2)의 “With @Transactional” 절에는 “Retry (OUTER) → Transaction (INNER)”, “Each retry attempt starts a fresh transaction”이라고 나와 있었어요.</p>
+<p>메서드 안의 작업을 한 트랜잭션으로 묶으려면 <code>@Transactional</code>을 붙여요. 같은 메서드에 두 어노테이션을 다 붙이면 어느 쪽이 바깥에서 실행될까요?</p>
 
 <p><a href="https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-context/src/main/java/org/springframework/resilience/annotation/RetryAnnotationBeanPostProcessor.java">7.0.9의 RetryAnnotationBeanPostProcessor 생성자</a>를 보니 <code style="overflow-wrap:anywhere">setBeforeExistingAdvisors(true)</code>를 호출해요. <a href="https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/aop/framework/AbstractAdvisingBeanPostProcessor.html">이 설정의 Javadoc</a>에 따르면 이미 객체에 적용한 부가 기능이 있으면 그 바깥에 새 기능을 붙여요. 재시도할 때 새 트랜잭션이 열리는지 <code>order</code> 모드로 확인했어요. 매번 행을 하나씩 넣고 첫 번째에만 일부러 예외를 던졌어요.</p>
 
@@ -376,13 +381,19 @@ public String failOnce(String key) { ... }
   attempt 2 tx completed: COMMITTED
   rows left: [order-2]</div>
 
-<p>두 시도에서 연결 번호는 452로 같아요. 그래도 첫 트랜잭션이 롤백된 뒤 두 번째 트랜잭션이 시작돼서 첫 시도에 넣은 <code>order-1</code>은 사라지고 <code>order-2</code>만 남았어요. 이렇게 재시도와 트랜잭션 처리가 적용되려면 Spring이 메서드 호출을 가로채는 프록시를 거쳐야 해요. 같은 클래스 안에서 <code>this.firstVisit()</code>로 직접 호출하면 그 호출에 두 기능이 새로 적용되지 않아요.</p>
+<p>두 번 다 연결 번호는 452였어요. 첫 트랜잭션을 롤백한 뒤 두 번째 트랜잭션을 시작했더니 처음에 넣은 <code>order-1</code>은 사라지고 <code>order-2</code>만 남았어요. 호출한 쪽에 트랜잭션이 없던 이번 7.0.9 실습에서는 재시도할 때마다 새 트랜잭션이 열린 거예요.</p>
 
-<p>이번에는 ①을 <code>JdbcTemplate</code>으로 짜서 4건씩 동시에 90라운드를 돌렸어요. 재시도가 없을 때는 360건 중 169~172건이 실패했고 <code>@Retryable</code>을 붙이니 최종 실패가 0건으로 줄었어요. 전체 547~558번에서 첫 시도 360번을 빼면 추가로 시도한 횟수는 187~198번이에요. JDBC로 직접 실행했을 때는 독립된 연결 4개를 썼고 여기서는 Hikari 연결 풀 하나를 공유했어요(최대 8개). JDBC로 직접 실행했을 때 실패한 180건과 차이가 나지만 그 원인이 연결 풀인지는 이 비교로 알 수 없어요.</p>
+<p>당시에는 7.1 개발판(7.1.0-M2) 문서에서 이 순서를 확인했다고 기록했어요. 이번에 대조한 <a href="https://docs.spring.io/spring-framework/reference/7.0/core/resilience.html">Spring Framework 7.0 문서</a>(7.0.12)의 “With @Transactional” 절에도 재시도가 트랜잭션을 감싼다고 나와요.</p>
+
+<p>메서드를 호출할 때 Spring의 프록시를 거쳐야 해요. 프록시가 호출을 가로채서 재시도와 트랜잭션 처리를 적용하거든요. 같은 클래스 안에서 <code>this.firstVisit()</code>로 직접 호출하면 그 호출에 두 기능이 새로 적용되지 않아요.</p>
+
+<p>이번에는 ①을 <code>JdbcTemplate</code>으로 짜서 4건씩 동시에 90라운드를 돌렸어요. JDBC를 직접 쓸 때는 연결 4개를 따로 열었고 <code>JdbcTemplate</code>을 쓸 때는 연결을 최대 8개까지 열 수 있는 Hikari 연결 풀 하나를 공유했어요. 재시도 없이 요청 360건을 처리했을 때 각각 180건과 169~172건이 실패했어요. 이 차이가 연결 풀 때문인지는 이 비교만으로 알 수 없어요.</p>
+
+<p><code>JdbcTemplate</code>을 쓰는 메서드에 <code>@Retryable</code>을 붙이니 최종 실패가 0건으로 줄었어요. 요청 360건을 처리하려고 총 547~558번 시도했어요. 여기서 첫 시도 360번을 빼면 187~198번을 다시 시도한 셈이에요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">⚠️ 내 코드에는 교착이 어떤 예외로 들어올까요?</div>
-  이 실습(Spring Framework 7.0.9, <code>JdbcTemplate</code>)에서는 교착 오류가 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 전달됐어요. 클래스패스 루트에 <code>sql-error-codes.xml</code>이 없으면 Spring은 <code style="overflow-wrap:anywhere">SQLExceptionSubclassTranslator</code>를 써요. 이 번역기는 SQLSTATE가 40001인 교착 예외를 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 바꿔요. <a href="https://dding-shark.tistory.com/678">5편</a>에서 클래스패스 루트에 그 파일을 두고 실행해 보니 <code style="overflow-wrap:anywhere">DeadlockLoserDataAccessException</code>이 전달됐어요. Spring에서는 이 예외의 사용을 권장하지 않아요(deprecated). JPA에서 엔티티를 조회하고 저장할 때 쓰는 <code>EntityManager</code>를 직접 호출한 빈에서는 JPA 예외가 전달됐어요. 두 Spring 예외를 함께 처리하려면 공통 부모인 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>을 재시도 조건으로 지정할 수 있어요.
+  이 실습(Spring Framework 7.0.9, <code>JdbcTemplate</code>)에서는 교착 오류가 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 전달됐어요. 자바가 클래스와 설정 파일을 찾는 경로의 최상위 위치(클래스패스 루트)에 <code>sql-error-codes.xml</code>이 없으면 Spring은 <code style="overflow-wrap:anywhere">SQLExceptionSubclassTranslator</code>를 써요. 이때 SQL 오류의 종류를 나타내는 표준 코드(SQLSTATE)가 40001인 교착 예외를 <code style="overflow-wrap:anywhere">CannotAcquireLockException</code>으로 바꿔요. <a href="https://dding-shark.tistory.com/678">5편</a>에서 클래스패스 루트에 그 파일을 두고 실행해 보니 <code style="overflow-wrap:anywhere">DeadlockLoserDataAccessException</code>이 전달됐어요. Spring에서는 이 예외의 사용을 권장하지 않아요(deprecated). 자바 객체를 DB에 저장하고 조회하는 표준인 JPA를 쓸 때는 결과가 달랐어요. <code>EntityManager</code>를 직접 호출한 빈에서는 JPA 예외가 전달됐어요. 두 Spring 예외를 함께 처리하려면 공통 부모인 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>을 재시도 조건으로 지정할 수 있어요.
 </div>
 
 <div class="obsv-term">
@@ -390,7 +401,7 @@ public String failOnce(String key) { ... }
   클라이언트가 같은 요청을 다시 보낼 때 처음 보낸 키를 그대로 붙여요. 서버는 이 키를 보고 이미 처리한 요청인지 구분해요.
 </div>
 
-<p>이번에는 같은 키로 다시 실행하면 중복으로 처리해서 행이 하나만 남았어요. 클라이언트가 보낸 멱등 키를 유니크 키로 저장할 때는 ③이나 ④를 검토할 수 있어요. 다만 외부 결제를 호출하거나 메시지를 발행하는 작업은 이번에 해 보지 않았어요. DB에 행이 하나만 남아도 결제나 발행까지 한 번으로 끝나는지는 따로 확인해야 해요.</p>
+<p>이번 실험에서는 같은 키로 다시 들어온 요청을 중복으로 처리해 DB에 행이 하나만 남았어요. 클라이언트가 보낸 멱등 키를 유니크 키로 저장할 때는 ③이나 ④를 검토할 수 있어요. 다만 이번에는 외부 결제 서비스에 결제를 요청하거나 메시지를 발행해 보지는 않았어요. DB에 행이 하나만 남아도 결제나 발행까지 한 번으로 끝나는지는 따로 확인해야 해요.</p>
 
 <h2>6. 당시 API 시험에서는 먼저 조회하도록 바꾼 뒤 실패가 195건에서 0건으로 줄었어요</h2>
 
@@ -398,13 +409,16 @@ public String failOnce(String key) { ... }
 
 <p>ODKU로 바꾸자는 제안도 있었어요. 그런데 기존 코드는 반환값이 1이면 새로 저장했다고 봤어요. Connector/J 기본 설정에서는 값이 그대로여도 1이 돌아오니 이 제안은 채택하지 않았어요. 이번 실습에서 ②가 270건을 잘못 판정한 이유와 같아요.</p>
 
-<p>2차 수정 때는 잠금 없이 먼저 읽고 같은 값이 있으면 중복으로 처리를 끝냈어요. 당시 기록을 보면 같은 본문의 요청을 4건씩 동시에 보낸 API 시험에서 360건 중 195건이 실패했고 수정 뒤에는 0건이었어요. 당시 API 시험에서 출력한 결과 원본은 로컬 실습 자료에 없어요. 이번에 JDBC로 ①을 실행해서 얻은 180건은 별도 실험에서 나온 숫자예요.</p>
+<p>2차 수정 때는 잠금 없이 먼저 읽고 같은 값이 있으면 중복으로 처리했어요. 당시 기록을 보면 API 시험에서 본문이 같은 요청을 4건씩 동시에 보냈어요. 코드를 고치기 전에는 360건 중 195건이 실패했고 고친 뒤에는 실패가 0건으로 줄었어요. 이 시험의 출력 원본은 로컬 실습 자료에 없어요. 이번에 JDBC로 ①을 실행해서 얻은 180건은 별도 실험에서 나온 숫자예요.</p>
 
-<p>당시 기록에서 한 가지 더 눈여겨볼 건 HTTP 응답이에요. 당시 공통 예외 핸들러는 별도 처리 규칙이 없는 예외가 나면 400을 반환했어요. 그래서 교착이 났을 때도 클라이언트는 500 대신 400을 받았어요. 클라이언트가 4xx 응답을 재시도 대상에서 뺀다면 교착으로 실패한 이 요청도 다시 보내지 않겠죠. 이번 DB 실습에서는 HTTP 응답을 측정하지 않았어요.</p>
+<p>당시 기록에서 한 가지 더 눈여겨볼 건 HTTP 응답이에요. 공통 예외 핸들러는 별도 처리 규칙이 없는 예외가 나면 400을 반환했어요. 그래서 교착이 났을 때도 클라이언트는 500 대신 400을 받았어요. 클라이언트가 4xx 응답을 재시도 대상에서 뺀다면 교착으로 실패한 이 요청도 다시 보내지 않겠죠. 이번 DB 실습에서는 HTTP 응답을 측정하지 않았어요.</p>
 
 <h2>7. 첫 조회에서 이미 있는 행을 자주 찾는다면 INSERT를 줄일 수 있어요</h2>
 
-<p>같은 값인지 확인해야 하고 첫 조회에서 이미 커밋된 행을 자주 찾는다면 ④처럼 먼저 읽어서 INSERT를 줄일 수 있어요. 같은 키로 요청이 몰려도 처음에 다들 빈 결과를 받으면 결국 전부 INSERT를 시도해요. 이번에는 매 라운드 새 키를 썼기 때문에 기존 키의 비율이 얼마나 높아지면 ④가 ③보다 빨라지는지는 알 수 없어요. 반대로 중복이 드물고 키가 겹쳤다는 사실만 알면 된다면 ③이 간단해요. ⑤처럼 먼저 잠그더라도 RR에서 270건이 교착으로 실패했고 RC에서도 270건이 1062로 끝났어요. ①의 교착은 RC에서도 그대로였고 ②는 교착이 없어도 270건을 잘못 판정했어요.</p>
+<p>같은 값인지 확인해야 하고 첫 조회에서 이미 커밋된 행을 자주 찾는다면 ④처럼 먼저 읽어서 INSERT를 줄일 수 있어요. 같은 키로 요청이 몰려도 처음에 다들 빈 결과를 받으면 결국 전부 INSERT를 시도해요. 이번에는 매 라운드 새 키를 썼기 때문에 기존 키의 비율이 얼마나 높아지면 ④가 ③보다 빨라지는지는 알 수 없어요. 중복이 드물고 <code>user_key</code>가 겹쳤는지만 알면 된다면 ③이 간단해요. 이때도 1062가 다른 키에서 난 오류인지 확인하세요.</p>
+
+
+<p>②는 교착이 없어도 중복 270건을 새로 저장했다고 답했어요. 기존 값을 그대로 두는 ODKU를 유지하려면 ②처럼 기본 설정을 쓰는 대신 <code>useAffectedRows=true</code>로 바꾼 ②'를 검토해 보세요. 이번에는 RR과 RC 모두 90라운드 내내 판정이 맞았어요. 설정을 바꾸기 전에 같은 연결에서 다른 UPDATE의 반환값을 쓰는 코드도 확인하세요.</p>
 
 <div class="obsv-callout">
   <div class="obsv-ct">💡 내 코드에서 바꿀 것</div>
@@ -412,10 +426,10 @@ public String failOnce(String key) { ... }
   &bull; 없는 행을 <code>SELECT … FOR UPDATE</code>로 조회한 뒤 INSERT하는 부분도 확인하세요. RR에서는 ⑤처럼 갭 잠금이 생기고, RC에서도 1062 처리는 필요해요.<br>
   &bull; ④에서 값을 다시 읽을 때는 1062가 난 트랜잭션을 롤백했는지 확인하세요. RR에서 같은 트랜잭션으로 일반 조회를 반복하면 새 행이 안 보일 수 있어요.<br>
   &bull; 저장/중복 판정에 ODKU 반환값을 쓰고 있다면 <code>useAffectedRows</code> 설정을 확인하세요. 기본 설정에서는 키가 중복돼 기존 값을 그대로 둔 경우에도 반환값이 1이에요.<br>
-  &bull; Spring JDBC에서는 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>처럼 재시도할 예외를 좁히고, 지터를 포함한 재시도를 트랜잭션 바깥에 두세요. 실습의 Spring 7.0.9에서는 같은 메서드의 <code>@Retryable</code>이 <code>@Transactional</code> 바깥에 적용됐어요. 프록시를 거치는 호출이어야 해요.<br>
-  &bull; 이 부모 예외에는 1205(잠금 대기 시간 초과)도 포함돼요. 1205의 재시도를 구분하려면 원인 예외의 errorCode를 확인하는 <code>predicate</code>를 사용하세요(<a href="https://dding-shark.tistory.com/678">5편</a>). <code>EntityManager</code>를 직접 쓸 때 발생하는 <code style="overflow-wrap:anywhere">jakarta.persistence.PessimisticLockException</code>, <code>LockTimeoutException</code>은 이 부모의 하위 예외가 아니므로 따로 처리해야 해요.<br>
+  &bull; 재시도 코드는 트랜잭션 바깥에 두고 지터로 대기 시간을 조금씩 달리하세요. 실습의 Spring 7.0.9에서는 같은 메서드의 <code>@Retryable</code>이 <code>@Transactional</code> 바깥에 적용됐어요. 프록시를 거치는 호출이어야 해요.<br>
+  &bull; Spring JDBC에서는 어떤 예외가 났을 때 다시 시도할지 정하세요. 예를 들어 이번 실습처럼 <code style="overflow-wrap:anywhere">PessimisticLockingFailureException</code>을 재시도 조건으로 지정하면 교착뿐 아니라 잠금 대기 시간이 초과됐을 때(1205)도 다시 시도해요. 1205가 났을 때 재시도할지 따로 정하려면 원인 예외의 <code>errorCode</code>를 확인하는 함수(<code>predicate</code>)를 쓰세요(<a href="https://dding-shark.tistory.com/678">5편</a>). <code>EntityManager</code>를 직접 쓸 때 발생하는 <code style="overflow-wrap:anywhere">jakarta.persistence.PessimisticLockException</code>, <code>LockTimeoutException</code>은 이 클래스의 하위 예외가 아니므로 따로 처리해야 해요.<br>
   &bull; 공통 예외 핸들러가 교착 오류를 4xx로 바꾸는지도 확인하세요. 클라이언트의 재시도 정책에 영향을 줄 수 있어요.<br>
-  &bull; 같은 키로 N건을 동시에 보내는 테스트를 포함하세요. 요청을 한 번씩 실행하는 테스트만으로는 이번에 확인한 경쟁을 검증하기 어려워요.
+  &bull; 요청을 한 건씩 차례로 보내면 여러 요청이 같은 키로 행을 넣으려다 서로 기다리는 상황을 재현하기 어려워요. 새 키를 하나 정하고 키와 본문이 모두 같은 요청 N건을 동시에 보내세요. DB에 행이 하나만 남았는지, <code>SAVED</code> 응답을 받은 요청도 한 건뿐인지 확인하세요. 그 요청의 ID가 <code>inserted_by</code>에 적힌 값과 일치해야 해요. 나머지 N−1건은 모두 <code>DUPLICATE</code>여야 해요.
 </div>
 
 <p>동시 요청 테스트를 추가했다면 실제로 실행됐는지도 확인하세요. <a href="https://dding-shark.tistory.com/680">7편에서는 Testcontainers 테스트가 SKIPPED인데도 빌드가 성공한 이유</a>를 살펴봐요.</p>
