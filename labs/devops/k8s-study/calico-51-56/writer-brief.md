@@ -9,7 +9,7 @@
 - 같은 tistory 스킬의 references/svg-sketch-guide.md, references/easy-read-guide.md, assets/template.html
 - 이 작업 트리 labs/devops/k8s-study/calico-follow-up-outline.md
 - 이 디렉터리 manifest.json과 series.html (6편의 제목·파일명 고정)
-- 스타일 앵커 posts/CS/DevOps/k8s-study/50_50편 - 노드 장애 판단의 50초와 300초는 왜 그 값일까.html
+- 스타일 앵커 posts/cs/devops/k8s-study/50_50편 - 노드 장애 판단의 50초와 300초는 왜 그 값일까.html
 - 관련 기존 글 6/28/29/30/31/34/43/47 중 필요한 것
 
 ## 내용·형식
@@ -23,5 +23,5 @@
 각자 자료는 labs/devops/k8s-study/calico-51-56/NN/ 아래 스크립트·원문·검증 README로 보관한다. 파일 쓸 때 절대 경로를 사용해 두 저장소를 혼동하지 않는다. 환경 파일·토큰·Secret·kubeconfig는 원문에 남기지 않는다. 개인 Lima 실습 노드/Pod IP는 기술 설명에 사용해도 되지만 회사 값과 구분하고 마스킹 검사 결과를 보고한다.
 
 ## 캡처·검증
-핵심 출력 1~2개를 term-shot.py로 이미지화한다. /Users/dding/orca/Platform-study/.claude/skills/blog-post-pipeline/assets/term-shot.py 도움말 확인 후 --from을 쓰고 원문 경로를 표시한다. 이미지 파일은 posts/CS/DevOps/k8s-study/images/calico-NN/ 안에 보관하고 raw.githubusercontent.com/DDINGJOO/Platform-study/main/ 경로로 링크한다. 캡처는 저장된 원문을 렌더링한 것으로 표현한다. 텍스트 마스킹 검사를 먼저 수행하고 사설IP가 개인 실습 값인 경우 그 판단을 README에 기록한다. .mask-allow 등 공통 파일은 수정하지 않는다. 도구가 없거나 실패하면 정확히 보고한다.
+핵심 출력 1~2개를 term-shot.py로 이미지화한다. /Users/dding/orca/Platform-study/.claude/skills/blog-post-pipeline/assets/term-shot.py 도움말 확인 후 --from을 쓰고 원문 경로를 표시한다. 이미지 파일은 posts/cs/devops/k8s-study/images/calico-NN/ 안에 보관하고 raw.githubusercontent.com/DDINGJOO/Platform-study/main/ 경로로 링크한다. 캡처는 저장된 원문을 렌더링한 것으로 표현한다. 텍스트 마스킹 검사를 먼저 수행하고 사설IP가 개인 실습 값인 경우 그 판단을 README에 기록한다. .mask-allow 등 공통 파일은 수정하지 않는다. 도구가 없거나 실패하면 정확히 보고한다.
 HTML 태그·SVG XML·중복 id·엠대시·요약 위치·이미지 파일 존재 등을 실제 검사한다. 확인 불가한 주장은 삭제하거나 범위를 한정한다. 마지막에 실험 성공·실패와 청소 확인, 작성 파일, 검증 결과, 남은 한계를 보고한다. 지적이 틀리면 무조건 고치지 말고 근거로 반박한다.

@@ -8,7 +8,7 @@
 
 ## 검토 범위
 
-`posts/CS/Observability/otel/`의 01–08 HTML 전체를 읽고, 인라인 SVG의 제목·설명·도형 문구와 본문·캡션을 교차 대조했다. 코드 이미지 6개는 실제 PNG도 열어 확인했다. 설치된 code-reviewer 역할, 리뷰 브리프, blog-post-pipeline과 tistory-sketch-post의 지침 및 지정 참고자료를 적용했다. 글은 수정하지 않았다.
+`posts/cs/observability/otel/`의 01–08 HTML 전체를 읽고, 인라인 SVG의 제목·설명·도형 문구와 본문·캡션을 교차 대조했다. 코드 이미지 6개는 실제 PNG도 열어 확인했다. 설치된 code-reviewer 역할, 리뷰 브리프, blog-post-pipeline과 tistory-sketch-post의 지침 및 지정 참고자료를 적용했다. 글은 수정하지 않았다.
 
 길이 자체는 결함으로 취급하지 않았다. 상단에 현재 편을 포함한 최근 최대 3편만 표시하고 전체 목록은 별도로 두지 않는 최신 요청, 원문 출처 고지의 하단 축약 작업도 결함으로 세지 않았다.
 
@@ -51,7 +51,7 @@
 실제 실행한 정적 검증:
 
 ```text
-python3 .agents/skills/tistory-sketch-post/scripts/validate_html.py posts/CS/Observability/otel/*.html
+python3 .agents/skills/tistory-sketch-post/scripts/validate_html.py posts/cs/observability/otel/*.html
 결과: 8편 모두 valid explicit HTML/SVG structure
 ```
 

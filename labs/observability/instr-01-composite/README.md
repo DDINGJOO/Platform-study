@@ -1,6 +1,6 @@
 # 계측 라이브러리 실습-1: 같은 카운터가 Prometheus와 OTLP로 동시에 나간다
 
-글: `posts/CS/Observability/instrumentation/05_실습-1 - 같은 카운터가 Prometheus와 OTLP로 동시에 나간다.html`
+글: `posts/cs/observability/instrumentation/05_실습-1 - 같은 카운터가 Prometheus와 OTLP로 동시에 나간다.html`
 
 스프링 부트 앱 하나에 Micrometer 레지스트리 두 개(Prometheus, OTLP)를 넣는다. 부트가
 `CompositeMeterRegistry` 를 만들어 주입하고, 같은 `Counter`/`Timer`/`DistributionSummary` 가

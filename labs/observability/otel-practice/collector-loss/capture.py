@@ -10,7 +10,7 @@ summary=json.loads((ROOT/'out/summary.json').read_text())
 trace=next(r['example_trace'] for r in summary['results'] if r['run']=='kill-disk')
 pane={'datasource':'tempo','queries':[{'refId':'A','datasource':{'type':'tempo','uid':'tempo'},'queryType':'traceId','query':trace}],'range':{'from':'now-1h','to':'now'}}
 url='http://localhost:27120/explore?schemaVersion=1&orgId=1&panes='+urllib.parse.quote(json.dumps({'a':pane}))
-out=ROOT.parents[3]/'posts/CS/Observability/otel-practice/images/lab-01/grafana-recovered-trace.png'
+out=ROOT.parents[3]/'posts/cs/observability/otel-practice/images/lab-01/grafana-recovered-trace.png'
 with sync_playwright() as p:
     browser=p.chromium.launch(channel='chrome',headless=True)
     page=browser.new_page(viewport={'width':1440,'height':1000},device_scale_factor=1.5)

@@ -1,0 +1,362 @@
+<!-- lead: 앱 코드를 그대로 두고 HTTP 요청 수와 함수별 CPU 사용량을 재 봤어요. 측정한 요청 수는 부하 도구가 보낸 건수와 거의 같았는데 실행 A에서 프로파일에 남은 CPU 시간은 컨테이너가 쓴 시간의 14%였어요. -->
+<!-- tags: Pyroscope, Grafana Beyla, eBPF, 플레임 그래프, 상시 프로파일링 -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">📊 메트릭 수집, 실습-4</div>
+  4편. 드롭위저드는 왜 1분·5분·15분 비율을 따로 보냈나<br>
+  5편. 수집 기술의 최전선<br>
+  실습-1. 태그 하나가 시계열을 몇 개로 늘리는지 세어 본다<br>
+  실습-2. 앱이 죽으면 pull과 push는 다르게 조용해진다<br>
+  실습-3. StatsD는 UDP 패킷을 말없이 버린다<br>
+  <b>실습-4. 코드 없이 프로파일과 지표를 얻는다</b> &larr; 지금 이 글
+</div>
+
+<p>CPU 사용률이 늘 높은 서비스가 있어요. 어느 함수에서 시간을 많이 쓰는지 보고 싶은데 앱에 지표를 남기는 코드가 없고, 코드를 고쳐 배포하려면 다른 팀 일정을 기다려야 해요. 앱 코드를 그대로 두고도 어디서 CPU를 많이 쓰는지 알아낼 수 있을까요?</p>
+
+<p><a href="https://dding-shark.tistory.com/450">5편에서 다룬 두 가지 방법</a>을 스프링 부트 앱에 써 봤어요. HTTP 요청을 세려고 앱 옆에 Grafana Beyla를 별도 컨테이너로 띄웠어요. Beyla는 eBPF를 이용해 리눅스 커널에서 작은 프로그램을 실행하고 HTTP 요청을 관찰해요. 이번 실습에서 함수별 CPU 시간을 보려면 앱을 다시 띄워야 했어요. 자바 가상 머신(JVM)이 시작할 때 Pyroscope 자바 에이전트도 함께 실행하도록 옵션을 바꿨거든요.</p>
+
+<p>에이전트는 일정한 간격으로 실행 중인 함수를 기록해요. 이 표본으로 함수마다 CPU를 얼마나 썼는지 추정한 결과가 CPU 프로파일이에요.</p>
+
+<p>그런데 같은 앱에 3분씩 두 번 부하를 줬더니 프로파일에 찍힌 CPU 시간이 한 번은 95초, 다음엔 182초였어요. 그래프를 보면 어느 함수에서 CPU를 많이 썼는지 알 수 있어요. 그럼 앱이 실제로 쓴 CPU 시간의 몇 퍼센트가 프로파일에 잡혔을까요?</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">🧭 수집한 숫자가 맞는지 이렇게 확인했어요</div>
+  &bull; Mac에서 Docker로 띄운 Beyla가 센 요청 수를 부하 도구가 보낸 건수와 비교해요. 상품 번호가 다른 요청이 어떻게 <code>/price/{sku}</code> 하나로 묶였는지도 살펴봐요.<br>
+  &bull; 같은 구간에서 앱 컨테이너가 쓴 CPU 시간과 프로파일에 찍힌 CPU 시간을 비교해요. 그래프만 봐서는 몰랐던 업로드 오류를 여기서 찾았어요.
+
+
+</div>
+
+<h2>1. 앱에 지표 라이브러리를 넣지 않고 두 도구를 붙였어요</h2>
+
+<p>앱의 <code>build.gradle</code>에 추가한 의존성은 <code style="overflow-wrap:anywhere">spring-boot-starter-webmvc</code> 하나예요. 가격을 조회하려고 <code>/price/{sku}</code>를 호출하면 상품 200개의 할인가를 계산해요. 소수점 아래까지 십진수로 계산하려고 자바의 <code>BigDecimal</code> 클래스를 썼어요.</p>
+
+<p>보고서를 만드는 <code>/report</code>에서는 2,000줄을 쓴 다음 맨 앞 200줄을 복사해 보고서 앞에 한 번 더 붙여요. 응답으로는 완성한 문자열의 길이를 돌려줘요. 오류도 세어 보려고 결제 경로인 <code>/checkout</code>에서는 10% 확률로 503을 돌려주게 했어요.</p>
+
+<p>JVM 안에서 실행하는 Pyroscope 자바 에이전트는 함수별 CPU 사용량과 메모리 할당량을 기록해요. 앱 밖에서 HTTP 요청을 세는 Beyla도 기본 설정에서는 실행 중인 JVM에 별도의 자바 에이전트를 붙여요. 이 에이전트가 없어도 요청을 셀 수 있는지는 2절에서 확인해 볼게요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+  <defs>
+    <marker id="arrZ1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+    </marker>
+  </defs>
+  <path d="M30 40 C 120 37, 220 41, 300 39 C 302 100, 301 160, 300 214 C 220 217, 120 213, 31 216 C 29 160, 30 100, 30 40 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+  <text x="44" y="64" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">☕ app 컨테이너 (JVM)</text>
+  <text x="44" y="88" font-family="Menlo, monospace" font-size="11" fill="#8a8272">의존성: spring-boot-starter-webmvc</text>
+  <path d="M46 102 C 110 100, 200 103, 284 101 C 285 120, 285 138, 284 152 C 200 154, 110 151, 47 153 C 45 138, 46 120, 46 102 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2"/>
+  <text x="56" y="124" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">Pyroscope 자바 에이전트</text>
+  <text x="56" y="143" font-family="Menlo, monospace" font-size="10" fill="#c07f18">JAVA_TOOL_OPTIONS=-javaagent:...</text>
+  <text x="44" y="180" font-family="Menlo, monospace" font-size="11" fill="#3d3a34">/price/{sku}  /report  /checkout</text>
+  <text x="44" y="200" font-family="Menlo, monospace" font-size="10" fill="#8a8272">k6 가상 사용자 10명이 매번 한 경로를 골라 요청</text>
+
+  <path d="M304 120 C 360 118, 410 120, 446 119" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrZ1)"/>
+  <text x="372" y="110" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">10초마다 JFR 업로드</text>
+  <path d="M454 92 C 520 90, 580 93, 650 91 C 652 110, 651 130, 650 148 C 580 150, 520 147, 455 149 C 453 130, 454 110, 454 92 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
+  <text x="552" y="116" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">🔥 Pyroscope</text>
+  <text x="552" y="137" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">프로파일 저장</text>
+
+  <path d="M30 246 C 120 244, 220 247, 300 245 C 302 266, 301 286, 300 306 C 220 308, 120 305, 31 307 C 29 286, 30 266, 30 246 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6"/>
+  <text x="44" y="270" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">🐝 Beyla 컨테이너</text>
+  <text x="44" y="292" font-family="Menlo, monospace" font-size="10" fill="#b3502f">privileged, pid: service:app</text>
+  <path d="M164 242 C 163 232, 165 225, 164 220" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="2 6" stroke-linecap="round" marker-end="url(#arrZ1)"/>
+  <text x="176" y="236" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#b3502f">커널에서 요청을 본다</text>
+
+  <path d="M304 276 C 360 275, 410 277, 446 276" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrZ1)"/>
+  <text x="372" y="266" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">15초마다 수집</text>
+  <path d="M454 248 C 520 246, 580 249, 650 247 C 652 266, 651 286, 650 304 C 580 306, 520 303, 455 305 C 453 286, 454 266, 454 248 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
+  <text x="552" y="272" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Prometheus</text>
+  <text x="552" y="293" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">HTTP RED 지표</text>
+
+  <path d="M552 154 C 551 180, 553 210, 552 240" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-dasharray="6 6"/>
+  <text x="540" y="202" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41">📊 Grafana가 둘 다 읽는다</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. Grafana에서 Pyroscope에 저장한 프로파일과 Prometheus가 Beyla에서 읽어 온 HTTP 지표를 함께 봐요.</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: Pyroscope 자바 에이전트</div>
+  <a href="https://grafana.com/docs/pyroscope/latest/configure-client/language-sdks/java/">JVM 실행 옵션에 <code>-javaagent</code>를 추가하면</a> 에이전트가 JVM 안에서 async-profiler를 실행해요. 기본 설정에서는 10ms마다 실행 중인 스레드의 콜스택을 기록해요. 콜스택을 보면 어떤 함수가 어떤 함수를 차례로 불렀는지 알 수 있어요. 메모리를 할당한 지점도 표본으로 뽑아서 CPU 기록과 함께 10초마다 Pyroscope 서버로 보내요.
+</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: Grafana Beyla</div>
+  Beyla는 OpenTelemetry eBPF Instrumentation(OBI)의 배포판이에요. 앱이 네트워크 작업을 커널에 요청하거나 특정 함수를 호출할 때 eBPF로 HTTP 요청을 관찰해요. 다른 서버의 함수를 원격으로 호출할 때 쓰는 gRPC 요청도 볼 수 있어요. 이때 요청이 얼마나 자주 들어오는지, 오류가 얼마나 나는지, 처리하는 데 얼마나 걸리는지 집계해요.
+</div>
+
+<p>Beyla에서 앱 프로세스를 볼 수 있도록 두 컨테이너의 프로세스 목록을 공유했어요. 컨테이너에서 어느 프로세스까지 볼 수 있는지는 PID 네임스페이스에 따라 달라져요. 이번에는 <code>pid: "service:app"</code>으로 Beyla가 앱의 PID 네임스페이스를 쓰게 했어요.</p>
+
+<p>eBPF 프로그램을 커널에 올리려고 Beyla 컨테이너에 <a href="https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities"><code>privileged</code> 권한</a>을 줬어요. 이 설정을 켜면 컨테이너가 리눅스의 모든 커널 권한(capability)을 얻고 호스트의 장치에도 접근할 수 있어요.</p>
+
+<div class="obsv-code">Spring Boot           4.1.1   (Java 21, Temurin 21.0.12)
+Pyroscope 자바 에이전트 2.9.2
+Pyroscope 서버         2.3.2
+Grafana Beyla         3.38.0
+Prometheus            3.15.0
+Grafana               13.2.3
+k6                    2.3.0   (VU 10개, 3분)
+실행 환경             Docker Desktop (리눅스 6.12 linuxkit, arm64), Apple M5 Pro</div>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/metrics-04-zero-code">실습 코드와 측정 기록</a>을 내려받아 아래 순서로 실행해요. Beyla와 k6의 요청 수를 대조하려면 부하를 주기 전에 2절에서 누적 건수를 읽는 방법부터 확인하세요. 앱이 뜬 뒤 <code>./run-load.sh</code>를 실행하면 부하 도구 k6가 가상 사용자(VU) 10명으로 3분 동안 요청을 보내요. 매번 가격 조회를 고를 확률이 40%, 보고서와 결제를 고를 확률이 각각 30%예요.</p>
+
+<div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
+cd Platform-study/labs/observability/metrics-04-zero-code
+docker compose --profile ebpf up -d --build     # ebpf 프로필이 Beyla 까지 띄운다
+./run-load.sh                                    # k6 3분 + 앱 컨테이너의 실제 CPU 초
+# Grafana: http://localhost:21400 → Explore(Pyroscope), 대시보드 "Beyla RED"</div>
+
+<p>2026년 10월 10일에 3분씩 세 번 부하를 줬어요. 위 명령대로 돌린 게 실행 A예요. B에서는 서버가 한 번에 받을 수 있는 프로파일 크기만 늘렸고 C에서는 B와 같은 한도에서 보고서 코드만 고쳤어요. 글 첫머리의 95초와 182초는 실행 A 전에 시험 삼아 두 번 부하를 줬을 때 나온 값이에요.</p>
+
+<div class="obsv-code">실행 A   Pyroscope 서버 한도 4MiB(기본값), 보고서 String.format     3절
+실행 B   서버 한도 16MiB, 보고서 String.format                      3·4절
+실행 C   서버 한도 16MiB, 보고서 StringBuilder(고친 구현)            5절</div>
+
+<h2>2. Mac에서 Beyla가 센 요청 수는 k6가 보낸 건수와 거의 같았어요</h2>
+
+<p>Docker Desktop for Mac에서는 리눅스 가상 머신 안에서 컨테이너가 돌아가요. 이 가상 머신의 커널에서 eBPF를 쓸 수 있을지 몰랐는데 첫 실행부터 Beyla 로그에 앱의 자바 프로세스가 찍혔어요.</p>
+
+<div class="obsv-code">msg="Grafana Beyla" Version=v3.38.0
+msg="instrumenting process" cmd=/opt/java/openjdk/bin/java pid=1 type=java service=shop
+msg="creating or accessing OTEL namespace in bpffs failed ..."   (경고)</div>
+
+<p>경고에 나온 bpffs는 eBPF 프로그램이나 데이터를 다른 프로세스에서도 쓸 수 있게 보관하는 파일 시스템이에요. 이번에는 이 파일 시스템을 연결할 <code>/sys/fs/bpf</code> 경로가 없었어요. 프로파일과 요청을 연결하는 기능 등은 꺼졌지만 HTTP 요청 수는 계속 집계됐어요.</p>
+
+<p>이번 가상 머신에서는 리눅스 6.12 커널을 썼고 커널의 자료형 정보(BTF)도 <code style="overflow-wrap:anywhere">/sys/kernel/btf/vmlinux</code>에 있었어요. 5편에서 본 검증기(verifier)는 커널에 올릴 프로그램을 검사해요. 다른 환경에서 실행할 때는 <a href="https://grafana.com/docs/beyla/latest/setup/">Beyla 실행 요건</a>을 먼저 확인하세요. 이번에는 앱 컨테이너를 새로 만들 때마다 PID 네임스페이스를 공유하던 Beyla도 <code>Exited (137)</code>로 종료됐어요. 그래서 앱을 바꿀 때는 <code>up -d app beyla</code>로 둘을 함께 띄웠어요.</p>
+
+<h3>초당 약 1.5만 건을 보냈을 때도 차이는 6건이었어요</h3>
+
+<p>3절의 실행 A에서는 초당 약 4천 건, 5절의 실행 C에서는 초당 약 1.5만 건을 보냈어요. 아래는 각 실행에서 3분 동안 k6가 보낸 건수와 Beyla가 센 건수를 비교한 당시 기록이에요. Beyla의 누적값을 어디서 언제 읽었는지는 기록에 남아 있지 않아요.</p>
+
+<div class="obsv-code">              k6가 보낸 요청    Beyla가 센 요청
+실행 A          726,468          726,469
+실행 C        2,769,149        2,769,143</div>
+
+<p>A에서는 Beyla가 1건 더 셌고 C에서는 약 277만 건 중 6건을 덜 셌어요. 부하를 주기 전에 명령줄에서 <code>curl</code>로 확인용 HTTP 요청을 보냈어요. A에서 1건이 더 나온 건 이 요청 때문일 수도 있어요. 두 실행 모두 왜 차이가 났는지는 확인하지 못했어요.</p>
+
+<p>오류도 의도한 만큼 나왔을까요? 앞서 시험 삼아 돌렸을 때는 <code>/checkout</code> 요청이 219,184건 들어왔고 앱은 그중 21,923건에 503으로 응답했어요. 코드에서 정한 10%에 가까워요.</p>
+
+<p>직접 비교하려면 1절의 <code>./run-load.sh</code>를 실행하기 전에 확인용 요청부터 마치세요. <code>run-load.sh</code>가 출력하는 요청 수는 k6 쪽 값이라서 Beyla가 센 건수는 Prometheus(<code>localhost:21490</code>)에서 따로 조회해요. 실습 설정에선 15초마다 지표를 읽어 와요.</p>
+
+<p>매번 컨테이너를 준비한 뒤에는 Prometheus가 지금 띄운 Beyla에서 지표를 읽어 오는지 확인하세요. 확인용 요청까지 반영되면 <code style="overflow-wrap:anywhere">http_server_request_duration_seconds_count{job="beyla"}</code>를 조회하세요. <code>job="beyla"</code>처럼 지표에 붙여서 데이터를 구분하는 이름과 값의 쌍을 라벨이라고 해요. 라벨 조합마다 누적 건수를 따로 적어 두세요. 이게 이번 실행의 시작값이에요.</p>
+<p>부하가 끝나고 마지막 요청까지 수집돼 값이 더 늘지 않으면 같은 쿼리를 다시 실행해요. 라벨이 같은 항목끼리 끝값에서 시작값을 빼고 그 차이를 더하면 돼요. 부하 중 처음 생긴 항목은 시작값을 0으로 잡아요. 도중에 Beyla가 다시 떠서 카운터가 초기화됐다면 시작값부터 새로 재세요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: RED 지표</div>
+  단위 시간당 요청 수(Rate), 오류(Errors), 처리 시간(Duration)을 묶어 RED라고 불러요. Grafana에서 Beyla RED 대시보드를 열면 요청이 늘어난 구간에서 오류와 처리 시간도 같이 늘었는지 볼 수 있어요.
+</div>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/metrics-pipeline/images/lab-04/beyla-red.png" alt="Beyla 지표로 그린 Grafana 대시보드. 위는 라우트와 상태 코드별 초당 요청 수로 17시 6분 이후 실행에서 크게 늘었고, 아래 왼쪽은 /checkout 5xx 비율이 10% 근처, 오른쪽은 p99가 5ms와 10ms 두 값에만 붙어 있다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. 왼쪽은 실행 B, 오른쪽은 5절에서 보고서 코드를 고친 뒤에 돌린 실행 C예요.</div>
+
+<p>오른쪽 아래의 p99는 요청별 처리 시간을 짧은 순서대로 나열했을 때 99% 지점에 해당하는 값이에요. 그래프를 보면 p99가 줄곧 5ms나 10ms 근처에 있어요. Beyla는 처리 시간에 따라 구간(버킷)별로 요청 수를 세요. 기본 설정에서 각 구간의 경계값은 0.005초, 0.01초, 0.025초 등이에요. <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile">Prometheus는 구간 안에서 백분위 값을 추정해요.</a> 이 화면만 보고 실제 응답 시간이 두 가지였다고 볼 수는 없어요.</p>
+
+<h3><code>{sku}</code>는 앱의 클래스 파일에서 읽어 왔어요</h3>
+
+<p>가장 의외였던 건 <code style="overflow-wrap:anywhere">http_route="/price/{sku}"</code>라는 라벨이었어요. 커널에서 본 요청에는 <code>GET /price/sku-17</code>처럼 상품 번호가 들어 있어요. 번호 자리를 <code>{sku}</code>로 표시한 경로는 컨트롤러의 <code>@GetMapping</code>에 적어 뒀는데 어떻게 지표에 똑같이 나왔을까요?</p>
+
+<p>실습 당시 살펴본 <a href="https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/tree/v0.14.0/pkg/internal/transform/route/harvest/java">OBI 0.14.0의 자바 경로 추출 코드</a>를 보면 OBI는 실행 중인 앱의 jar 파일을 열어 클래스 파일을 읽어요. jar는 자바 클래스와 리소스를 한데 묶은 파일이에요. 여기서 스프링의 <code>@GetMapping</code>처럼 요청을 어느 함수에 보낼지 표시한 애노테이션을 찾아 경로를 모아요. 자바로 웹 API를 만드는 표준인 JAX-RS의 <code>@Path</code>도 읽어요. 그런 다음 <a href="https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/tree/v0.14.0/pkg/internal/transform/route">실제 요청 경로와 대조해</a> <code>/price/sku-17</code>을 <code>/price/{sku}</code>로 묶어요. Prometheus에서는 지표 이름과 라벨 조합이 같은 값을 시간순으로 모은 게 시계열 하나예요. 상품 번호마다 라벨을 따로 붙이면 <a href="https://dding-shark.tistory.com/594">실습-1</a>에서처럼 시계열 수가 늘어나는데, 여기서는 여러 상품이 한 경로로 묶였어요.</p>
+
+<p>그런데 앱 프로세스가 열어 둔 파일 목록에 제가 넣지 않은 jar도 있었어요.</p>
+
+<div class="obsv-code">docker compose logs beyla | grep inject    →  msg="injecting OpenTelemetry eBPF instrumentation for Java process"
+docker compose exec app sh -c 'ls -l /proc/1/fd | grep jar'
+/app/zc.jar
+/pyroscope/pyroscope.jar
+/tmp/obi-java-agent.jar            ← Beyla 가 실행 중인 JVM 에 붙인 자바 에이전트</div>
+
+<p>이 앱은 JVM의 한 종류인 HotSpot에서 돌아가요. 파일 목록에서 본 <code>/tmp/obi-java-agent.jar</code>는 Beyla가 실행 중인 HotSpot에 붙인 자바 에이전트예요. OBI는 TLS로 암호화한 통신을 추적하거나 JVM 지표를 모을 때 이 에이전트를 써요. JVM이 직접 관리하는 가벼운 스레드를 가상 스레드라고 하는데, 가상 스레드에서 실행한 작업을 서로 연결할 때도 써요.</p>
+
+<p>5편에서는 암호화 라이브러리인 OpenSSL의 함수에 관찰 지점(uprobe)을 거는 방법을 살펴봤어요. 자바 자체 TLS 구현을 쓰면 OpenSSL 함수를 거치지 않아서 같은 방법으로는 해당 호출을 볼 수 없어요.</p>
+
+<p>그럼 암호화하지 않은 HTTP 요청을 셀 때도 이 에이전트가 필요할까요? Pyroscope는 그대로 두고 Beyla의 에이전트 주입을 끈 채 30초 동안 따로 쟀어요.</p>
+
+<p>이 30초 실험은 A·B·C를 마친 뒤에 따로 해 보세요. 아래 명령에는 C에서 쓴 <code>REPORT_IMPL=builder</code>가 없어서 앱을 새로 만들면 보고서 구현이 기본값인 <code>format</code>으로 돌아가요. 여기서는 요청 수와 경로 라벨만 확인해요.</p>
+
+<p>아래 첫 줄을 실행할 때는 <code>up -d</code> 뒤에 <code>--force-recreate</code>를 넣어 앱과 Beyla 컨테이너를 모두 새로 만드세요. <code>OBI_JAVAAGENT=false</code>는 Beyla에만 전달돼서 앱을 그대로 두면 이미 JVM에 붙은 에이전트가 남을 수 있어요.</p>
+
+<p>Beyla 로그에 새 자바 프로세스가 찍히면 위에서 쓴 <code style="overflow-wrap:anywhere">docker compose exec app sh -c 'ls -l /proc/1/fd | grep jar'</code>로 파일 목록을 다시 보세요. 앱과 Pyroscope의 jar는 보이고 <code style="overflow-wrap:anywhere">/tmp/obi-java-agent.jar</code>는 없는지 확인하세요. 위에서처럼 Prometheus에서 시작값을 새로 적어 둔 뒤 두 번째 줄로 부하를 줘요.</p>
+
+<div class="obsv-code">OBI_JAVAAGENT=false docker compose --profile ebpf up -d app beyla   # compose 가 OTEL_EBPF_JAVAAGENT_ENABLED 로 넘긴다
+DURATION=30s ./run-load.sh</div>
+
+<p>OBI 에이전트 jar가 없는 상태에서 Beyla가 센 요청과 k6가 보낸 요청은 각각 77,646건으로 딱 맞았어요. <code>/price/{sku}</code> 라벨도 그대로였고요. 이 앱에서는 OBI 자바 에이전트 없이도 평문 HTTP 요청의 RED 지표를 경로별로 볼 수 있었어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ Beyla가 JVM에 에이전트를 붙여도 되는지 확인하세요</div>
+  실습에서 쓴 Beyla 3.38.0은 기본 설정으로 에이전트를 붙였는데 앱 로그에는 <code style="overflow-wrap:anywhere">bootstrap classpath has been appended</code>라는 경고 한 줄만 늘었어요. 운영 환경에서는 <code style="overflow-wrap:anywhere">OTEL_EBPF_JAVAAGENT_ENABLED</code> 값을 직접 정해 두세요. <a href="https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation/security/advisories/GHSA-8gmg-3w2q-65f4">OBI 보안 공지(CVE-2026-41433)</a>를 보면 0.4.0 이상 0.8.0 미만 버전에서 자바 에이전트를 붙일 때 문제가 있었어요. 이 취약점은 0.8.0에서 고쳤어요. 실습 버전은 OBI 0.14.0 기반이라 여기에 해당하지 않았어요.
+</div>
+
+<h2>3. 업로드 오류가 14번 났고 CPU 시간은 14%만 기록됐어요</h2>
+
+<p>처음 두 번은 앱이 실제로 쓴 CPU 시간을 따로 재지 않아서 95초와 182초가 왜 그렇게 달랐는지 알 수 없어요. 실행 A부터는 프로파일과 비교하려고 앱 컨테이너의 CPU 시간도 쟀어요.</p>
+
+<p>리눅스에서 컨테이너별로 자원 사용량을 집계하는 기능이 cgroup이에요. <code>run-load.sh</code>는 부하를 주기 직전과 직후에 <code style="overflow-wrap:anywhere">/sys/fs/cgroup/cpu.stat</code>에서 누적 CPU 사용량(<code>usage_usec</code>)을 읽어요. 끝값에서 시작값을 빼고 초로 환산한 결과가 <code>app_cpu_seconds</code>예요. 1절에서 돌린 A의 출력을 볼게요.</p>
+
+<div class="obsv-code">./run-load.sh
+    http_reqs......................: 726468 4035.827389/s
+window 1791619101 1791619282  app_cpu_seconds=744.3  (4.11 cores)
+rejected_uploads=14</div>
+
+<p>3분 동안 부하를 줬는데 앱이 CPU를 약 744초나 썼어요. 여러 코어에서 일한 시간을 합쳐서 그래요. 위의 <code>window</code>에 찍힌 종료 시각에서 시작 시각을 빼면 181초가 나와요. 그동안 평균 4.1개 코어를 쓴 셈이에요.</p>
+
+<p>Grafana의 Explore에서 Pyroscope를 고르고 조회 구간을 <code>window</code>와 똑같이 맞춰 보세요. 실행 A에서 <code>shop</code>의 <code>process_cpu - cpu</code>를 조회해 보니 105.8초밖에 안 나왔어요. 컨테이너가 쓴 CPU 시간의 14%예요.</p>
+
+<p>단서는 <code>rejected_uploads</code>에 있었어요. 부하가 끝나면 <code>run-load.sh</code>가 곧바로 앱 로그를 조회해요. 부하 명령을 실행하는 데 걸린 시간에 5초를 더하고 그만큼 거슬러 올라가 로그를 읽어요. 실행 A에서는 181초에 5초를 더한 186초 동안 <code style="overflow-wrap:anywhere">Error uploading snapshot</code>이 14번 찍혔어요. 어떤 오류인지 로그를 열어 봤어요.</p>
+
+<div class="obsv-code">[ERROR] Error uploading snapshot: 422 {"code":"unknown","message":"parsing IngestInput-pprof failed
+  loadJFRFromForm failed to decompress jfr: decompressed size exceeds maximum allowed size of 4194304 bytes"}</div>
+
+<p>에이전트는 JVM에서 일어난 일을 JFR이라는 형식으로 기록해 10초마다 보내요. 이 주기대로라면 3분 동안 약 18번 보내는 셈이에요. 서버가 압축을 풀어 보니 기록 크기가 한 번에 받을 수 있는 한도인 4MiB를 넘었어요. 그래서 서버는 업로드를 거절하고 응답 코드 422를 보냈어요.</p>
+
+<p>실습에 쓴 <code>compose.yaml</code>에서 <a href="https://grafana.com/docs/pyroscope/latest/configure-server/reference-configuration-parameters/">Pyroscope 서버의 <code style="overflow-wrap:anywhere">-validation.max-profile-size-bytes</code></a>를 기본값과 같은 4MiB로 지정했어요. <a href="https://grafana.com/docs/pyroscope/latest/release-notes/v1-18/">릴리스 노트</a>에도 수집 경로별로 크기 제한을 바꾼 내역(<a href="https://github.com/grafana/pyroscope/pull/4734">#4734</a>)이 나와요. 이번 앱에서는 초당 수 GB씩 메모리를 할당했어요. 할당 표본을 뽑는 기준을 문서에서 권하는 <code>512k</code>로 잡아도 10초치 기록이 4MiB를 넘었어요.</p>
+
+<p>실행 B에서는 한도를 16MiB로 올렸어요. 새 설정으로 Pyroscope 컨테이너를 다시 만들기 위해 이번에는 서비스 이름을 따로 지정하지 않고 아래처럼 실행해요. 같은 부하를 줬더니 로그에 찍힌 업로드 오류가 0건으로 줄었어요.</p>
+
+<div class="obsv-code">PYROSCOPE_MAX_PROFILE_BYTES=16777216 docker compose --profile ebpf up -d
+PYROSCOPE_MAX_PROFILE_BYTES=16777216 ./run-load.sh</div>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+  <text x="30" y="30" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">컨테이너가 쓴 CPU 시간 중 프로파일에 기록된 비율</text>
+  <text x="30" y="78" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">A 한도 4MiB</text>
+  <path d="M170 60 C 300 58, 450 61, 640 59 C 642 72, 641 84, 640 92 C 450 94, 300 91, 171 93 C 169 84, 170 72, 170 60 Z" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="5 5"/>
+  <path d="M170 60 C 190 59, 220 61, 236 60 C 237 72, 237 84, 236 92 C 220 93, 190 92, 171 93 C 169 84, 170 72, 170 60 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4"/>
+  <text x="246" y="82" font-family="Menlo, monospace" font-size="12" fill="#b3502f">105.8초 / 744.3초 ≈ 14% (업로드 오류 14회)</text>
+
+  <text x="30" y="138" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">B 한도 16MiB</text>
+  <path d="M170 120 C 300 118, 450 121, 640 119 C 642 132, 641 144, 640 152 C 450 154, 300 151, 171 153 C 169 144, 170 132, 170 120 Z" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="5 5"/>
+  <path d="M170 120 C 300 118, 420 121, 574 119 C 575 132, 575 144, 574 152 C 420 153, 300 151, 171 153 C 169 144, 170 132, 170 120 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
+  <text x="186" y="141" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">658.0초 / 768.4초 ≈ 86%</text>
+
+  <text x="30" y="198" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">C 코드 수정 후</text>
+  <path d="M170 180 C 300 178, 450 181, 640 179 C 642 192, 641 204, 640 212 C 450 214, 300 211, 171 213 C 169 204, 170 192, 170 180 Z" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="5 5"/>
+  <path d="M170 180 C 300 178, 450 181, 626 179 C 627 192, 627 204, 626 212 C 450 213, 300 211, 171 213 C 169 204, 170 192, 170 180 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4"/>
+  <text x="186" y="201" font-family="Menlo, monospace" font-size="12" fill="#2e6b41">709.0초 / 733.6초 ≈ 97%</text>
+
+  <text x="350" y="242" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">CPU 시간이 14%만 기록된 A도 플레임 그래프 모양은 B와 비슷했다</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 3. 같은 구간의 프로파일 CPU 시간을 컨테이너가 쓴 CPU 시간으로 나눴어요.</div>
+
+<p>B에서는 768.4초 중 658.0초(86%), 5절에서 코드를 고친 C에서는 733.6초 중 709.0초(97%)가 프로파일에 남았어요. 두 번 다 로그에 업로드 오류가 없었는데 왜 B의 비율이 더 낮았는지는 확인하지 못했어요.</p>
+
+<p>그런데 A와 B의 그래프를 나란히 놓고 보면 거의 구분이 안 돼요. 호출 경로마다 CPU를 얼마나 썼는지 막대 너비로 보여 주는 플레임 그래프예요. 보고서를 만드는 함수는 <code>ReportService.render</code>예요. <code>top-frames.py</code>로 이 함수가 나오는 경로의 CPU 시간을 모두 더해 보니 프로파일에 찍힌 전체 CPU 시간의 68.0%(A), 74.2%(B)였어요.</p>
+
+<p>직접 확인할 때는 실습 README의 <code>top-frames.py</code> 예시에서 <code>now-4m</code>과 <code>now</code>를 해당 실행의 <code>window</code>에 찍힌 시작 시각과 종료 시각으로 바꾸세요. 최근 4분을 그대로 조회하면 앞서 준 부하까지 섞일 수 있어요. 출력에서 <code>total</code> 아래 <code>ReportService.render</code> 옆에 나온 비율을 보세요.</p>
+
+<p>A에서는 실제 CPU 시간의 7분의 1 정도밖에 안 잡혔는데도 두 그래프에서 보고서가 차지한 폭은 비슷했어요. <span class="obsv-mark">함수별 비율만 보면 업로드가 빠졌는지 알아차리기 어려워요.</span></p>
+
+<h2>4. 할인 계산보다 보고서 한 줄의 서식을 읽는 데 CPU를 더 썼어요</h2>
+
+<p>앱을 만들 때는 <code>/price</code>에서 <code>BigDecimal</code>로 복리 할인을 계산하는 데 CPU를 가장 많이 쓸 거라고 생각했어요. 그 줄에 주석까지 달아 뒀어요. 정말 그럴까요? 실행 B의 CPU 플레임 그래프를 열고 검색창에 <code>lab/zc</code>를 입력해 봤어요. 그러자 앱 코드에 해당하는 막대가 다른 색으로 표시됐어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 플레임 그래프 (flame graph)</div>
+  Grafana의 플레임 그래프에서 위아래로 맞닿은 두 막대를 보세요. 위쪽 함수가 아래쪽 함수를 호출한 거예요. 막대의 너비는 해당 함수와 그 아래에서 호출한 함수가 쓴 CPU 시간의 합에 비례해요. 바로 아래에 다른 막대가 없는 부분을 보면 그 함수에서 직접 쓴 시간이 얼마나 되는지 알 수 있어요.
+</div>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/metrics-pipeline/images/lab-04/cpu-flame.png" alt="Grafana의 CPU 플레임 그래프. 톰캣과 스프링 프레임 아래로 lab/zc/ReportService.formatRow가 가장 넓게 표시되고, 그 아래 String.format, Formatter.format, Formatter.parse, regex Matcher.find가 이어진다. 오른쪽에 좁게 PriceService가 보인다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 4. 보고서 한 줄을 만드는 formatRow 아래로 서식을 읽는 Formatter.parse와 java.util.regex 패키지의 함수들이 이어져요.</div>
+
+<p>할인 계산에 쓴 CPU 시간은 전체의 8.5%였어요. 앱 코드에 해당하는 막대 중 가장 넓은 건 보고서 한 줄을 만드는 <code>formatRow</code>의 막대였어요. 전체 11.0분 중 6.63분(60%)을 여기서 썼어요.</p>
+
+<p>이 함수 안에서는 무슨 일을 하느라 그렇게 오래 걸렸을까요? 아래로 따라가 보면 서식을 읽는 <code>Formatter.parse</code>가 4.01분을 차지해요. 전체 CPU 시간의 36%예요. 그 아래에는 <code>java.util.regex</code>가 보여요. 문자열에서 어떤 패턴을 찾을지 적은 식을 정규식이라고 하는데, 자바에서는 이 패키지로 정규식을 처리해요.</p>
+
+<p>그림에서 본 60%는 한 호출 경로의 값이에요. <code>top-frames.py</code>로 다른 경로까지 합치면 <code>formatRow</code>의 비중은 66.5%로 늘어요. 보고서 한 줄을 만드는 코드는 이래요.</p>
+
+<div class="obsv-code">String.format("%08d|%-20s|%12.2f|%s%n", i, "item-" + i, i * 1.5, "x".repeat(64))</div>
+
+<p><a href="https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/util/Formatter.java">JDK 21의 <code>Formatter.parse</code> 소스</a>를 보면 <code>%</code> 바로 뒤에 <code>s</code>나 <code>d</code>가 오면 곧바로 처리해요. 그런데 <code>%08d</code>, <code>%-20s</code>, <code>%12.2f</code>처럼 자릿수나 정렬 방식까지 지정하면 정규식 <code style="overflow-wrap:anywhere">FORMAT_SPECIFIER_PATTERN</code>으로 서식을 읽어요. 한 줄에 세 번씩 2,000줄이니 보고서 하나를 만들 때마다 정규식으로 서식을 6,000번 검사한 셈이에요.</p>
+
+<p>메모리는 어디서 많이 할당했을까요? 같은 시간대에 프로파일 종류를 <code style="overflow-wrap:anywhere">memory - alloc_in_new_tlab_bytes</code>로 바꿔 보면 막대 폭이 할당한 바이트 수를 나타내요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/metrics-pipeline/images/lab-04/alloc-flame.png" alt="Grafana의 할당 플레임 그래프. ReportService.render 아래가 두 갈래로 나뉘어 왼쪽은 StringConcatHelper.newArray, 오른쪽은 formatRow와 String.format이다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 5. 맨 앞 200줄을 이어 붙이는 데 전체 할당량의 3분의 1가량을 썼어요.</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: TLAB 할당 샘플</div>
+  JVM은 스레드마다 객체를 만들 때 쓸 작은 메모리 공간(TLAB)을 따로 줘요. 에이전트는 새 TLAB을 받거나 그 바깥에 큰 객체를 할당할 때 표본을 뽑아요. 그래프의 바이트 수는 이 표본의 크기로 추정한 값이에요.
+</div>
+
+<p>보고서를 만들 때 전체 메모리 할당량의 87.9%를 썼어요. 한 줄씩 만드는 <code>formatRow</code>가 전체의 47.7%를 차지했는데, 눈에 띄는 곳이 또 있어요. <code>out = out + l</code>로 문자열을 잇는 부분(<code style="overflow-wrap:anywhere">StringConcatHelper.simpleConcat</code>)이 34.7%나 돼요. 맨 앞 200줄만 이렇게 붙이는데도 한 줄을 더할 때마다 그때까지 붙인 문자열을 통째로 새 배열에 복사하거든요.</p>
+
+<h2>5. 보고서 만드는 코드를 바꾸니 초당 처리량이 3.4배로 늘었어요</h2>
+
+<p>실행 C에서는 <code>REPORT_IMPL=builder</code>로 설정해 앞에서 찾은 두 곳을 함께 바꿨어요. 한 줄을 쓸 때마다 서식을 읽던 부분에서는 숫자 앞의 0과 공백을 직접 채웠어요. 문자열을 이을 때는 <code>StringBuilder</code>를 썼고요. 2,000줄을 쓰는 동안 맨 앞 200줄은 별도 <code>StringBuilder</code>에도 복사해 뒀다가 마지막에 둘을 붙였어요. 결과가 원래와 같은지는 몇 줄을 골라 비교했어요.</p>
+
+<p>서버 한도는 B처럼 16MiB로 뒀어요. 세 경로를 각각 선택할 확률도 B와 같게 설정하고 3분 동안 요청을 보냈어요. 아래 표의 첫 줄은 세 경로를 합친 처리량이고, 건당 CPU 시간과 할당량은 보고서 요청만 따로 계산한 값이에요.</p>
+
+<div class="obsv-code">PYROSCOPE_MAX_PROFILE_BYTES=16777216 REPORT_IMPL=builder docker compose --profile ebpf up -d app beyla
+REPORT_IMPL=builder PYROSCOPE_MAX_PROFILE_BYTES=16777216 ./run-load.sh
+
+                         B (String.format)     C (StringBuilder)
+k6 처리량                   4,494 req/s          15,384 req/s
+앱 CPU (cgroup, 3분)          768초                734초
+보고서 1건당 CPU            약 2.1ms              약 0.24ms
+보고서 1건당 할당(추정)      약 6.4MB              약 0.77MB
+(보고서 1건당 값 = 프로파일의 render 합계 ÷ Beyla가 센 /report 수)</div>
+
+<p>두 번 다 평균 코어 4개 남짓을 썼는데 초당 처리한 요청은 4,494건에서 15,384건으로 약 3.4배가 됐어요. 서식을 읽는 코드와 문자열을 잇는 코드를 함께 고쳐서 각각 얼마나 효과가 있었는지는 알 수 없어요.</p>
+
+<p>보고서 한 건에 쓴 CPU 시간은 약 2.1ms에서 0.24ms로 줄었어요. 다만 B에서는 마지막 몇 초 동안 들어온 요청이 Beyla 집계에서 빠졌어요. 프로파일 합계를 실제보다 적은 건수로 나눴으니 B의 건당 CPU 시간과 할당량은 조금 크게 나왔을 수 있어요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/metrics-pipeline/images/lab-04/cpu-flame-after.png" alt="고친 뒤의 CPU 플레임 그래프. ReportService.render와 appendRow는 왼쪽으로 줄었고, 오른쪽의 PriceService.quote와 BigDecimal.pow가 가장 넓은 앱 프레임이 됐다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 6. 보고서 코드를 바꾼 뒤에는 가격을 계산하는 PriceService.quote가 가장 넓게 보여요.</div>
+
+<p>프로파일에 잡힌 전체 CPU 시간에서 보고서 작성이 차지하는 비중은 28.2%로 줄었어요. 이제는 가격을 계산하는 <code>PriceService.quote</code>의 비중이 37.6%로 가장 높았어요. 그 아래 <code>BigDecimal.pow</code>의 몫은 전체의 27.1%였어요. 처음 짐작대로라면 실행 B에서 전체 CPU 시간의 8.5%를 차지한 할인 계산부터 고쳤을 거예요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 내 서비스에 붙인 뒤 확인할 것</div>
+  &bull; 같은 시간대의 컨테이너 CPU 사용량과 프로파일 합계를 비교해 보세요. 에이전트 로그에 <code style="overflow-wrap:anywhere">Error uploading snapshot</code>이 찍히면 알림을 받도록 설정해 두면 좋아요.<br>
+  &bull; 할당 기록 때문에 크기 한도를 넘었다면 서버 한도를 올릴 수 있어요. 한 번에 보낼 기록을 줄이려면 할당 표본을 뽑는 기준을 높이거나 업로드 간격(<code style="overflow-wrap:anywhere">PYROSCOPE_UPLOAD_INTERVAL</code>)을 줄이는 방법도 있어요.<br>
+  &bull; Beyla에서는 응답 시간이 주로 몰리는 구간을 더 잘게 나누고, JVM에 에이전트를 붙일지도 설정으로 정해 두세요.
+</div>
+
+<h2>6. 앱을 고치지 않고도 요청 수와 함수별 CPU 사용량을 알 수 있었어요</h2>
+
+<p>5편에서 이런 얘기를 했어요. 커널에서 HTTP 요청을 관찰해도 누가 무엇을 주문했는지는 앱에서 확인해야 해요. 이번 실습에서는 상품 번호가 제각각인 요청을 Beyla가 가격 조회로 묶어 줬어요. 앱의 클래스 파일에서 경로를 읽은 덕분이에요. 그래도 어느 사용자가 무엇을 주문했는지는 HTTP 지표에 나오지 않았어요.</p>
+
+<p>어느 함수에서 CPU를 많이 썼는지도 앱 코드에 지표를 추가하지 않고 찾았어요. 대신 JVM을 다시 띄울 때 Pyroscope 자바 에이전트를 붙였어요. 이번에는 <code style="overflow-wrap:anywhere">PYROSCOPE_PROFILER_EVENT</code>를 <code>itimer</code>로 설정했어요. JVM 안에서 실행한 async-profiler의 표본 간격은 10ms로, 5편에서 얘기한 CPU 시간 1초당 약 100번에 해당해요. B와 C에서는 에이전트와 Beyla를 둘 다 켜 뒀어요. 두 도구 때문에 CPU나 메모리를 얼마나 더 썼는지는 따로 재지 않았어요.</p>
+
+<p><a href="https://dding-shark.tistory.com/596">실습-3</a>에서는 StatsD로 보낸 패킷이 중간에 빠졌어요. 이번에는 앱 로그에 업로드 오류가 14번 찍혔어요. 오류 메시지를 보니 서버가 크기 한도를 넘은 기록을 거절했어요. 실행 A처럼 프로파일과 컨테이너의 CPU 시간이 크게 다르면 업로드 오류부터 찾아보세요. 업로드 오류가 찍히지 않은 B와 C에서도 두 값은 달랐으니 그 차이를 그대로 누락량으로 볼 수는 없어요.</p>
+
+<p>B와 C의 초당 처리량을 비교하려고 각 실행에서 3분 동안 처리한 요청 수를 실제로 걸린 시간(초)으로 나눴어요. 실행 도중에 처리량이 어떻게 달라졌는지 궁금하면 대시보드의 초당 요청 수 그래프를 보세요. 그래프의 각 시점에서 직전 1분 동안 초당 평균 몇 건을 처리했는지 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#rate">Prometheus의 <code>rate</code></a>로 계산해요. <a href="https://dding-shark.tistory.com/575">4편에서 살펴본 드롭위저드의 1분 평균 요청률</a>에는 1분이 지난 기록도 반영돼요. <a href="https://dding-shark.tistory.com/614">6편에서는 1분·5분·15분이 계산에 어떻게 쓰이고 어디서 유래했는지</a> 살펴봐요.</p>
+
+
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>Beyla가 센 HTTP 요청 수는 k6가 보낸 건수와 거의 같았어요. 그런데 실행 A에서 프로파일에 잡힌 CPU 시간은 컨테이너가 쓴 시간의 14%뿐이었어요.</b> 서버가 4MiB를 넘는 기록을 거절해도 그래프 모양은 그럴듯했어요. 어느 함수를 고칠지 정하기 전에 같은 구간의 CPU 시간부터 비교해 보세요.<br><br>
+  서버 한도를 16MiB로 올린 뒤에 보니 예상했던 할인 계산보다 보고서 한 줄의 서식을 읽는 데 CPU를 더 많이 썼어요. 서식을 매번 읽고 앞부분을 반복해서 복사하던 코드를 함께 고쳤더니 CPU 사용량은 비슷한데 초당 처리량은 3.4배로 늘었어요.
+</div>
+
+</div>

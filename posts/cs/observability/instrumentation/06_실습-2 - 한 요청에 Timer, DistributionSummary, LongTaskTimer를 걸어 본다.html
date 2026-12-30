@@ -1,0 +1,327 @@
+<!-- lead: 보고서 엔드포인트 하나에 Timer, DistributionSummary, LongTaskTimer를 걸고 Prometheus 출력을 비교했어요. 진행 중인 요청은 LongTaskTimer에만 보였어요. 부하가 끝나자마자 앱의 p99를 읽고 52초 뒤에 다시 보니 0이었어요. -->
+<!-- tags: Micrometer Timer, LongTaskTimer, DistributionSummary, histogram_quantile, publishPercentileHistogram -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">🔧 계측 라이브러리, 실습-2</div>
+  1편. Micrometer는 파사드다<br>
+  2편. 미터의 해부학<br>
+  3편. 게이지는 왜 약한 참조인가<br>
+  4편. 태그에는 왜 표준이 없는가<br>
+  실습-1. 같은 카운터가 Prometheus와 OTLP로 동시에 나간다<br>
+  <b>실습-2. 한 요청에 Timer, DistributionSummary, LongTaskTimer를 걸어 본다</b> &larr; 지금 이 글
+</div>
+
+<p>대기 시간을 20초로 설정하고 보고서 생성을 한 번 요청했어요. 5초 뒤에 보니 처리 건수(<code>count</code>)는 여전히 1이었어요. 앞서 보낸 100ms짜리 요청만 끝났거든요. 다시 보니 처리 건수는 그대로인데 진행 중인 보고서 작업의 경과 시간은 12초로 늘어 있었어요.</p>
+
+<p>아직 응답이 오지 않았다면 보고서를 만들기 시작한 지 얼마나 됐는지 어디서 확인할 수 있을까요? Micrometer에서 시간이나 건수 같은 값을 재는 도구를 미터라고 해요. <a href="https://dding-shark.tistory.com/452">2편에서 살펴본 미터 다섯 종류</a> 가운데 Timer는 요청이 끝나야 처리 시간을 기록해요. 아직 끝나지 않은 요청의 경과 시간은 <a href="https://docs.micrometer.io/micrometer/reference/concepts/long-task-timers.html">LongTaskTimer</a>로 잴 수 있어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">🧭 보고서 요청을 보내고 확인할 값</div>
+  &bull; 두 타이머에 같은 처리 시간을 기록했는데 왜 <code>/actuator/prometheus</code>에서는 타이머마다 측정값이 나오는 줄 수가 다를까요?<br>
+  &bull; 20초짜리 요청이 끝나기 전과 후에 두 미터의 건수를 비교해 봐요.<br>
+  &bull; 응답을 보낸 뒤에도 경과 시간이 계속 늘면 <code>stop()</code>을 어디서 불렀는지 살펴봐요.<br>
+  &bull; 부하가 끝나고 나서도 느린 요청이 얼마나 걸렸는지 다시 계산할 수 있을까요?
+</div>
+
+<h2>1. 보고서 한 건의 처리 시간과 행 수, 작업 중 경과 시간을 따로 재요</h2>
+
+<p><code>POST /reports?ms=N</code>을 호출하면 실습 앱은 N밀리초 동안 기다렸다가 무작위로 뽑은 행 수를 돌려줘요. 보고서를 만드는 과정을 이렇게 흉내 냈어요. 처리 시간은 Timer 두 개에 똑같이 기록하고, 행 수는 DistributionSummary로, 작업을 시작한 뒤 지금까지 흐른 시간은 LongTaskTimer로 쟀어요.</p>
+
+<p>처리 시간을 짧은 순으로 늘어놓았을 때 중간에 해당하는 값이 p50이고 99% 지점의 값이 p99예요. 이런 값을 백분위라고 해요. 백분위를 계산하는 방식에 따라 결과가 얼마나 달라지는지 비교하려고 타이머를 두 개 썼어요. 한쪽은 앱에서 p50과 p99를 계산해요. 다른 쪽은 1ms 안에 끝난 요청이 몇 건인지, 30초 안에 끝난 요청이 몇 건인지 시간 기준을 달리해 가며 세요. 이렇게 기준 시간마다 건수를 기록하는 칸을 버킷이라고 해요. Prometheus가 버킷별 건수를 수집해 두면 나중에 Prometheus의 쿼리 언어인 PromQL로 백분위를 계산할 수 있어요.</p>
+
+<div class="obsv-code">this.duration = Timer.builder("report.duration")
+        .publishPercentileHistogram()           // 버킷을 내보낸다 → PromQL 로 백분위 계산
+        .register(registry);
+this.durationPct = Timer.builder("report.duration.pct")
+        .publishPercentiles(0.5, 0.99)          // 앱이 백분위를 계산해 값으로 내보낸다
+        .register(registry);
+this.rows = DistributionSummary.builder("report.size")
+        .baseUnit("rows").register(registry);
+this.active = LongTaskTimer.builder("report.active").register(registry);
+
+@PostMapping("/reports")
+String report(@RequestParam long ms) {
+    LongTaskTimer.Sample task = active.start();     // 시작하자마자 명부에 올라간다
+    Timer.Sample sample = Timer.start();
+    try {
+        sleep(ms);
+        rows.record(ThreadLocalRandom.current().nextInt(100, 5000));
+        ...
+    } finally {
+        long nanos = sample.stop(duration);         // 끝나야 기록된다
+        durationPct.record(nanos, TimeUnit.NANOSECONDS);
+        task.stop();                                // 명부에서 지운다
+    }
+}</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: DistributionSummary</div>
+  <a href="https://docs.micrometer.io/micrometer/reference/concepts/distribution-summaries.html">DistributionSummary</a>로는 보고서 행 수나 파일 크기처럼 시간 이외의 값을 기록해요. 여기서는 <code>baseUnit</code>에 행 단위인 <code>rows</code>를 지정했어요. 보고서를 만들 때마다 <code>rows.record()</code>에 그 보고서의 행 수를 넘겨요. 이때 건수와 행 수 합계는 계속 쌓이지만 최댓값을 구할 때는 최근 일정 기간에 만든 보고서만 봐요.
+</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: LongTaskTimer</div>
+  <code>start()</code>를 부르면 진행 중인 작업 목록에 한 건이 올라가요. 지표를 읽을 때마다 목록에 남은 작업이 몇 건이고 시작한 지 얼마나 됐는지 계산해요. <code>stop()</code>을 부르면 목록에서 빠지니 끝난 작업의 처리 시간은 따로 기록해 둬야 해요.
+</div>
+
+<p><a href="https://dding-shark.tistory.com/590">실습-1</a>에서는 같은 미터라도 어디로 내보내느냐에 따라 이름과 단위가 달랐어요. Micrometer에서는 미터를 등록하고 관리하는 곳을 레지스트리라고 해요. 이번에는 Prometheus가 읽을 수 있는 형식으로 측정값을 내보내려고 Prometheus용 레지스트리에 미터를 등록했어요. Prometheus가 5초마다 앱의 <code>/actuator/prometheus</code>를 읽어 가요. 이렇게 지표를 한 번 읽어 오는 걸 스크레이프라고 해요.</p>
+
+<div class="obsv-code">Spring Boot           4.1.1   (Micrometer 1.17.1)
+Prometheus            3.15.0  (5초마다 스크레이프)
+k6                    2.3.0
+실행 환경             Docker Desktop, Apple M5 Pro</div>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/instr-02-meters">보고서 실습 코드</a>를 내려받고 README에 따라 앱과 Prometheus를 띄워요. 앱이 뜨면 100ms짜리 요청을 한 번 보내고 이름에 <code>report_</code>가 들어간 줄을 찾아보세요.</p>
+
+<div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
+cd Platform-study/labs/observability/instr-02-meters
+docker compose up -d --build
+curl -s -XPOST 'localhost:22180/reports?ms=100'
+curl -s localhost:22180/actuator/prometheus | grep report_
+# Prometheus: http://localhost:22190</div>
+
+<h2>2. 측정값만 세면 버킷을 내보낸 쪽은 72줄, 앱에서 백분위를 계산한 쪽은 5줄이에요</h2>
+
+<p>100ms를 기다리게 했더니 실제로는 약 101.50ms가 걸렸어요. 두 타이머의 <code>_sum</code>을 보면 초 단위로 똑같이 찍혀 있어요.</p>
+
+<p>HTTP 메서드나 요청 경로에 따라 측정값을 구분하려고 미터에 붙이는 이름과 값의 쌍을 태그라고 해요. 앞에서 실행한 <code>grep report_</code>로는 설명도 함께 나와요. <code># HELP</code>나 <code># TYPE</code>처럼 <code>#</code>으로 시작하는 줄은 빼고 태그 조합 하나당 측정값이 몇 줄인지 세어 보세요. 아래는 첫 요청 직후의 출력이에요. 버킷이 나오는 부분은 처음과 끝의 몇 줄만 남겼어요.</p>
+
+<div class="obsv-code"># TYPE report_duration_seconds histogram
+report_duration_seconds_bucket{le="0.001"} 0
+report_duration_seconds_bucket{le="0.001048576"} 0
+...                                              (68개 + "+Inf")
+report_duration_seconds_bucket{le="30.0"} 1
+report_duration_seconds_bucket{le="+Inf"} 1
+report_duration_seconds_count 1
+report_duration_seconds_sum 0.101498625
+report_duration_seconds_max 0.101498625
+
+# TYPE report_duration_pct_seconds summary
+report_duration_pct_seconds{quantile="0.5"} 0.100663296
+report_duration_pct_seconds{quantile="0.99"} 0.100663296
+report_duration_pct_seconds_count 1
+report_duration_pct_seconds_sum 0.101498625
+report_duration_pct_seconds_max 0.101498625
+
+# TYPE report_size_rows summary
+report_size_rows_count 1
+report_size_rows_sum 2804.0
+report_size_rows_max 2804.0
+
+# TYPE report_active_seconds summary
+report_active_seconds_count 0
+report_active_seconds_sum 0.0
+report_active_seconds_max 0.0</div>
+
+<p>두 타이머에서 <code>_count</code>는 끝난 요청 수, <code>_sum</code>은 처리 시간의 합, <code>_max</code>는 최근에 가장 오래 걸린 요청의 처리 시간이에요. 줄 수가 왜 다른지 보려면 <code>_count</code> 위에 있는 버킷과 백분위를 비교해 보세요.</p>
+
+<p><b>버킷은 경계마다 한 줄씩 나와요.</b> <code>le="0.001"</code>인 줄 끝에 0이 찍혔으니 1ms 안에 끝난 요청은 없었어요. <code>le="30.0"</code>인 줄에는 1이 찍혔어요. 30초 안에 한 건이 끝난 거예요. 경계 68개에 모든 요청을 세는 <code>+Inf</code>까지 69줄이에요. 여기에 건수와 합계, 최댓값을 더하면 72줄이고, 앱에서 백분위 두 개를 계산한 쪽은 5줄이에요.</p>
+
+<p><a href="https://docs.micrometer.io/micrometer/reference/concepts/histogram-quantiles.html">Micrometer의 히스토그램과 백분위 문서</a>에는 기본 범위가 1ms~1분이고 버킷이 73개라고 나와요. 그런데 실습에서 쓴 Micrometer 1.17.1의 <code>AbstractTimerBuilder</code>를 보니 기본 최댓값이 <code>Duration.ofSeconds(30)</code>이었어요. 실제 출력도 1ms부터 30초까지라서 30초를 넘긴 요청은 <code>+Inf</code>에만 들어가요.</p>
+
+<p><b>한 건만 기록해도 앱에서 계산한 백분위와 실측값이 달랐어요.</b> 101.50ms 한 건이면 p50과 p99도 101.50ms일 텐데 둘 다 100.66ms로 나왔어요. Micrometer는 시간을 하나하나 보관하는 대신 정해진 정밀도에 따라 구간별로 건수를 세고 그 분포에서 백분위를 추정해요. 여기서는 기본 정밀도(<code>percentilePrecision</code> 1)를 썼어요.</p>
+
+<p><b>행 수는 <code>report_size_rows</code>에서 읽어요.</b> 지금까지 보고서를 한 건만 만들었으니 <code>_count</code>는 1이고 행 수의 합계(<code>_sum</code>)와 최근 최댓값(<code>_max</code>)은 둘 다 2804예요. <code>report.size</code> 뒤에 단위가 붙은 건 <code>baseUnit("rows")</code>를 지정해서예요. 이름이 이미 <code>report.rows</code>라면 단위를 또 붙이지 않아 <code>report_rows</code>가 돼요.</p>
+
+<p><b>같은 <code>_count</code>인데 <code>report_active_seconds_count</code>는 0이에요.</b> 보고서가 완성됐으니 <span class="obsv-mark">지금 진행 중인 작업</span>은 없어요. 2편에서 본 LongTaskTimer의 active, duration, max는 여기서 각각 <code>_count</code>, <code>_sum</code>, <code>_max</code>로 나와요. 진행 중인 건수는 줄어들기도 하니 누적 건수의 초당 증가율을 구하는 <code>rate()</code>를 쓰면 안 돼요.</p>
+
+<p>이번에는 LongTaskTimer에 <code>publishPercentileHistogram</code>을 켜지 않아서 출력 형식이 <code>summary</code>였어요. <code>PrometheusMeterRegistry</code> 소스를 보니 이 옵션을 켜면 지금 진행 중인 작업을 경과 시간별로 나눠 버킷에 담아요. 작업이 끝나면 버킷에 집계된 건수도 줄어들 수 있어요. 이런 형식을 <code>gauge histogram</code>이라고 해요. 이 설정으로 직접 실행해 보진 않았어요.</p>
+
+<h2>3. 20초짜리 요청이 끝나자 진행 건수는 0으로, 완료 건수는 2로 바뀌었어요</h2>
+
+<p>앞서 보낸 100ms짜리 요청 한 건의 기록이 남아 있는 상태에서 20초짜리 요청을 보냈어요. 첫 줄 끝에 <code>&amp;</code>를 붙이면 <code>curl</code>이 백그라운드에서 실행돼서 응답을 기다리는 동안에도 같은 터미널에서 다음 명령을 실행할 수 있어요. 아래 두 줄을 함께 실행하면 요청을 보내고 5초 뒤에 지표를 읽어요. 요청을 보낸 지 12초가 됐을 때와 응답을 받은 뒤에 한 번씩 더 지표를 읽어 보세요. 이때는 두 번째 줄에서 <code>sleep 5;</code>를 빼고 실행하면 돼요. 스프링이 세는 진행 건수도 함께 보려면 처음부터 <code>grep -E</code>의 닫는 따옴표 앞에 <code>|^http_server_requests_active_seconds</code>를 붙이세요. 20초짜리 요청이 끝나면 아래 예시의 POST 요청은 진행 건수에서 빠져요.</p>
+
+<div class="obsv-code">curl -s -XPOST 'localhost:22180/reports?ms=20000' &amp;
+sleep 5; curl -s localhost:22180/actuator/prometheus | grep -E '^report_(active|duration_seconds_(count|sum|max))'</div>
+
+<div class="obsv-code">--- 5초 뒤 (15:26:34)
+report_active_seconds_count    1
+report_active_seconds_sum      5.01697967
+report_active_seconds_max      5.016983086
+report_duration_seconds_count  1             ← 앞서 보낸 100ms 요청 하나뿐
+report_duration_seconds_sum    0.101498625
+
+--- 12초 뒤 (15:26:41)
+report_active_seconds_count    1
+report_active_seconds_sum      12.03843663
+report_active_seconds_max      12.038439422
+report_duration_seconds_count  1
+
+--- 요청이 끝난 뒤 (15:26:55)
+report_active_seconds_count    0
+report_active_seconds_sum      0.0
+report_active_seconds_max      0.0           ← 20초 작업의 흔적이 남지 않는다
+report_duration_seconds_count  2
+report_duration_seconds_sum    20.102231425
+report_duration_seconds_max    20.0007328</div>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 230" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+  <defs>
+    <marker id="arrI2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+    </marker>
+  </defs>
+  <path d="M60 50 C 250 48, 450 51, 640 49" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI2)"/>
+  <text x="60" y="36" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">start()</text>
+  <text x="560" y="36" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">stop() 20초</text>
+  <path d="M60 44 C 61 50, 60 54, 61 58" fill="none" stroke="#3d3a34" stroke-width="2.4"/>
+  <path d="M580 44 C 581 50, 580 54, 581 58" fill="none" stroke="#3d3a34" stroke-width="2.4"/>
+  <path d="M190 64 C 191 80, 190 96, 191 110" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="4 5"/>
+  <text x="190" y="128" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">5초 뒤 직접 조회</text>
+  <path d="M372 64 C 373 80, 372 96, 373 110" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="4 5"/>
+  <text x="372" y="128" text-anchor="middle" font-family="Menlo, monospace" font-size="11" fill="#8a8272">12초 뒤 직접 조회</text>
+  <path d="M60 150 C 220 147, 420 152, 580 149 C 582 160, 581 170, 580 178 C 420 181, 220 176, 61 179 C 59 168, 60 158, 60 150 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.2"/>
+  <text x="320" y="170" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">LongTaskTimer로 잰 경과 시간은 약 5초에서 12초로 늘어요</text>
+  <path d="M588 196 C 610 194, 630 197, 652 195 C 654 204, 653 212, 652 218 C 630 220, 610 217, 589 219 C 587 210, 588 202, 588 196 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.2"/>
+  <text x="620" y="212" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#3d3a34">Timer +1</text>
+  <text x="300" y="214" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">요청이 끝나면 Timer의 완료 건수가 1건에서 2건으로 늘어요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 5초와 12초에 읽은 경과 시간과 요청이 끝난 뒤 늘어난 완료 건수</div>
+
+<p>12초째에도 타이머의 완료 건수는 1이었어요. 그사이 LongTaskTimer로 잰 작업 경과 시간은 5초에서 12초로 늘었어요. 응답을 받고 다시 보니 진행 건수와 경과 시간은 모두 0으로 돌아갔고 타이머의 완료 건수는 2로 늘었어요. 실습-1에서 봤듯이 이후에 요청을 더 보내지 않으면 타이머에 남은 최댓값 20초도 보존 기간이 지나면 0으로 돌아가요.</p>
+
+<h3>스프링이 집계한 진행 건수에는 요청 경로가 보이지 않았어요</h3>
+
+<p>스프링도 HTTP 요청을 받을 때 <code>http.server.requests.active</code>라는 LongTaskTimer를 시작해요. 5초 뒤에 읽은 값을 보면 보고서를 요청한 <code>POST</code> 한 건과 지표를 읽으려고 보낸 <code>GET</code> 한 건이 함께 잡혔어요. 아래에서 <code>method="POST"</code>가 붙은 줄을 찾아 요청 경로를 나타내는 <code>uri</code> 태그를 보세요.</p>
+
+<div class="obsv-code">http_server_requests_active_seconds_count{exception="none",method="POST",outcome="SUCCESS",status="200",uri="UNKNOWN"} 1
+http_server_requests_active_seconds_sum{...,method="POST",...,uri="UNKNOWN"} 5.017155086
+http_server_requests_active_seconds_count{...,method="GET",...,uri="UNKNOWN"} 1     ← 이 스크레이프 요청 자신</div>
+
+<p><code>uri="UNKNOWN"</code>이라서 이 한 건이 보고서 요청인지 구분할 수 없었어요. 스프링은 요청을 처리할 메서드인 핸들러를 고르기 전에 이 미터에 붙일 태그를 정해요. 그때는 아직 요청 경로를 어떤 패턴으로 표시할지 몰라요. 보고서를 만들기 시작한 지 얼마나 됐는지 따로 보려면 보고서 작업을 시작할 때 LongTaskTimer를 직접 걸면 돼요.</p>
+
+<h2>4. stop()을 빼먹자 응답이 끝난 세 건의 경과 시간이 계속 늘었어요</h2>
+
+<p><code>/reports/leaky</code>에서는 <code>active.start()</code>를 부르고 바로 응답해요. <code>stop()</code>을 건너뛰면 어떻게 될까요? 세 번 호출하고 30초 뒤에 진행 건수를 읽어 봤어요.</p>
+
+<div class="obsv-code">for i in 1 2 3; do curl -s -XPOST localhost:22180/reports/leaky; done
+sleep 30; curl -s localhost:22180/actuator/prometheus | grep '^report_active'
+
+report_active_seconds_count 3
+report_active_seconds_sum   90.103343706
+report_active_seconds_max   30.042878764</div>
+
+<p>세 번 다 HTTP 200 응답을 받았는데도 진행 건수는 3이었어요. 세 작업을 시작한 지 각각 약 30초가 지났어요. 경과 시간을 모두 더한 <code>_sum</code>은 약 90초, 그중 가장 긴 경과 시간을 나타내는 <code>_max</code>는 약 30초예요. 3절에서 한 건만 진행 중일 때는 두 값이 거의 같았어요. 여러 건이 겹치면 이 두 값만으로는 어느 요청의 경과 시간이 가장 긴지 알 수 없어요. 그럴 땐 요청별 로그나 한 요청이 어떤 작업을 거쳤는지 기록한 트레이스를 함께 확인하세요.</p>
+
+<p>1분쯤 더 지난 15:28:34에는 합계가 285.8초, 최댓값이 95.3초까지 늘었어요. <code>report_active_seconds_max &gt; 90</code>을 알람 조건으로 뒀다면 실제로 기다리는 요청이 없어도 앱을 재시작할 때까지 알람이 울렸을 거예요.</p>
+
+<p><code>stop()</code>을 호출했을 때와 생략했을 때 진행 건수가 어떻게 달라지는지 그래프로 비교해 봤어요. 먼저 앱과 Prometheus를 새로 띄웠어요. 이번에는 30초짜리 요청이 끝나고 15초 뒤에 <code>leaky</code>를 세 번 호출했어요.</p>
+
+<p>아래 첫 줄의 <code>docker compose down -v</code>는 이 Compose 프로젝트의 볼륨도 삭제해요. 나중에 다시 볼 그래프와 조회 결과는 먼저 저장해 두세요. 실습 전용 환경에서만 첫 줄을 실행하고 앱이 뜰 때까지 기다리세요. 나머지 명령을 차례로 실행한 뒤 Prometheus의 Graph에서 최근 3분을 조회해 보세요. 그래프는 UTC라서 06:31이 한국 시각으로 15:31이에요.</p>
+
+<div class="obsv-code">docker compose down -v &amp;&amp; docker compose up -d
+curl -s -XPOST 'localhost:22180/reports?ms=30000'          # 30초짜리 요청, 끝날 때까지 기다린다
+sleep 15
+for i in 1 2 3; do curl -s -XPOST localhost:22180/reports/leaky; done
+sleep 60
+# Prometheus http://localhost:22190 → Graph, 3m
+#   {__name__=~"report_active_seconds_count|report_duration_seconds_count"}</div>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/instrumentation/images/lab-02/ltt-vs-timer.png" alt="Prometheus 그래프. 초록색 report_active_seconds_count가 30초 동안 1이었다가 0으로 내려온 뒤 3으로 올라가 계속 유지되고, 청록색 report_duration_seconds_count는 30초 요청이 끝난 순간 0에서 1로 바뀐다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. 진행 건수가 첫 요청 뒤에는 1에서 0으로 내려갔지만 stop()을 생략한 뒤에는 3에 머물렀어요.</div>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 예외가 나도 두 타이머를 멈추도록 finally에서 stop()을 호출해요</div>
+  Timer에서 <code>stop()</code>을 빼먹으면 한 건을 덜 세고, LongTaskTimer에서 빼먹으면 끝난 작업을 계속 세요. 그래서 보고서를 만드는 코드를 <code>try</code>로 감싸고 <code>finally</code>에서 두 타이머를 멈췄어요. 비동기 작업이라면 작업이 끝날 때 호출되는 함수인 콜백에서 타이머를 멈춰요. 성공할 때와 실패할 때 모두 멈추는지 확인하세요.
+</div>
+
+<h2>5. 버킷을 남겨 두면 부하가 끝난 뒤에도 p99를 다시 구할 수 있어요</h2>
+
+<p>앞에서 보낸 요청이 섞이지 않게 4절과 같은 방법으로 앱과 Prometheus를 초기화했어요. 이번에도 볼륨을 삭제하니 필요한 결과를 먼저 저장하세요. 앱이 준비되면 부하 테스트 도구인 k6로 가상 사용자 5명이 60초 동안 보고서 요청을 보내게 해요. 실습 스크립트에서는 요청마다 98% 확률로 50~149ms, 2% 확률로 1000~1999ms 중에서 대기 시간을 뽑아요.</p>
+
+<p>아래 첫 줄을 실행하고 앱이 뜨면 다른 터미널을 하나 열어 두세요. 원래 터미널에서 두 번째 줄을 실행하면 부하 테스트가 시작돼요. k6가 끝나자마자 다른 터미널에서 <code>curl -s localhost:22180/actuator/prometheus | grep '^report_duration_pct_seconds{'</code>를 실행해 첫 조회 시각과 <code>quantile="0.99"</code>가 붙은 줄 끝의 값(p99)을 적어 두세요. 그 뒤로도 10초마다 같은 명령을 실행해 보세요. 아래 쿼리를 실행할 때는 Prometheus의 조회 시각을 앱에서 p99를 처음 읽은 시각으로 고정하세요. 그래야 같은 시점의 p99를 비교할 수 있어요.</p>
+
+<div class="obsv-code">docker compose down -v &amp;&amp; docker compose up -d
+docker compose --profile load run --rm load
+
+http_req_duration: avg=129.17ms med=101.94ms p(90)=142.3ms p(99)=1.55s max=1.99s
+http_reqs........: 2341</div>
+
+<p>부하가 끝난 직후(15:29:53)에 k6가 잰 HTTP 응답 시간과 앱 안에서 잰 보고서 처리 시간을 비교했어요. 앱에서 계산한 백분위는 <code>report_duration_pct_seconds</code>에서 읽고, 버킷으로 계산할 때는 아래 마지막 줄의 PromQL 쿼리를 실행했어요.</p>
+
+<div class="obsv-code">                                        p50        p99
+k6가 잰 응답 시간                       101.94ms   1.55s
+앱이 계산 (report_duration_pct)          102.76ms   1.676s
+버킷으로 계산 histogram_quantile [1m]    102.39ms   1.578s
+
+histogram_quantile(0.99, rate(report_duration_seconds_bucket[1m]))</div>
+
+<p>이번에 k6로 잰 p99는 1.55초였어요. 앱에서 구한 1.676초보다 버킷으로 구한 1.578초가 이 값에 더 가까웠어요. 그렇다고 버킷으로 구한 값이 더 정확하다고 볼 수는 없어요. k6는 HTTP 응답 시간을 재고 두 타이머는 컨트롤러 안에서 보고서를 만드는 시간만 재요. 앱이 최근 기록을 얼마나 오래 보관하는지, Prometheus가 언제 지표를 읽어 갔는지에 따라 계산에 들어간 요청도 다를 수 있어요.</p>
+
+<p>두 방식 모두 p99를 추정해요. 1~2초 구간에서 버킷의 경계는 1.07초, 1.43초, 1.79초로 약 0.36초 간격이었어요. 이번에 구한 p99는 이 중 1.43초와 1.79초 사이에 있었어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: histogram_quantile</div>
+  <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile">Prometheus의 histogram_quantile 함수</a>로 위와 같은 버킷에서 p99를 구할 때는 우선 경계별 누적 건수(<code>_bucket{le="..."}</code>)를 보고 99% 지점이 어느 구간에 드는지 찾아요. 그 안에서는 처리 시간이 고르게 퍼져 있다고 보고 구간 양 끝 사이에서 값을 추정해요. 이런 계산을 선형 보간이라고 해요.
+</div>
+
+<h3>부하가 끝난 직후 앱의 p99를 읽고 52초 뒤에 다시 보니 0이었어요</h3>
+
+<p>부하를 멈추고 앱이 계산한 p99를 10초마다 읽었어요. 아래는 그중 네 번의 기록이에요.</p>
+
+<div class="obsv-code">15:29:53  p50=0.102760448  p99=1.675624448   ← 부하 종료 직후
+15:30:05  p50=0.102760448  p99=1.474297856
+15:30:25  p50=0.09437184   p99=1.742733312
+15:30:45  p50=0.0          p99=0.0</div>
+
+<p>새 요청이 없는데도 p99가 1.68초에서 1.47초로 내려갔다가 1.74초로 올랐어요. 15:30:45에 다시 읽었을 때는 이미 0이었어요. 앱에서 백분위를 구할 때 최근 일정 기간의 기록만 쓰는데, 이 기간을 시간 창이라고 해요.</p>
+
+<p>실습에 쓴 Prometheus 레지스트리에서는 시간 창의 길이(<code>expiry</code>)가 기본 집계 주기(<code>step</code>)인 1분이었어요. <code>AbstractTimeWindowHistogram</code>에서는 이 1분을 3칸으로 나눠 20초마다 가장 오래된 칸을 비워요. 칸을 비울 때마다 백분위 계산에 쓰는 기록이 달라져요. 마지막 요청을 기록한 뒤 40~60초가 지나면 그 기록도 계산에서 빠져요. 부하가 끝난 직후 처음 조회한 15:29:53부터 0을 확인한 15:30:45까지는 52초예요. 정확히 언제 0으로 바뀌었는지는 이 기록만으로 알 수 없어요.</p>
+
+<p>버킷에는 경계마다 누적 건수가 남아요. Prometheus에 저장된 건수가 얼마나 늘었는지 보면 지난 구간의 p99도 구할 수 있어요. 15:31:03에 최근 1분은 초당 증가율(<code>rate</code>)로, 최근 10분은 그동안 늘어난 건수(<code>increase</code>)로 p99를 구했어요.</p>
+
+<div class="obsv-code">histogram_quantile(0.99, rate(report_duration_seconds_bucket[1m]))       → NaN   (최근 1분에 요청 없음)
+histogram_quantile(0.99, increase(report_duration_seconds_bucket[10m]))  → 1.534</div>
+
+<p>최근 1분에는 요청이 없어 p99를 구할 수 없었어요(<code>NaN</code>). 부하를 준 시간까지 포함하도록 최근 10분으로 넓히니 p99가 1.534초로 나왔어요. 첫 번째 쿼리에서 <code>rate</code>는 그대로 두고 <code>[1m]</code>만 <code>[10m]</code>으로 바꿔 보세요. 조회 시각과 기간이 같다면 <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#increase">각 버킷의 증가량을 조회 기간의 초 수로 나눈 값이 초당 증가율</a>이에요. 모든 버킷을 같은 수로 나누니 99% 지점은 달라지지 않아요.</p>
+
+<p>같은 앱을 여러 개 띄우면 실행 중인 앱 하나하나를 인스턴스라고 해요. 여러 인스턴스가 처리한 요청을 한데 모아 p99를 구할 때도 두 방식에 차이가 있어요. <a href="https://docs.micrometer.io/micrometer/reference/concepts/histogram-quantiles.html">Micrometer 문서</a>를 보면 태그가 서로 다른 요청의 백분위를 <code>publishPercentiles</code>로 각각 구한 뒤 합쳐도 전체 백분위를 구할 수 없어요(<code>non-aggregable</code>). <code>publishPercentileHistogram</code>으로 같은 경계의 버킷을 내보내면 인스턴스마다 각 버킷의 초당 증가율을 <code>rate</code>로 먼저 구해요. 그래야 도중에 인스턴스가 재시작하면서 누적 건수가 0으로 돌아간 경우도 계산에 반영할 수 있어요. <code>sum by (le)</code>로 같은 경계의 증가율을 합친 뒤 <code>histogram_quantile</code>로 전체 p99를 구해요. 인스턴스별 p99를 평균 내면 왜 전체 p99와 다를까요? 이 질문은 「집계와 분포」 시리즈의 실습에서 따로 다뤄요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 클라이언트 백분위 (client-side percentile)</div>
+  앱에서 p99를 미리 계산한 뒤 그 값에 <code>quantile="0.99"</code>라는 표시를 붙여 내보내요. 출력은 짧아지지만 이 값만 가지고 나중에 기간을 바꾸거나 다른 백분위를 구할 수는 없어요.
+</div>
+
+<p>스프링이 기본으로 기록하는 <code>http.server.requests</code>에도 같은 쿼리를 써 봤어요. 이번에는 <code>http_server_requests_seconds_bucket</code> 자체가 없어서 결과가 비어 있었어요. 이 실습 환경에서 HTTP 요청의 버킷까지 보려면 <code>management.metrics.distribution.<wbr>percentiles-histogram.<wbr>http.server.requests=true</code>로 설정해요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 알람을 걸 때와 지난 요청을 비교할 때</div>
+  &bull; <b>지금 오래 걸리는 작업을 찾을 때</b>는 LongTaskTimer의 <code>_max</code>에 알람을 걸어요. <code>_count</code>는 진행 중인 건수 그대로 읽어요.<br>
+  &bull; <b>여러 인스턴스가 처리한 요청을 합쳐 p99를 구하거나 지난 구간의 p99를 다시 계산하려면</b> 버킷을 남겨 두세요. 이번 설정에서는 타이머 하나에 태그 조합이 하나씩 늘 때마다 약 70줄이 더 생겨요.<br>
+  &bull; <b>30초 넘게 걸린 작업</b>은 <code>+Inf</code> 버킷에만 들어가서 어떤 작업이 더 오래 걸렸는지 알 수 없어요. 자동으로 만드는 버킷의 상한은 <code>maximumExpectedValue</code>로 높여요. 이 실습 코드에서 <code>serviceLevelObjectives</code>로 경계를 지정하면 <a href="https://docs.micrometer.io/micrometer/reference/concepts/histogram-quantiles.html">기존 경계는 그대로 두고 새 경계만 추가해요</a>. 필요한 경계만 직접 지정하려면 <code>publishPercentileHistogram()</code>을 빼고 <code>serviceLevelObjectives</code>를 써요.
+</div>
+
+<p>이번엔 LongTaskTimer의 <code>stop()</code>을 빠뜨렸더니 응답을 보낸 뒤에도 경과 시간이 계속 늘었어요. <a href="https://dding-shark.tistory.com/592">실습-3</a>에서는 현재 값을 읽는 미터인 게이지를 다뤄요. 게이지가 참조하던 객체가 사라지면 왜 측정값이 <code>NaN</code>이 되는지 살펴봐요. 태그 조합이 늘어날 때는 어떻게 할까요? <a href="https://dding-shark.tistory.com/593">실습-4</a>에서는 태그 값에 상한을 두고 그 한도를 넘겨 기록하지 못한 요청을 세어 봐요.</p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>20초짜리 보고서 요청이 12초째 진행 중일 때도 Timer에는 앞서 끝난 한 건만 보였어요.</b> LongTaskTimer에서는 진행 중인 한 건의 경과 시간을 볼 수 있었고, DistributionSummary에는 보고서가 완성될 때 행 수를 기록했어요. <code>stop()</code>을 빠뜨렸더니 응답을 마친 세 건도 계속 진행 중으로 잡혔어요.<br><br>
+  태그 조합 하나당 측정값만 세면 앱에서 백분위를 계산한 쪽은 5줄, 버킷을 내보낸 쪽은 72줄이에요. 부하가 끝난 직후 앱의 p99를 처음 읽고 52초 뒤에 다시 보니 이미 0이었어요. 버킷을 남긴 덕분에 나중에 최근 10분을 조회해서 p99를 다시 구할 수 있었어요.
+</div>
+
+</div>

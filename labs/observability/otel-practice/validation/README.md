@@ -28,4 +28,4 @@
 
 원시 결과를 포함한 공개 전 검사는 조직 외부 목록도 사용했다. 일반 패턴 후보 966개를 별도 감사자가 문맥과 대조했고, 로컬 시각·메트릭 소수부·합성 ID·Go 모듈·Docker 주소 등 정확한 값만 `.mask-allow`에 등록했다. 이후 기존 검사기의 스테이징 검사도 통과했다. [추가 감사](publication-mask-audit.md), [업로드·이미지 증거](publication.json).
 
-Notion 변경은 하지 않았다. 후속 Netflix 도구 및 A/A′/B 배포 시각화는 사용자의 추가 진행 요청에 따라 [후속 로드맵](../../../../posts/CS/DevOps/deployment-experiments/ROADMAP.md)으로 진행한다.
+Notion 변경은 하지 않았다. 후속 Netflix 도구 및 A/A′/B 배포 시각화는 사용자의 추가 진행 요청에 따라 [후속 로드맵](../../../../posts/cs/devops/deployment-experiments/ROADMAP.md)으로 진행한다.

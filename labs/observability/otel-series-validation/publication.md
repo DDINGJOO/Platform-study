@@ -5,14 +5,14 @@
 ## 반영 범위
 
 - 콘텐츠 커밋: `5f294263e6566d65e78993ad9d311ce86c2e148d`, origin/main 푸시 확인.
-- 대상은 `posts/CS/Observability/otel/`의 8편만이다. 카테고리는 `Observability/OpenTelemetry`다.
+- 대상은 `posts/cs/observability/otel/`의 8편만이다. 카테고리는 `Observability/OpenTelemetry`다.
 - 이미지 18개를 공개 저장소에 먼저 푸시하고 본문의 상대 PNG 참조를 실제 jsDelivr 주소로 바꿨다. 실험 자료 링크 7개도 공개 GitHub 주소로 연결했다.
 - 기존 업로더로 1~8편을 순서대로 저장했다. 글 ID는 각각 681~688이며 [1편](https://dding-shark.tistory.com/681)과 [8편](https://dding-shark.tistory.com/688)에서 확인할 수 있다.
 
 ```sh
 caffeinate -is /Users/dding/.local/share/tistory-uploader/venv/bin/python -u \
   .claude/skills/tistory-sketch-post/assets/tistory-upload.py sync \
-  --only posts/CS/Observability/otel/ --limit 8 --visibility private
+  --only posts/cs/observability/otel/ --limit 8 --visibility private
 ```
 
 8편 모두 저장 직후 비공개·태그·본문 길이·SVG 검증에 통과했고 sync는 종료 코드 0으로 끝났다. 이후 사용자가 직접 공개로 전환했다고 확인했다. 공개 전환 후 검증은 읽기 전용이며 글을 다시 저장하거나 공개 범위를 변경하지 않았다.

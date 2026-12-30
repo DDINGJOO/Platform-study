@@ -12,7 +12,7 @@
 
 - 심각도: **LOW**
 - 확신도: **높음**
-- 위치: `posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:90` 및 같은 글의 `DefaultSynchronousMetricStorage.create()` 설명 문단.
+- 위치: `posts/cs/observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:90` 및 같은 글의 `DefaultSynchronousMetricStorage.create()` 설명 문단.
 - 현재 문구: “Java에서는 도구 종류별 temporality와 기본 aggregation의 선택에도 관여합니다.” 이어서 “cumulative 저장소와 delta 저장소 중 하나를 만듭니다.”라고 설명한다.
 - 문제: 시간 집계 방식의 용어 박스는 5장(현재 157행)에 있다. 독자는 그 정의를 만나기 전에 3장의 Reader별 상태, 4장의 delta 수집 후 전송 실패까지 이해해야 한다. Metrics를 처음 읽는 독자라면 누적·구간의 차이를 모른 채 Reader의 중요한 선택과 유실 조건을 따라가게 된다. 뒤의 숫자 표와 설명은 충분하므로 절 재배치는 필요하지 않다.
 - 근거: [OTel Metrics 데이터 모델의 Temporality](https://opentelemetry.io/docs/specs/otel/metrics/data-model/#temporality)는 값이 나타내는 시간 구간을 구별한다. 현재 원고도 5장에서 이 정의를 정확하게 설명하지만 첫 사용보다 뒤에 놓여 있다.
@@ -22,7 +22,7 @@
 
 - 심각도: **LOW**
 - 확신도: **높음**
-- 위치: `posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:228` 및 233행.
+- 위치: `posts/cs/observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:228` 및 233행.
 - 현재 문구: “p95가 필요하다면 분포 정보를 어떤 형태로 보관할지부터 정해야 해요.” 이어서 “두 p95의 평균은 전체 서비스 p95가 아닙니다.”라고 설명한다.
 - 문제: Histogram 자체의 정의와 두 인스턴스의 분포를 합쳐야 하는 이유는 있지만 p95의 뜻이 없다. 평균과 다른 통계를 처음 접하는 독자는 `95`가 비율인지 지연 시간 값인지부터 불명확해, 바로 뒤의 ‘평균을 내면 안 된다’는 반례를 이해하기 어렵다. 앞 네 편에도 p95 정의는 없어서 시리즈를 순서대로 읽어도 보완되지 않는다.
 - 근거: [Prometheus Histogram·summary 문서](https://prometheus.io/docs/practices/histograms/#quantiles)는 0.95 quantile을 95번째 백분위수로 다루며 개별 인스턴스의 quantile을 합치는 문제를 설명한다. 원고의 기술적 결론을 바꾸자는 지적이 아니라 이 결론의 전제를 처음 한 번 설명하자는 지적이다.

@@ -9,8 +9,8 @@
 
 상태는 저장소의 두 파일이 전부다.
   posts/<카테고리>/<시리즈>/NN_제목.html
-                         카테고리는 경로에서 나온다: 시리즈 폴더의 부모 경로가 곧 블로그 카테고리
-                         (posts/Work/IaC/iac-log/ -> Work/IaC). posts/_archive/ 아래는 올리지 않는다.
+                         posts/archive/ 아래는 올리지 않는다. 이전 보관 폴더도 같은 방식으로 제외한다.
+                         카테고리는 시리즈의 category를 우선하고 생략하면 시리즈 부모 경로를 쓴다.
   tistory-series.json    시리즈 폴더 -> 제목 접두어·titles(파일명 -> 제목 덮어쓰기)·tags(시리즈 공통 태그).
                          글마다 더할 태그는 HTML 첫머리 `<!-- tags: a, b -->`. 합쳐서 10개까지
                          제목 = "접두어 " + 파일명(번호_ 뒤). 파일명을 못 바꿀 때 titles 로 고친다
@@ -94,11 +94,11 @@ def tags_of(path, series, html=None):
 
 
 def archived(path):
-    return path.relative_to(SRC).parts[0] == "_archive"
+    return path.relative_to(SRC).parts[0] in {"archive", "_archive"}
 
 
 def category_of(path, series):
-    """시리즈 폴더의 부모 경로 = 블로그 카테고리. 경로와 카테고리를 두 곳에 적지 않기 위해서다."""
+    """폴더 표기와 티스토리 표시명이 다르면 시리즈에 지정한 카테고리를 쓴다."""
     return series.get(rel(path.parent), {}).get("category") or path.parent.parent.relative_to(SRC).as_posix()
 
 

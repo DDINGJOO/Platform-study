@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
 OUT = ROOT / 'out'
 if OUT.exists():
-    image_dir = ROOT.parents[3] / 'posts/CS/DevOps/deployment-experiments/images/lab-02'
+    image_dir = ROOT.parents[3] / 'posts/cs/devops/deployment-experiments/images/lab-02'
     old_images = list(image_dir.glob('*.png'))
     if old_images:
         (OUT / 'screenshots').mkdir(exist_ok=True)

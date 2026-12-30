@@ -42,7 +42,7 @@ python3 labs/devops/k8s-study/calico-51-56/52/analyze-pcap.py
 
 ## 캡처 이미지
 
-`posts/CS/DevOps/k8s-study/images/calico-52/capture-summary.png`는 `capture-summary.txt`를 term-shot.py의 `--from`으로 렌더링한 이미지다. 창을 직접 촬영한 것이 아니다. 원문은 실제 pcap 분석 결과이며 이미지 속 숫자를 바꾸지 않았다. 생성 시각은 23:36 KST이고 패킷 관측 시각 23:34와 구분한다.
+`posts/cs/devops/k8s-study/images/calico-52/capture-summary.png`는 `capture-summary.txt`를 term-shot.py의 `--from`으로 렌더링한 이미지다. 창을 직접 촬영한 것이 아니다. 원문은 실제 pcap 분석 결과이며 이미지 속 숫자를 바꾸지 않았다. 생성 시각은 23:36 KST이고 패킷 관측 시각 23:34와 구분한다.
 
 ```bash
 ~/.local/share/tistory-uploader/venv/bin/python \
@@ -51,7 +51,7 @@ python3 labs/devops/k8s-study/calico-51-56/52/analyze-pcap.py
   --cmd 'python3 labs/devops/k8s-study/calico-51-56/52/analyze-pcap.py' \
   --source labs/devops/k8s-study/calico-51-56/52/analysis.json \
   --title 'Calico IPIP: eight capture points' \
-  -o posts/CS/DevOps/k8s-study/images/calico-52/capture-summary.png
+  -o posts/cs/devops/k8s-study/images/calico-52/capture-summary.png
 ```
 
 스크린샷 텍스트에는 IP·긴 시퀀스 번호를 넣지 않아 term-shot 기본 마스킹을 통과했다. 본문의 개인 실습 IP, TCP sequence와 timestamp 옵션 숫자는 자동 검사상 오탐 후보이며 별도 파일에 판정 이유를 남겼다. 회사 자원·토큰·Secret·kubeconfig를 수집하지 않았다.

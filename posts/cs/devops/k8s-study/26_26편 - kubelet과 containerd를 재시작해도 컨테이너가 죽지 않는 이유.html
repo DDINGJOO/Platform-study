@@ -1,0 +1,687 @@
+<!-- ============================================================
+  k8s 스터디 26편: kubelet과 containerd를 재시작해도 컨테이너가 죽지 않는 이유
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: 노드에서 containerd와 kubelet을 재시작하면 돌던 컨테이너도 같이 죽을까요? 직접 해 보니 nginx 프로세스 번호도 curl 응답 200도 그대로였어요. pstree와 공식 문서로 그 이유를 찾아보고 버전을 올릴 때는 무엇이 다른지 정리했어요. -->
+<!-- tags: containerd 재시작, kubelet 재시작, containerd-shim, OCI runc, 컨테이너 런타임 구조, 미러 파드, dockershim -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 이 글의 그림: a = 그림 1, b = 그림 4, c = 그림 5, d = 그림 8 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s26a-req { animation: k8s26a-req 16s linear infinite; }
+  .k8s26a-bun { animation: k8s26a-bun 16s linear infinite; }
+  .k8s26a-ker { animation: k8s26a-ker 16s linear infinite; }
+  .k8s26b-a1 { animation: k8s26b-a1 16s linear infinite; }
+  .k8s26b-a2 { animation: k8s26b-a2 16s linear infinite; }
+  .k8s26b-l1 { animation: k8s26b-l1 16s linear infinite; }
+  .k8s26b-l1b { animation: k8s26b-l1b 16s linear infinite; }
+  .k8s26b-l2 { animation: k8s26b-l2 16s linear infinite; }
+  .k8s26b-a3 { animation: k8s26b-a3 16s linear infinite; }
+  .k8s26b-c1 { animation: k8s26b-c1 16s linear infinite; }
+  .k8s26b-a4 { animation: k8s26b-a4 16s linear infinite; }
+  .k8s26b-b0 { animation: k8s26b-b0 16s linear infinite; }
+  .k8s26b-b1 { animation: k8s26b-b1 16s linear infinite; }
+  .k8s26b-b2 { animation: k8s26b-b2 16s linear infinite; }
+  .k8s26b-m1 { animation: k8s26b-m1 16s linear infinite; }
+  .k8s26b-m1b { animation: k8s26b-m1b 16s linear infinite; }
+  .k8s26b-m2 { animation: k8s26b-m2 16s linear infinite; }
+  .k8s26b-b3 { animation: k8s26b-b3 16s linear infinite; }
+  .k8s26b-c2 { animation: k8s26b-c2 16s linear infinite; }
+  .k8s26b-b4 { animation: k8s26b-b4 16s linear infinite; }
+  .k8s26b-end { animation: k8s26b-end 16s linear infinite; }
+  .k8s26c-x { animation: k8s26c-x 12s linear infinite; }
+  .k8s26c-up { offset-path: path("M661 246 L627 214 L627 138 L520 93"); offset-rotate: 0deg; animation: k8s26c-up 12s linear infinite; }
+  .k8s26c-e1 { animation: k8s26c-e1 12s linear infinite; }
+  .k8s26c-e2 { animation: k8s26c-e2 12s linear infinite; }
+  .k8s26d-a1 { animation: k8s26d-a1 16s linear infinite; }
+  .k8s26d-d1 { animation: k8s26d-d1 16s linear infinite; }
+  .k8s26d-r1 { animation: k8s26d-r1 16s linear infinite; }
+  .k8s26d-a2 { animation: k8s26d-a2 16s linear infinite; }
+  .k8s26d-d2 { animation: k8s26d-d2 16s linear infinite; }
+  .k8s26d-r2 { animation: k8s26d-r2 16s linear infinite; }
+  .k8s26d-a3 { animation: k8s26d-a3 16s linear infinite; }
+  .k8s26d-d3 { animation: k8s26d-d3 16s linear infinite; }
+  .k8s26d-r3 { animation: k8s26d-r3 16s linear infinite; }
+  .k8s26d-a4 { animation: k8s26d-a4 16s linear infinite; }
+  .k8s26d-d4 { animation: k8s26d-d4 16s linear infinite; }
+  .k8s26d-r4 { animation: k8s26d-r4 16s linear infinite; }
+  .k8s26d-a5 { animation: k8s26d-a5 16s linear infinite; }
+  .k8s26d-d5 { animation: k8s26d-d5 16s linear infinite; }
+  .k8s26d-r5 { animation: k8s26d-r5 16s linear infinite; }
+  .k8s26d-new { animation: k8s26d-new 16s linear infinite; }
+  .k8s26d-txt { animation: k8s26d-txt 16s linear infinite; }
+  .k8s26d-old { animation: k8s26d-old 16s linear infinite; }
+  .k8s26d-end { animation: k8s26d-end 16s linear infinite; }
+}
+@keyframes k8s26a-req { 0%, 1% { transform: translateY(0px); opacity: 0; } 2% { transform: translateY(0px); opacity: 1; } 7% { transform: translateY(28px); opacity: 1; } 8% { transform: translateY(28px); opacity: 0; } 14% { transform: translateY(98px); opacity: 0; } 15%, 16% { transform: translateY(98px); opacity: 1; } 21% { transform: translateY(126px); opacity: 1; } 22% { transform: translateY(126px); opacity: 0; } 42% { transform: translateY(294px); opacity: 0; } 43% { transform: translateY(294px); opacity: 1; } 47% { transform: translateY(322px); opacity: 1; } 48%, 100% { transform: translateY(322px); opacity: 0; } }
+@keyframes k8s26a-bun { 0%, 28% { transform: translateY(0px); opacity: 0; } 29%, 30% { transform: translateY(0px); opacity: 1; } 35% { transform: translateY(17px); opacity: 1; } 37%, 100% { transform: translateY(17px); opacity: 0; } }
+@keyframes k8s26a-ker { 0%, 47% { opacity: .22; } 50%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-a1 { 0%, 1% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-a2 { 0%, 5% { opacity: .22; } 8%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-l1 { 0%, 1% { opacity: 0; } 4%, 15% { opacity: 1; } 18%, 100% { opacity: 0; } }
+@keyframes k8s26b-l1b { 0%, 1% { opacity: 0; } 4%, 15% { opacity: 1; } 18%, 100% { opacity: 0; } }
+@keyframes k8s26b-l2 { 0%, 5% { opacity: 0; } 8%, 15% { opacity: 1; } 18%, 100% { opacity: 0; } }
+@keyframes k8s26b-a3 { 0%, 15% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-c1 { 0%, 20% { opacity: 0; } 23%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s26b-a4 { 0%, 20% { opacity: .22; } 23%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-b0 { 0%, 26% { opacity: .22; } 29%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-b1 { 0%, 31% { opacity: .22; } 34%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-b2 { 0%, 35% { opacity: .22; } 38%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-m1 { 0%, 31% { opacity: 0; } 34%, 45% { opacity: 1; } 48%, 100% { opacity: 0; } }
+@keyframes k8s26b-m1b { 0%, 31% { opacity: 0; } 34%, 45% { opacity: 1; } 48%, 100% { opacity: 0; } }
+@keyframes k8s26b-m2 { 0%, 35% { opacity: 0; } 38%, 45% { opacity: 1; } 48%, 100% { opacity: 0; } }
+@keyframes k8s26b-b3 { 0%, 45% { opacity: .22; } 48%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-c2 { 0%, 50% { opacity: 0; } 53%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s26b-b4 { 0%, 50% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26b-end { 0%, 56% { opacity: .22; } 59%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26c-x { 0%, 29% { opacity: 0; } 32%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s26c-up { 0%, 34% { offset-distance: 0%; opacity: 0; } 35%, 36% { offset-distance: 0%; opacity: 1; } 41% { offset-distance: 19.6%; opacity: 1; } 42% { offset-distance: 19.6%; opacity: 0; } 43% { offset-distance: 51.4%; opacity: 0; } 44%, 45% { offset-distance: 51.4%; opacity: 1; } 51% { offset-distance: 100%; opacity: 1; } 54%, 100% { offset-distance: 100%; opacity: 0; } }
+@keyframes k8s26c-e1 { 0%, 40% { opacity: .22; } 43%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26c-e2 { 0%, 50% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-a1 { 0%, 1% { opacity: .22; } 3%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-d1 { 0%, 2% { transform: translateX(0px); opacity: 0; } 3% { transform: translateX(0px); opacity: 1; } 6% { transform: translateX(36px); opacity: 1; } 7%, 100% { transform: translateX(36px); opacity: 0; } }
+@keyframes k8s26d-r1 { 0%, 6% { opacity: .22; } 8%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-a2 { 0%, 11% { opacity: .22; } 13%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-d2 { 0%, 12% { transform: translateX(0px); opacity: 0; } 13% { transform: translateX(0px); opacity: 1; } 16% { transform: translateX(36px); opacity: 1; } 17%, 100% { transform: translateX(36px); opacity: 0; } }
+@keyframes k8s26d-r2 { 0%, 16% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-a3 { 0%, 21% { opacity: .22; } 23%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-d3 { 0%, 22% { transform: translateX(0px); opacity: 0; } 23% { transform: translateX(0px); opacity: 1; } 26% { transform: translateX(36px); opacity: 1; } 27%, 100% { transform: translateX(36px); opacity: 0; } }
+@keyframes k8s26d-r3 { 0%, 26% { opacity: .22; } 28%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-a4 { 0%, 31% { opacity: .22; } 33%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-d4 { 0%, 32% { transform: translateX(0px); opacity: 0; } 33% { transform: translateX(0px); opacity: 1; } 36% { transform: translateX(36px); opacity: 1; } 37%, 100% { transform: translateX(36px); opacity: 0; } }
+@keyframes k8s26d-r4 { 0%, 36% { opacity: .22; } 38%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-a5 { 0%, 41% { opacity: .22; } 43%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-d5 { 0%, 42% { transform: translateX(0px); opacity: 0; } 43% { transform: translateX(0px); opacity: 1; } 46% { transform: translateX(36px); opacity: 1; } 47%, 100% { transform: translateX(36px); opacity: 0; } }
+@keyframes k8s26d-r5 { 0%, 51% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s26d-new { 0%, 50% { opacity: 0; } 53%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s26d-txt { 0%, 46% { opacity: 1; } 48%, 50% { opacity: .15; } 53%, 100% { opacity: 1; } }
+@keyframes k8s26d-old { 0%, 46% { opacity: 1; } 48%, 96% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes k8s26d-end { 0%, 56% { opacity: .22; } 59%, 96% { opacity: 1; } 100% { opacity: .22; } }
+</style>
+
+<div class="obsv-wrap" style="overflow-wrap:anywhere">
+
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 26편</div>
+  21편. 컨트롤 플레인은 왜 3대 이상이고 워커 노드 수에는 왜 정답이 없을까<br>
+  22편. etcd를 직접 열어 보면 쿠버네티스 객체와 Secret은 어떻게 저장돼 있을까<br>
+  23편. 스케줄러는 필터와 스코어로 노드를 어떻게 고를까<br>
+  24편. 온프레미스 클러스터에서 LoadBalancer 서비스가 pending에 멈추는 이유<br>
+  25편. 노드가 죽으면 쿠버네티스는 몇 초 만에 알아채고 파드를 옮길까<br>
+  <b>26편. kubelet과 containerd를 재시작해도 컨테이너가 죽지 않는 이유</b> &larr; 지금 이 글
+</div>
+
+<p>worker1에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">systemctl restart containerd</code>를 실행하고 6초 뒤에 kubelet도 재시작했어요. 두 프로그램의 프로세스 번호(PID)는 바뀌었는데 이미 실행 중이던 nginx의 PID는 그대로였어요. myweb 파드 두 개에서 컨테이너가 다시 시작된 횟수(RESTARTS)도 마지막에 보니 둘 다 0이었고요.</p>
+<p>노드에서 파드를 관리하는 kubelet은 컨테이너를 만들 때 containerd 같은 컨테이너 런타임에 요청을 보내요. 그럼 컨테이너가 뜬 뒤에도 두 프로그램이 계속 실행 중이어야 할까요? 마스터에서 컨테이너의 부모 프로세스를 찾아보니 shim이었어요. containerd가 띄운 shim은 컨테이너가 시작된 뒤에도 남아서 컨테이너를 관리해요.</p>
+<p>서비스를 재시작할 때는 리눅스에서 서비스를 관리하는 systemd가 어떤 프로세스까지 종료하는지도 봐야 해요. systemd가 containerd 본체만 종료하면 shim과 nginx는 계속 돌 수 있어요. 종료 범위를 정하는 KillMode 값은 당시 worker1에서 따로 기록하지 않았어요.</p>
+<p>1편에서 봤듯이 kubelet과 containerd도 systemd가 띄워요. 이번에는 컨테이너를 만들어 달라는 요청이 어디까지 가는지 따라가 보고, 실행이 끝난 프로그램과 부모로 남은 프로그램을 구분해 볼게요. 실습하던 날 적어 둔 메모도 세 개 있었어요. "OCI가 뭐의 약자야?", "마스터 들어가서 pstree 쳐 보는 것도 중요할 듯", "워커 노드 구성 요소 중에 kubelet도 있대"였어요.</p>
+<p>1~7편에서 만든 Lima 가상 머신(VM) 4대에 쿠버네티스 v1.37.2, containerd 2.4.1, runc 1.5.2를 썼어요. 실습 저장소의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">labs/devops/k8s-study/out/</code>에서 이름이 26으로 시작하는 스크립트와 당시 출력을 함께 볼 수 있어요. 재시작을 직접 따라 해 보려면 4절에서 worker1에 어떤 파드가 떠 있었는지부터 확인하세요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; OCI는 무엇의 약자이고 노드의 어디에서 보일까?<br>
+&middot; kubelet이 컨테이너를 만들어 달라고 하면 그 요청은 어디를 거칠까?<br>
+&middot; pstree로 보면 컨테이너의 부모 프로세스는 누구일까?<br>
+&middot; containerd와 kubelet을 재시작하는 동안 컨테이너는 어떻게 됐을까?<br>
+&middot; kubelet은 어떤 설정으로 돌고 어떤 포트를 열어 둘까?<br>
+&middot; kubectl로 kube-scheduler 파드를 지우면 무엇이 지워질까?<br>
+&middot; 버전을 올릴 때도 재시작할 때처럼 안심해도 될까?</p>
+
+<h2>1. OCI 표준은 nginx 이미지와 runc 실행 설정에서 볼 수 있어요</h2>
+
+<p>worker1에서 nginx 이미지의 형식과 컨테이너를 실행하는 도구인 runc의 버전 정보를 확인해 봤어요. 두 곳에서 서로 다른 OCI 표준을 볼 수 있었어요. <a href="https://opencontainers.org/about/overview/">OCI(Open Container Initiative)</a>는 컨테이너 표준을 정하려고 2015년 6월 22일에 Docker와 CoreOS 등이 리눅스 재단 아래에 만든 프로젝트예요. 그때 Docker가 컨테이너 형식과 함께 기증한 runC가 지금의 <a href="https://github.com/opencontainers/runc">runc</a>예요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: OCI (Open Container Initiative)</div>
+  OCI 표준은 세 가지예요. 이미지에 무엇을 어떤 형식으로 담을지는 image-spec에 나와 있어요. 파일을 추가하거나 바꾸고 지운 내역을 묶어 둔 이미지 레이어도 여기서 다뤄요. 이미지 저장소인 레지스트리에 이미지를 올리거나 거기서 내려받는 방법은 distribution-spec에 나와요. 디스크에 풀어 놓은 파일로 컨테이너를 어떻게 실행하는지는 runtime-spec에서 다뤄요.
+</div>
+<p>스펙마다 정하는 것과 worker1에서 확인한 곳을 나란히 적으면 이래요.</p>
+
+<div style="overflow-x:auto;margin:0 0 18px;">
+<table style="width:100%;border-collapse:collapse;font-size:15px;min-width:600px;">
+<thead><tr><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">스펙</th><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">정하는 것 (OCI 소개 페이지)</th><th style="border:1px solid #d8cfba;padding:6px 8px;background:#f5efe0;text-align:left;">worker1에서 보인 곳</th></tr></thead>
+<tbody>
+<tr><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">runtime-spec</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">디스크에 풀어 둔 "파일시스템 번들"을 어떻게 실행할지</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;"><code style="font-family:Menlo,monospace;font-size:14px;">runc --version</code>의 <code style="font-family:Menlo,monospace;font-size:14px;">spec: 1.3.0</code>, myweb 컨테이너의 config.json(2절)</td></tr>
+<tr><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">image-spec</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">이미지 매니페스트, 레이어, 이미지 설정의 형식</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">nginx:1.29 이미지의 mediaType <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">application/vnd.oci.image.index.v1+json</code></td></tr>
+<tr><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">distribution-spec</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">컨테이너 이미지를 배포하는 API</td><td style="border:1px solid #d8cfba;padding:6px 8px;vertical-align:top;">이번에는 따로 확인하지 않았어요</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>먼저 runtime-spec이에요. worker1에서 containerd와 runc의 버전을 확인하니 runc가 따르는 스펙 버전도 같이 나왔어요.</p>
+<div class="obsv-code">worker1$ containerd --version; runc --version
+containerd github.com/containerd/containerd/v2 v2.4.1 f2551031d7276a770f65f98c9b52e57e7dad07e8
+runc version 1.5.2
+commit: v1.5.2-0-g29dd3dc
+spec: 1.3.0
+go: go1.26.8
+libseccomp: 2.6.0</div>
+<p>&rarr; runc 1.5.2는 OCI runtime-spec 1.3.0을 따라요. <a href="https://github.com/opencontainers/runtime-spec/releases/tag/v1.3.0">runtime-spec v1.3.0</a>은 2025-11-04에 나온 릴리스예요.</p>
+<p>다음은 image-spec이에요. 이미지마다 매니페스트(그 이미지의 설정과 레이어를 가리키는 문서)가 있는데, 노드에 받아 둔 이미지 가운데 nginx, calico/node, kube-proxy, pause만 골라서 매니페스트가 어떤 형식(mediaType)인지 찍어 봤어요.</p>
+<div class="obsv-code">worker1$ sudo ctr -n k8s.io images ls     # REF와 TYPE 열만 골라 봄
+docker.io/library/nginx:1.25.1-alpine  application/vnd.docker.distribution.manifest.list.v2+json
+docker.io/library/nginx:1.29           application/vnd.oci.image.index.v1+json
+quay.io/calico/node:v3.33.0            application/vnd.docker.distribution.manifest.list.v2+json
+registry.k8s.io/kube-proxy:v1.37.2     application/vnd.docker.distribution.manifest.list.v2+json
+registry.k8s.io/pause:3.10.2           application/vnd.docker.distribution.manifest.list.v2+json</div>
+<p>&rarr; 다섯 개 가운데 nginx:1.29만 OCI 형식의 이미지 인덱스이고, 나머지 넷은 도커 형식의 매니페스트 리스트예요. 이름은 달라도 둘 다 CPU 아키텍처 등에 따라 플랫폼별로 만든 매니페스트를 한데 묶은 목록이에요.</p>
+<p>형식이 섞여 있어도 containerd는 둘 다 받아 뒀고, myweb 파드는 그중 도커 형식인 nginx:1.25.1-alpine으로 돌고 있었어요. image-spec의 <a href="https://github.com/opencontainers/image-spec/blob/v1.1.1/media-types.md#compatibility-matrix">media-types.md 호환성 표</a>에도 도커의 manifest list v2가 OCI 이미지 인덱스와 비슷한 형식으로 올라 있어요. 이 표를 보면 annotations, urls 같은 필드 몇 개는 OCI 형식에만 있어요.</p>
+
+<h3>dockershim이 빠진 뒤에도 containerd는 도커 이미지를 읽어요</h3>
+<p>"쿠버네티스 1.24에서 도커 지원이 빠졌다는데 도커로 빌드한 이미지는 어떻게 돌아요?" 이 질문에서 말하는 도커 지원이 뭔지부터 볼게요. <a href="https://kubernetes.io/blog/2022/02/17/dockershim-faq/">dockershim 제거 FAQ</a>를 보면 처음에는 kubelet이 Docker Engine만 쓰다가 여러 런타임에 같은 방식으로 요청할 수 있게 CRI라는 규약을 정했어요. Docker Engine은 이 규약을 따르지 않아서 kubelet 안에 둘을 이어 줄 코드를 임시로 뒀는데, 그게 v1.24에서 빠진 dockershim이에요.</p>
+<p>그러니까 <span class="obsv-mark">빠진 건 kubelet과 Docker Engine을 잇던 코드이고, 이미지를 읽는 일과는 상관이 없어요.</span> 앞에서 본 것처럼 도커 형식은 OCI 형식과 거의 같고, containerd는 두 형식을 모두 받아요. 같은 FAQ에도 <code style="font-family:Menlo,monospace;font-size:14px;">docker build</code>로 만든 이미지는 모든 CRI 구현에서 돌아간다고 나와 있어요(<i>"Yes, the images produced from <code style="font-family:Menlo,monospace;font-size:14px;">docker build</code> will work with all CRI implementations."</i>). 우리 노드에서도 도커 형식 매니페스트 리스트로 받은 nginx와 calico/node가 containerd 위에서 돌고 있었어요.</p>
+
+<h2>2. shim은 컨테이너를 만들 때 runc를 부르고 실행 후에도 남아요</h2>
+
+<p>nginx를 띄워 달라는 요청을 받은 containerd는 실행에 필요한 파일과 설정을 준비해요. 이걸 한 디렉터리에 모아 둔 게 OCI 번들이에요. 그러면 containerd와 runc 사이에서 요청을 받아 주는 프로세스인 shim이 runc를 불러요. runc가 번들을 읽고 컨테이너를 시작하면 그 뒤로는 shim이 컨테이너를 맡아요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 505" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="kubelet의 요청이 CRI로 containerd에, ttRPC로 shim에 가고, shim이 OCI 번들을 runc에 넘겨 컨테이너를 만들어요. OCI runtime-spec은 번들의 형식과 컨테이너를 만들고 시작하고 삭제하는 절차를 정해요">
+<defs><marker id="k26aarr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#4a7fb5" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26aarr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26aarr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M30 20 C 139 21.8, 248 17.4, 360 20.7 C 362.3 38, 360.7 57, 360.4 76 C 248 77.7, 139 74.3, 31.4 75.1 C 27.8 57, 28.4 38, 30 20 Z" fill="#eef3f9" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="195.0" y="45" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">kubelet</text>
+<text x="195.0" y="67" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">systemd 서비스 · 컨테이너를 만들어 달라고 요청해요</text>
+<g class="fm-1">
+<path d="M195 80 C 192 90, 192 104, 195 114" fill="none" stroke="#4a7fb5" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26aarr1)"/>
+<text x="209.0" y="103" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5" text-anchor="start">CRI (gRPC)</text>
+<text x="388" y="94" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#4a7fb5" text-anchor="start">CRI: 쿠버네티스가 정한 규약</text>
+<text x="388" y="112" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">unix:///run/containerd/containerd.sock</text>
+</g>
+<g class="fm-2">
+<path d="M30 118 C 139 120.4, 248 119.5, 360 117.4 C 360.7 136, 360.5 155, 360.4 174 C 248 171.9, 139 173.3, 29.1 174.0 C 31.4 155, 32.3 136, 30 118 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="195.0" y="143" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">containerd 2.4.1</text>
+<text x="195.0" y="165" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">systemd 서비스 · 이미지를 받고 번들을 준비해요</text>
+</g>
+<g class="fm-3">
+<path d="M195 178 C 192 188, 192 202, 195 212" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26aarr2)"/>
+<text x="209.0" y="201" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">ttRPC</text>
+<text x="388" y="192" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="start">shim API: containerd가 정한 규약</text>
+<text x="388" y="210" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">io.containerd.runc.v2</text>
+</g>
+<g class="fm-4">
+<path d="M30 216 C 139 214.4, 248 216.0, 360 215.0 C 360.1 234, 357.7 253, 358.8 272 C 248 270.7, 139 272.9, 29.6 271.4 C 31.1 253, 31.8 234, 30 216 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="195.0" y="241" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">containerd-shim-runc-v2</text>
+<text x="195.0" y="263" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">파드마다 하나 · 부모는 systemd (PID 1)</text>
+</g>
+<g class="fm-5">
+<path d="M195 276 C 191 286, 193 300, 195 310" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26aarr3)"/>
+<text x="209.0" y="299" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">OCI 번들</text>
+<text x="388" y="290" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="start">OCI runtime-spec: OCI가 정한 규약</text>
+<text x="388" y="308" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">config.json + rootfs</text>
+</g>
+<g class="fm-6">
+<path d="M30 314 C 139 312.4, 248 312.2, 360 314.2 C 359.3 332, 360.6 351, 360.1 370 C 248 368.2, 139 371.2, 30.6 369.2 C 32.1 351, 29.7 332, 30 314 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="195.0" y="339" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">runc 1.5.2  (spec: 1.3.0)</text>
+<text x="195.0" y="361" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">컨테이너를 시작한 뒤에는 남아 있지 않아요</text>
+<text x="388" y="341" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">shim이 runc 실행 파일을 불러요</text>
+<text x="388" y="360" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">BinaryName이 비어 있어서 기본값 runc</text>
+</g>
+<g class="fm-7">
+<path d="M195 374 C 192 385, 192 398, 195 408" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26aarr2)"/>
+<text x="209.0" y="397" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">컨테이너 만들기</text>
+</g>
+<g class="k8s26a-ker">
+<path d="M30 412 C 139 414.0, 248 410.2, 360 410.7 C 361.7 430, 360.9 449, 360.3 468 C 248 469.3, 139 469.0, 29.7 468.9 C 28.3 449, 29.3 430, 30 412 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="195.0" y="437" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">리눅스 커널</text>
+<text x="195.0" y="459" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">네임스페이스로 프로세스 격리 · cgroup으로 자원 사용 제한</text>
+</g>
+<circle class="fm-mo k8s26a-req" cx="194" cy="82" r="7" fill="#b3502f"/>
+<g class="fm-mo k8s26a-bun"><path d="M180 277 C 186 276.4, 193 277.5, 200 276.8 C 200.6 281, 199.8 286, 200.2 290 C 193 290.6, 186 289.6, 180.3 290.3 C 179.6 286, 180.4 281, 180 277 Z" fill="#dff0e2" stroke="#2e6b41" stroke-width="2.2" stroke-linejoin="round"/><path d="M183 281.5 C 187 281, 192 282, 197 281.4 M183 285.8 C 187 286.2, 190 285.4, 194 285.9" fill="none" stroke="#2e6b41" stroke-width="1.4" stroke-linecap="round"/></g>
+<g class="fm-8">
+<text x="350" y="494" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f" text-anchor="middle">OCI는 번들 형식과 컨테이너의 생성·시작·삭제 절차를 정해요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 층마다 규약을 정한 쪽이 달라요. CRI는 쿠버네티스가, shim API는 containerd가 정했고, shim이 runc에 넘기는 번들의 형식은 OCI가 정했어요.</div>
+
+<p>kubelet은 gRPC로 containerd에 요청을 보내요. 다른 프로세스에 있는 기능을 함수처럼 호출하는 방식이에요. worker1의 kubelet 설정에는 <code style="font-family:Menlo,monospace;font-size:14px;">containerRuntimeEndpoint: unix:///var/run/<wbr>containerd/<wbr>containerd.sock</code>이라고 적혀 있어요. 이 경로는 같은 노드에서 두 프로세스가 통신할 때 쓰는 유닉스 소켓을 가리켜요. kubelet은 이 소켓으로 containerd에 연결해요. worker1에서는 /var/run이 /run을 가리키는 링크라서, 경로는 달라도 그림 1에 적은 소켓과 같은 파일이에요. 쿠버네티스 1.26부터는 런타임이 v1 CRI API를 지원하지 않으면 kubelet이 노드를 등록하지 않는다고 <a href="https://kubernetes.io/docs/concepts/containers/cri/">CRI 문서</a>에 나와 있어요. 이 소켓으로 어떤 호출이 어떤 순서로 오가는지는 <a href="https://dding-shark.tistory.com/751">27편</a>에서 containerd 로그를 보면서 따라가 볼게요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: CRI (Container Runtime Interface)</div>
+  쿠버네티스 프로젝트에서 정한 규약이고, kubelet과 컨테이너 런타임은 여기에 맞춰 gRPC로 통신해요. "파드 샌드박스를 만들어라", "이미지를 받아라", "컨테이너를 시작해라" 같은 호출이 들어 있는데, 파드 샌드박스는 파드 안 컨테이너들이 함께 쓰는 실행 환경이에요. 이 규약을 지키는 런타임이면 containerd가 아니어도 kubelet과 함께 쓸 수 있어요.
+</div>
+<p>containerd도 컨테이너를 직접 띄우지는 않아요. 이미지를 받아 디스크에 펼치고 컨테이너의 루트 파일시스템과 설정을 준비한 다음 런타임을 불러요(<a href="https://github.com/containerd/containerd/blob/v2.4.1/docs/runtime-v2.md">containerd의 runtime v2 문서</a>). 여기서 런타임은 containerd가 아니라 그 밑에서 컨테이너를 실제로 만들고 멈추는 프로그램이에요. 어떤 런타임을 부를지는 containerd 설정에 적혀 있어요.</p>
+<div class="obsv-code">worker1$ containerd config dump | grep -nE 'default_runtime_name|runtime_type|BinaryName|SystemdCgroup'
+59:      default_runtime_name = 'runc'
+65:          runtime_type = 'io.containerd.runc.v2'
+81:            BinaryName = ''
+89:            SystemdCgroup = true</div>
+<p>&rarr; 기본 런타임의 이름은 runc이고 종류(runtime_type)는 io.containerd.runc.v2인데, 이 종류에 해당하는 실행 파일이 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">containerd-shim-runc-v2</code>예요(runtime v2 문서). containerd가 이 shim을 띄워서 ttRPC(gRPC에서 HTTP 부분을 덜어 낸 통신 방식)로 요청을 보내면, shim이 runc 실행 파일을 불러서 컨테이너를 만들어요. BinaryName이 비어 있으니 기본값인 <code style="font-family:Menlo,monospace;font-size:14px;">runc</code>를 써요(<a href="https://github.com/containerd/go-runc/blob/main/runc.go">go-runc의 DefaultCommand</a>). SystemdCgroup은 5절에서 다시 볼게요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 런타임 shim (containerd-shim-runc-v2)</div>
+  containerd와 runc 사이에서 컨테이너를 맡는 작은 프로세스예요. containerd의 요청을 받아 runc를 부르고, 그 뒤로는 컨테이너 프로세스의 부모로 남아 있다가 컨테이너가 끝나면 종료 상태를 회수해요. 쿠버네티스가 띄운 컨테이너는 파드 샌드박스 ID 라벨로 묶이기 때문에, 한 파드의 컨테이너는 shim 하나가 모두 맡아요(runtime v2 문서).
+</div>
+<p>shim과 runc를 왜 나눴는지도 같은 문서에 나와 있어요. containerd와 통신하는 일은 shim이 하고 컨테이너를 만드는 일은 OCI runtime-spec을 구현한 엔진이 따로 하면, 엔진을 바꾸기 쉽거든요. containerd의 <a href="https://github.com/containerd/containerd/blob/v2.4.1/docs/cri/config.md">CRI 설정 문서</a>에는 runtime_type은 io.containerd.runc.v2 그대로 두고 BinaryName만 <code style="font-family:Menlo,monospace;font-size:14px;">/usr/local/bin/crun</code>으로 바꿔서 crun이라는 다른 OCI 런타임을 쓰는 예가 나와요.</p>
+
+<h3>runc가 읽는 OCI 번들</h3>
+<p>실습용 클러스터에 연결한 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get pods -l app=myweb -o wide</code>로 worker1에 뜬 파드를 찾아요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get pod &lt;파드 이름&gt; -o yaml</code>의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">status.containerStatuses</code>에서 nginx의 containerID를 확인하고 앞의 <code style="font-family:Menlo,monospace;font-size:14px;">containerd://</code>를 떼면 디렉터리 이름이 남아요. worker1에서 관리자 권한으로 <code style="font-family:Menlo,monospace;font-size:14px;">/run/containerd/<wbr>io.containerd.runtime.v2.task/<wbr>k8s.io/<wbr>&lt;컨테이너 ID&gt;/</code>를 열어 봤어요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/26/01-oci-bundle.png" alt="worker1에서 myweb 컨테이너의 번들 디렉터리 /run/containerd/io.containerd.runtime.v2.task/k8s.io/c21c1ef2…를 ls한 화면. bootstrap.json, config.json, init.pid, log, log.json, options.json, rootfs, runtime, sandbox, work가 있고 config.json의 ociVersion = 1.3.0, process.args = ['/docker-entrypoint.sh', 'nginx', '-g', 'daemon off;'], root.path = rootfs, namespaces = pid ipc uts mount network cgroup, cgroupsPath = kubepods-besteffort-pod265764f4…slice:cri-containerd:c21c1ef2…, cpu shares 2" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. myweb 컨테이너의 디렉터리에 config.json과 rootfs가 있었어요. config.json의 ociVersion은 runc가 따르는 스펙 버전과 같은 1.3.0이에요.</div>
+<p>runc에 넘기는 이 디렉터리를 번들이라고 불러요. <a href="https://github.com/opencontainers/runtime-spec/blob/v1.3.0/bundle.md">runtime-spec의 bundle.md</a>에는 디렉터리 맨 위에 <code style="font-family:Menlo,monospace;font-size:14px;">config.json</code>이 반드시 있어야 하고, config.json의 <code style="font-family:Menlo,monospace;font-size:14px;">root.path</code>가 가리키는 곳에 컨테이너의 루트 파일시스템이 있어야 한다고 나와 있어요. 화면에 보이는 config.json과 rootfs가 이 두 가지예요. 나머지 파일(bootstrap.json, init.pid, log.json, options.json 등)은 OCI가 정한 게 아니라 containerd와 shim이 쓰는 파일이에요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: OCI 번들 (filesystem bundle)</div>
+  OCI 런타임이 컨테이너 하나를 실행하는 데 필요한 것을 모아 둔 디렉터리예요. config.json에는 어떤 명령을 실행할지, 어떤 리눅스 네임스페이스를 쓸지, 자원을 얼마나 쓸 수 있는지가 적혀 있어요. myweb 컨테이너의 루트 파일시스템은 config.json과 같은 디렉터리에 있는 rootfs에 있었어요. runc는 이 디렉터리만 보고 컨테이너를 만들어요.
+</div>
+<p>config.json에 적힌 값이 어디서 왔는지도 하나씩 확인해 봤어요.</p>
+<p>&middot; <b>ociVersion 1.3.0</b>: 이 번들이 따르는 runtime-spec 버전이에요(runtime-spec의 config.md). runc의 <code style="font-family:Menlo,monospace;font-size:14px;">spec: 1.3.0</code>과 같아요.<br>
+&middot; <b>process.args</b>: myweb Deployment에는 command와 args를 적지 않았어요. 그래서 nginx:1.25.1-alpine 이미지 설정에 있는 Entrypoint(<code style="font-family:Menlo,monospace;font-size:14px;">/docker-entrypoint.sh</code>)와 Cmd(<code style="font-family:Menlo,monospace;font-size:14px;">nginx -g daemon off;</code>)가 이어져서 들어갔어요.<br>
+&middot; <b>namespaces</b>: pid, ipc, uts, mount, network, cgroup 여섯 개를 따로 나눠요. 쿠버네티스의 네임스페이스와는 다른 리눅스 커널 기능이에요. 27편에서는 cri-demo 파드 안에서 PID가 1인 프로세스가 노드에서는 몇 번으로 보이는지 살펴봐요. 파드와 노드의 호스트 이름(hostname)도 비교해서 여섯 가지 중 pid와 uts를 확인해요.<br>
+&middot; <b>cgroupsPath</b>: cgroup은 프로세스 묶음마다 CPU와 메모리 한도를 거는 리눅스 기능이에요. 경로는 <a href="https://github.com/opencontainers/runc/blob/v1.5.2/docs/systemd.md">runc의 systemd 문서</a>에 나온 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">[slice]:[prefix]:[name]</code> 형식이고, 이 컨테이너는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubepods-besteffort-pod265764f4….slice</code> 아래의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">cri-containerd-&lt;컨테이너 ID&gt;.scope</code>라는 systemd 단위에 들어가요. myweb에는 CPU와 메모리를 얼마나 요청할지(requests), 최대 얼마까지 쓸지(limits)를 둘 다 적지 않았어요. 그래서 BestEffort 등급(27편)을 받았고 설정에 적힌 CPU 가중치(shares)는 2였어요.</p>
+<p><span class="obsv-mark">OCI runtime-spec은 번들의 형식과 <a href="https://github.com/opencontainers/runtime-spec/blob/v1.3.0/runtime.md#lifecycle">컨테이너를 만들고 시작하고 삭제하는 절차</a>를 정해요. 이 노드에서는 containerd가 실행에 필요한 파일과 설정을 준비하고 shim이 runc를 불러요.</span> runc는 번들을 읽어서 컨테이너를 만들고 시작한 뒤에는 남아 있지 않아요. 다음 절에서 볼 pstree에도 runc 프로세스는 하나도 없어요.</p>
+
+<h2>3. 마스터에서 확인한 컨테이너의 부모는 containerd-shim이었어요</h2>
+
+<p>두 번째 메모대로 마스터에 들어가서 <code style="font-family:Menlo,monospace;font-size:14px;">pstree -T</code>를 쳐 봤어요. pstree는 프로세스의 부모·자식 관계를 트리로 그려 주고, -T를 붙이면 스레드는 빼고 보여 줘요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/26/02-pstree.png" alt="k8s-master에서 pstree -T를 실행한 화면. systemd 아래에 containerd, kubelet, buildkitd, containerd-star가 따로 있고 containerd-shim 일곱 개가 각각 systemd 바로 아래에 있다. shim 아래에는 pause와 etcd, kube-proxy, runsvdir(calico 3개, bird, bird6), node_exporter, kube-apiserver, kube-scheduler, kube-controller가 하나씩 붙어 있다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 3. kubelet과 containerd 아래에는 아무것도 없고, 컨테이너는 전부 containerd-shim 아래에 있었어요.</div>
+<p>containerd와 kubelet은 systemd 바로 아래에 따로 있어요. 1편에서 본 대로 둘 다 systemd가 띄운 서비스라서 그래요. 그런데 <span class="obsv-mark">etcd나 kube-apiserver 같은 컨테이너 프로세스는 이 둘이 아니라 <code style="font-family:Menlo,monospace;font-size:14px;">containerd-shim</code> 아래에 있고, shim은 다시 systemd 바로 아래에 있어요.</span> 부모 PID(PPID)를 찍어 봐도 똑같이 나와요.</p>
+<div class="obsv-code">containerd               pid=808    부모 pid=1      (systemd)
+kubelet                  pid=1519   부모 pid=1      (systemd)
+kube-apiserver           pid=8689   부모 pid=8636   (containerd-shim)
+etcd                     pid=1801   부모 pid=1589   (containerd-shim)
+kube-scheduler           pid=9117   부모 pid=9068   (containerd-shim)
+kube-controller-manager  pid=9677   부모 pid=9612   (containerd-shim)
+kube-proxy               pid=2014   부모 pid=1906   (containerd-shim)</div>
+<p>&rarr; containerd와 kubelet의 부모는 PID 1인 systemd이고, 아래 컨테이너 프로세스 다섯 개는 부모가 모두 containerd-shim이에요.</p>
+<p>shim마다 자식이 누구인지도 뽑아 보니 shim 하나가 파드 하나를 맡고 있었어요.</p>
+<div class="obsv-code">shim(1589) etcd-k8s-master                      자식: pause(1695) etcd(1801)
+shim(1906) kube-proxy-xjg9n                     자식: pause(1931) kube-proxy(2014)
+shim(1947) calico-node-tvx2h                    자식: pause(1977) runsvdir(2402)
+shim(2966) node-exporter-47twj                  자식: pause(2992) node_exporter(3033)
+shim(8636) kube-apiserver-k8s-master            자식: pause(8661) kube-apiserver(8689)
+shim(9068) kube-scheduler-k8s-master            자식: pause(9093) kube-scheduler(9117)
+shim(9612) kube-controller-manager-k8s-master   자식: pause(9639) kube-controller(9677)</div>
+<p>&rarr; 마스터에 뜬 파드가 일곱 개인데 shim도 일곱 개였고, shim마다 pause 하나와 앱 컨테이너의 프로세스 하나가 자식으로 붙어 있었어요. calico-node만은 메인 프로세스가 runsvdir이고, 그 아래에 calico 프로세스 셋과 BIRD가 있어요(30편).</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: pause 컨테이너</div>
+  파드마다 앱 컨테이너보다 먼저 뜨는 아주 작은 컨테이너예요. containerd는 이 컨테이너로 파드 샌드박스를 만들어요(27편). 이 클러스터에서는 registry.k8s.io/pause:3.10.2 이미지를 써요.
+</div>
+<p>systemd 쪽에서 세어 봐도 개수가 맞아요. 마스터의 systemd 단위 목록에 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">cri-containerd-&lt;컨테이너 ID&gt;.scope</code>가 14개 있었는데, shim마다 pause와 앱 컨테이너가 하나씩 있고 shim이 7개니까 7 &times; 2 = 14예요. 예를 들어 etcd 컨테이너는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod5040…slice/cri-containerd-ee65….scope</code>라는 cgroup에 들어 있었어요.</p>
+<p>마스터에서 각 프로세스의 PID와 시작 시각을 함께 확인했어요. 마스터는 14:41:21에 부팅했는데, 번호가 작은 etcd(1801)와 kube-proxy(2014)는 14:41:37과 14:41:40에 떠서 그대로 돌고 있었어요. 번호가 큰 kube-apiserver(8689), kube-scheduler(9117), kube-controller-manager(9677)는 14:56~14:57에 떴어요. 이 셋은 kubelet이 노드의 파일을 읽어서 직접 띄우는 정적 파드인데, 20편에서 그 파일을 옮겼다가 되돌리는 실험을 하면서 새로 뜬 거예요.</p>
+<p>systemd 아래에 보이는 buildkitd와 containerd-star는 쿠버네티스와 상관없는 서비스예요. systemd 단위를 찾아보니 buildkit.service와 stargz-snapshotter.service였어요. containerd-star는 실행 파일 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">containerd-stargz-grpc</code>의 이름이 pstree에서 15자로 잘린 거고, kube-controller-manager가 kube-controller로 보이는 것도 같은 이유예요.</p>
+
+<h3>shim은 containerd가 띄웠는데 왜 부모가 systemd일까?</h3>
+<p>runtime v2 문서에서 containerd가 shim을 띄우는 순서를 보면 알 수 있어요. containerd가 shim 실행 파일을 start 명령으로 부르면, shim은 ttRPC 요청을 받을 새 프로세스를 하나 만들어서 그 소켓 주소를 containerd에 알려 준 뒤 끝나요. containerd가 직접 띄운 프로세스는 끝나고, 새로 만든 프로세스만 남는 거예요.</p>
+<p>리눅스에서는 부모가 먼저 끝나면 남은 프로세스의 부모가 PID 1로 바뀌어요. 다만 조상 프로세스 중에는 부모를 잃은 자손을 대신 맡겠다고 커널에 등록한 프로세스도 있어요. 이런 프로세스를 서브리퍼라고 하는데, 서브리퍼가 있으면 그중 가장 가까운 서브리퍼가 새 부모가 돼요. 이 마스터에서 확인한 shim의 부모는 PID 1인 systemd였어요.</p>
+<p>컨테이너 프로세스는 그 shim 아래에 남아요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">containerd-shim-runc-v2</code>는 서브리퍼로 등록돼 있어서, 컨테이너를 만든 runc가 끝나면 PID 1이 아니라 shim이 컨테이너 프로세스의 새 부모가 돼요. 나중에 컨테이너 프로세스가 끝났을 때 종료 상태를 회수하는 일도 shim이 해요.</p>
+<p>shim이 뜰 때와 컨테이너가 뜰 때를 나란히 그리면 그림 4와 같아요.</p>
+
+<div class="obsv-fig">
+
+<svg class="fm fm-long" viewBox="0 0 700 470" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="shim을 만든 프로세스가 먼저 끝나면 shim의 부모는 systemd가 되고, 컨테이너를 만든 runc가 먼저 끝나면 컨테이너의 부모는 shim이 돼요">
+<defs><marker id="k26darr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26darr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26darr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5a33c" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="20" y="34" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2f2c26" text-anchor="start">containerd가 shim을 띄울 때</text>
+<path d="M20 104 C 64.0 105.1, 108.0 103.1, 152 104.4 C 150.8 124.0, 153.4 144.0, 151.7 164 C 108.0 163.1, 64.0 162.8, 20.4 163.7 C 21.4 144.0, 21.1 124.0, 20 104 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="86.0" y="131" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">systemd</text>
+<text x="86.0" y="153" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">PID 1</text>
+<path d="M157 134 C 166 135.6, 178 132.6, 191 134" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+<path d="M196 104 C 240.0 103.0, 284.0 105.3, 328 103.6 C 328.9 124.0, 326.8 144.0, 328.6 164 C 284.0 165.3, 240.0 164.9, 195.6 164.6 C 194.8 144.0, 195.0 124.0, 196 104 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="262.0" y="131" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">containerd</text>
+<text x="262.0" y="153" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">shim을 실행해요</text>
+<g class="k8s26b-a1">
+<path d="M333 134 C 342 135.6, 354 132.6, 367 134" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-dasharray="7 6" marker-end="url(#k26darr2)"/>
+<path d="M372 104 C 416.0 104.7, 460.0 105.2, 504 103.5 C 503.4 124.0, 504.9 144.0, 504.6 164 C 460.0 165.2, 416.0 163.4, 371.4 164.7 C 372.9 144.0, 372.7 124.0, 372 104 Z" fill="#faf6ea" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<text x="438.0" y="131" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">shim</text>
+<text x="438.0" y="153" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">start 명령</text>
+</g>
+<g class="k8s26b-a2">
+<path d="M509 134 C 518 135.6, 530 132.6, 543 134" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-dasharray="7 6" marker-end="url(#k26darr2)"/>
+<path d="M548 104 C 592.0 103.2, 636.0 102.9, 680 104.6 C 681.0 124.0, 679.3 144.0, 679.4 164 C 636.0 162.9, 592.0 165.0, 548.6 163.3 C 547.3 144.0, 547.2 124.0, 548 104 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="614.0" y="131" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">새 shim</text>
+<text x="614.0" y="153" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">ttRPC 요청을 받아요</text>
+</g>
+<g class="fm-mo k8s26b-l1">
+<path d="M333 134.1 C 342 135.7, 354 132.7, 367 134.1" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+</g>
+<g class="fm-mo k8s26b-l1b">
+<path d="M372.1 104.1 C 416.1 104.8, 460.1 105.3, 504.1 103.5 C 503.5 124.1, 505.0 144.1, 504.8 164.1 C 460.1 165.3, 416.1 163.5, 371.6 164.8 C 373.0 144.1, 372.8 124.1, 372.1 104.1 Z" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s26b-l2">
+<path d="M509 134.1 C 518 135.7, 530 132.7, 543 134.1" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+</g>
+<g class="k8s26b-a3">
+<text x="438.0" y="186" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="middle">먼저 끝나요</text>
+</g>
+<g class="k8s26b-c1">
+<path d="M88 98 C 132 46, 566 44, 612 97" fill="none" stroke="#e5a33c" stroke-width="2.8" stroke-linecap="round" marker-end="url(#k26darr3)"/>
+</g>
+<g class="k8s26b-a4">
+<text x="350" y="89" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#a86b12" text-anchor="middle">새 부모는 systemd</text>
+</g>
+<path d="M20 209 C 200 207.6, 480 210.8, 680 208.9" fill="none" stroke="#d8cfba" stroke-width="2" stroke-linecap="round" stroke-dasharray="8 8"/>
+<g class="k8s26b-b0">
+<text x="20" y="244" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#2f2c26" text-anchor="start">shim이 컨테이너를 만들 때</text>
+<path d="M20 306 C 64.0 307.3, 108.0 306.6, 152 305.3 C 152.7 326.0, 153.0 346.0, 151.5 366 C 108.0 366.6, 64.0 366.7, 19.3 365.5 C 21.0 346.0, 21.3 326.0, 20 306 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="86.0" y="333" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">systemd</text>
+<text x="86.0" y="355" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">PID 1</text>
+<path d="M157 336 C 166 337.6, 178 334.6, 191 336" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+<path d="M196 306 C 240.0 304.8, 284.0 306.8, 328 306.5 C 327.1 326.0, 326.7 346.0, 328.4 366 C 284.0 366.8, 240.0 365.1, 196.5 366.4 C 194.7 346.0, 194.8 326.0, 196 306 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="262.0" y="333" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">shim</text>
+<text x="262.0" y="355" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">서브리퍼로 등록</text>
+</g>
+<g class="k8s26b-b1">
+<path d="M333 336 C 342 337.6, 354 334.6, 367 336" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-dasharray="7 6" marker-end="url(#k26darr2)"/>
+<path d="M372 306 C 416.0 306.9, 460.0 304.7, 504 306.3 C 505.2 326.0, 503.1 346.0, 504.4 366 C 460.0 364.7, 416.0 367.2, 372.3 366.4 C 371.1 346.0, 372.9 326.0, 372 306 Z" fill="#faf6ea" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<text x="438.0" y="333" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">runc</text>
+<text x="438.0" y="355" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">컨테이너를 만들어요</text>
+</g>
+<g class="k8s26b-b2">
+<path d="M509 336 C 518 337.6, 530 334.6, 543 336" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-dasharray="7 6" marker-end="url(#k26darr2)"/>
+<path d="M548 306 C 592.0 305.4, 636.0 307.0, 680 306.6 C 678.9 326.0, 680.8 346.0, 679.6 366 C 636.0 367.0, 592.0 364.9, 548.6 365.6 C 548.8 346.0, 547.4 326.0, 548 306 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="614.0" y="333" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+<text x="614.0" y="355" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">프로세스</text>
+</g>
+<g class="fm-mo k8s26b-m1">
+<path d="M333 336.1 C 342 337.7, 354 334.7, 367 336.1" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+</g>
+<g class="fm-mo k8s26b-m1b">
+<path d="M372.1 306.1 C 416.1 307.0, 460.1 304.8, 504.1 306.4 C 505.3 326.1, 503.2 346.1, 504.5 366.1 C 460.1 364.8, 416.1 367.3, 372.4 366.5 C 371.2 346.1, 373.0 326.1, 372.1 306.1 Z" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s26b-m2">
+<path d="M509 336.1 C 518 337.7, 530 334.7, 543 336.1" fill="none" stroke="#3d3a34" stroke-width="3" stroke-linecap="round" marker-end="url(#k26darr1)"/>
+</g>
+<g class="k8s26b-b3">
+<text x="438.0" y="388" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="middle">먼저 끝나요</text>
+</g>
+<g class="k8s26b-c2">
+<path d="M264 300 C 296 256, 578 254, 612 299" fill="none" stroke="#e5a33c" stroke-width="2.8" stroke-linecap="round" marker-end="url(#k26darr3)"/>
+</g>
+<g class="k8s26b-b4">
+<text x="438" y="293" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#a86b12" text-anchor="middle">새 부모는 shim</text>
+</g>
+<text x="350" y="424" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">화살표는 부모 → 자식, 점선은 먼저 끝난 프로세스와 이어져 있던 관계</text>
+<g class="k8s26b-end">
+<text x="350" y="455" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f" text-anchor="middle">만든 쪽이 먼저 끝나서 shim은 systemd가, 컨테이너는 shim이 맡아요</text>
+</g>
+</svg>
+
+</div>
+<div class="obsv-figcap">그림 4. 가운데 있던 프로세스가 먼저 끝나면 남은 프로세스의 부모가 바뀌어요. 새 shim의 부모는 systemd가 되고, 컨테이너의 부모는 서브리퍼인 shim이 돼요.</div>
+<p>이렇게 정해진 부모·자식 관계를 흔히 떠올리는 모양과 비교하면 그림 5와 같아요.</p>
+
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 390" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="kubelet 아래에 containerd, 그 아래에 컨테이너가 있을 것 같지만, 실제로는 systemd 아래에 kubelet, containerd, containerd-shim이 나란히 있고 컨테이너는 shim 아래에 있어요">
+<defs><marker id="k26barr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="160" y="32" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#8a8272" text-anchor="middle">생각하기 쉬운 모양</text>
+<path d="M60 52 C 126 49.8, 192 54.1, 260 51.8 C 262.5 67, 261.8 82, 259.3 98 C 192 98.3, 126 97.1, 59.1 99.4 C 62.6 82, 61.7 67, 60 52 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="160" y="82" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">kubelet</text>
+<path d="M160 100 C 158 108, 158 120, 160 130" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" marker-end="url(#k26barr1)"/>
+<text x="178" y="120" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">자식</text>
+<path d="M60 134 C 126 132.4, 192 133.9, 260 132.7 C 258.6 149, 262.2 164, 260.3 180 C 192 180.1, 126 180.7, 61.0 180.2 C 61.6 164, 58.4 149, 60 134 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="160" y="164" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">containerd</text>
+<path d="M160 182 C 157 191, 159 202, 160 212" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" marker-end="url(#k26barr1)"/>
+<text x="178" y="202" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">자식</text>
+<path d="M60 216 C 126 215.3, 192 217.3, 260 216.8 C 258.3 231, 257.7 246, 261.5 262 C 192 260.2, 126 259.7, 59.3 261.1 C 61.0 246, 59.1 231, 60 216 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="160" y="246" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">nginx 컨테이너</text>
+<g class="k8s26c-x">
+<path d="M150 106 C 156 111, 163 120, 170 126" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M150 126 C 156 120, 164 112, 170 106" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M150 188 C 157 194, 164 203, 170 208" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M150 208 C 156 202, 163 193, 170 188" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+</g>
+<text x="160" y="300" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">kubelet이 죽으면</text>
+<text x="160" y="322" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">컨테이너도 같이 죽을 것 같아요</text>
+<path d="M330 20 C 331 117, 330 243, 330 340" fill="none" stroke="#d8cfba" stroke-width="2" stroke-linecap="round" stroke-dasharray="8 8"/>
+<g class="fm-1">
+<text x="520" y="32" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41" text-anchor="middle">pstree로 본 실제 모양 (마스터)</text>
+<path d="M440 48 C 493 48.7, 546 50.6, 600 47.4 C 602.6 63, 602.2 77, 598.9 92 C 546 89.9, 493 94.4, 439.4 91.7 C 439.8 77, 437.9 63, 440 48 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="520" y="76" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">systemd (PID 1)</text>
+</g>
+<g class="fm-2">
+<path d="M520 93 C 482 106, 431 124, 393 138" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M346 140 C 377.3 141.1, 408.7 139.1, 440 140.4 C 438.8 155.3, 441.4 170.7, 439.6 186 C 408.7 185.1, 377.3 184.8, 346.4 185.7 C 347.4 170.7, 347.1 155.3, 346 140 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="393" y="168" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">kubelet</text>
+<text x="393" y="204" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">PID 1519</text>
+<path d="M520 93 C 516 107, 506 124, 502 138" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M450 140 C 484.7 139.0, 519.3 141.3, 554 139.6 C 554.9 155.3, 552.8 170.7, 554.5 186 C 519.3 187.3, 484.7 186.9, 449.6 186.6 C 448.8 170.7, 449.0 155.3, 450 140 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="502" y="168" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">containerd</text>
+<text x="502" y="204" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">PID 808</text>
+<path d="M520 93 C 552 106, 594 125, 627 138" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M564 140 C 606.3 140.7, 648.7 141.2, 691 139.4 C 690.4 155.3, 691.9 170.7, 691.6 186 C 648.7 187.2, 606.3 185.4, 563.5 186.7 C 564.9 170.7, 564.7 155.3, 564 140 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="627" y="168" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">containerd-shim</text>
+<text x="627" y="204" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">× 7 (파드 7개)</text>
+</g>
+<g class="fm-3">
+<path d="M627 214 C 617 223, 604 237, 594 246" fill="none" stroke="#e5a33c" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M562 248 C 582 245.8, 603 249.4, 624 248.7 C 625.4 261, 622.5 274, 622.8 288 C 603 289.1, 582 286.7, 561.8 288.4 C 564.2 274, 562.7 261, 562 248 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="593.0" y="274" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">pause</text>
+<text x="593.0" y="304" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">1695</text>
+<path d="M627 214 C 638 223, 651 236, 661 246" fill="none" stroke="#e5a33c" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M632 248 C 651 247.7, 670 250.3, 690 249.2 C 689.7 261, 690.0 274, 688.9 288 C 670 285.4, 651 285.7, 631.4 286.9 C 629.7 274, 631.9 261, 632 248 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="661.0" y="274" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">etcd</text>
+<text x="661.0" y="304" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">1801</text>
+</g>
+<g class="fm-4">
+<text x="462" y="268" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">kubelet·containerd 아래에는</text>
+<text x="462" y="288" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">컨테이너가 없어요</text>
+</g>
+<circle class="fm-mo k8s26c-up" r="6.5" fill="#b3502f"/>
+<g class="k8s26c-e1">
+<text x="338" y="368" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f" text-anchor="end">컨테이너의 부모는 shim이고</text>
+</g>
+<g class="k8s26c-e2">
+<text x="345" y="368" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#b3502f" text-anchor="start">shim의 부모는 systemd예요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 5. 컨테이너는 kubelet이나 containerd의 자식이 아니에요. 부모는 shim이고, shim의 부모는 systemd예요.</div>
+
+<h2>4. 두 서비스를 재시작해도 nginx의 PID는 그대로였어요</h2>
+
+<p>마스터에서 본 부모·자식 관계가 worker1에서도 같을까요? myweb 파드 두 개가 떠 있는 worker1에서 shim 하나의 부모를 확인해 보니 PID 1인 systemd였어요. 이 노드에서 설정과 버전을 그대로 두고 containerd와 kubelet을 차례로 재시작했어요.</p>
+<p>같은 실습 환경이라면 먼저 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get pods -l app=myweb -o wide</code>로 대상 노드와 파드 IP를 확인하세요. worker1 안에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">sudo crictl pods --name myweb</code>로 파드를 조회할 수 있고 curl로 파드 IP에 요청을 보낼 수 있어야 해요.</p>
+<p>재시작하기 전에 worker1에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">systemctl show containerd -p KillMode</code>로 종료 범위를 확인하세요. 값이 process라면 systemd는 containerd 본체만 종료해요. 다른 값이면 shim까지 종료될 수 있으니 먼저 서비스 설정을 살펴보세요. <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/26-restart-runtime.sh">재시작 실습 스크립트(26-restart-runtime.sh)</a>를 worker1에 복사한 뒤 파일이 있는 폴더에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">sudo bash 26-restart-runtime.sh</code>를 실행하면 두 서비스가 실제로 재시작돼요.</p>
+<p>스크립트에서는 재시작 직전에 한 번, 각 서비스가 다시 뜬 뒤에 2초 간격으로 세 번씩 기록해요. 서비스의 PID가 바뀌었을 때 nginx 마스터 프로세스 두 개의 PID와 shim 수가 그대로인지 비교해 보세요. 스크립트는 curl로 myweb 파드 하나의 IP에 요청을 보내요. 마지막으로 클러스터에 연결한 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get pods -l app=myweb</code>의 RESTARTS와 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get nodes</code>의 Ready 상태를 확인하면 돼요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/26/03-restart-runtime.png" alt="worker1에서 containerd와 kubelet을 재시작한 화면. shim의 부모는 1(systemd). 15:33:18 restart containerd 뒤 containerd pid가 877에서 26048로, 15:33:24 restart kubelet 뒤 kubelet pid가 1673에서 26209로 바뀌는 동안 nginx master pid 10360·10492, shim 수 9, curl 10.244.194.101 → 200이 그대로다. 끝에 myweb 두 파드 RESTARTS 0, k8s-worker1 Ready" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 6. containerd와 kubelet의 PID만 바뀌고 nginx의 PID, shim 수, curl 응답 200은 그대로였어요.</div>
+<p>15:33:18에 재시작한 containerd는 PID가 877에서 26048로, 15:33:24에 재시작한 kubelet은 1673에서 26209로 바뀌었어요. 그런데 2초 간격으로 일곱 번 확인한 nginx 마스터의 PID는 매번 10360과 10492였어요. shim 수는 9개로 같았고 curl 요청에는 일곱 번 모두 HTTP 200이 돌아왔어요. 마지막에 확인했을 때 myweb 파드 두 개의 RESTARTS는 0이었고 노드도 Ready였어요. 다만 2초마다 확인했으니 그사이에 응답이 잠깐 끊겼는지는 알 수 없어요.</p>
+<p>화면에서 loadgen의 RESTARTS가 1인 건 이 실험과 상관없어요. 같은 worker1에 뜬 파드인데, 마지막으로 종료된 시각(finishedAt)이 05:41:40Z, 한국 시각으로 14시 41분 40초예요. worker1이 부팅한 14시 41분 34초와 6초 차이니까 부팅 무렵에 올라간 숫자예요.</p>
+<p>부모가 systemd라는 사실만으로는 shim이 왜 남을 수 있는지 설명하기 어려워요. systemd는 기본 설정대로라면 서비스를 멈출 때 같은 서비스의 cgroup에 속한 프로세스까지 끝내거든요. <a href="https://github.com/containerd/containerd/blob/v2.4.1/docs/ops.md">containerd 운영 문서</a>에서 서비스 설정에 <code style="font-family:Menlo,monospace;font-size:14px;">KillMode=process</code>를 권하는 이유예요. 이렇게 설정하면 containerd 본체만 종료하고 shim과 컨테이너는 남겨 둬요.</p>
+<p>worker1에서는 이 설정값을 따로 확인하지 않았어요. 재시작 전후에 shim이 9개였다는 기록만으로는 같은 shim이 계속 떠 있었는지도 알 수 없어요. 두 nginx 프로세스가 그대로였다고 판단한 근거는 각각의 PID와 파드의 RESTARTS예요.</p>
+<p><a href="https://github.com/containerd/containerd/blob/v2.4.1/docs/runtime-v2.md">runtime v2 문서</a>를 보면 containerd가 다시 뜰 때 남아 있던 shim에 다시 연결해요. 이번에는 재연결 과정까지 기록하지 않았어요.</p>
+<p>약 9분 뒤에는 같은 노드에서 컨테이너가 종료되면 어떻게 복구되는지 살펴봤어요. myweb의 nginx를 죽여 보니 원래 파드 안에 새 컨테이너가 떴어요(27편). 이때는 kubelet이 containerd에 컨테이너를 다시 만들어 달라고 요청해요.</p>
+<p>kubelet은 CRI로 요청을 보내는 쪽이라서 kubelet을 다시 띄울 때 이미 실행 중인 nginx까지 새로 만들 필요는 없어요.</p>
+<p><span class="obsv-mark">nginx가 요청에 응답하는 동안에도 kubelet이 맡은 일은 멈출 수 있어요.</span> 다시 뜬 kubelet이 제대로 응답하는지 보려면 어디로 요청을 보내야 할까요? 5절에서는 kubelet 자체의 상태와 파드 상태를 따로 확인하고, 6절에서는 kubelet이 오래 멈추면 어떤 일이 생기는지 볼게요.</p>
+
+<h2>5. kubelet은 다시 떴고 미러 파드를 지워도 스케줄러는 계속 돌았어요</h2>
+
+<p>curl로 myweb에 요청을 보냈더니 HTTP 200이 돌아왔어요. 이걸로 nginx가 응답한 건 알 수 있어요. 다시 뜬 kubelet도 요청을 받는지 보려면 worker1에서 kubelet이 열어 둔 포트로 직접 요청해 봐야 해요. 먼저 설정 파일에서 익명 요청을 허용하는지, 정적 파드 파일은 어디서 읽는지 확인했어요.</p>
+<p>worker1에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">sudo less /var/lib/kubelet/config.yaml</code>로 파일을 열어 보세요. <code style="font-family:Menlo,monospace;font-size:14px;">/authentication</code>을 입력하고 Enter를 누르면 인증 설정 아래에 anonymous와 webhook이 보여요. <code style="font-family:Menlo,monospace;font-size:14px;">/authorization</code>으로 인가 설정을 찾으면 그 아래에 mode가 있어요. 아래는 필요한 줄만 뽑은 결과예요.</p>
+<div class="obsv-code">worker1$ sudo grep … /var/lib/kubelet/config.yaml
+  anonymous:
+    enabled: false
+  webhook:
+    enabled: true
+  mode: Webhook
+cgroupDriver: systemd
+clusterDNS:
+- 10.96.0.10
+clusterDomain: cluster.local
+rotateCertificates: true
+staticPodPath: /etc/kubernetes/manifests</div>
+<p>&rarr; 위 다섯 줄은 kubelet API의 인증과 인가 설정인데, 뒤에서 포트를 볼 때 다시 나와요. 그 아래로는 cgroup 드라이버, 클러스터 DNS, 인증서 갱신, 정적 파드 폴더 설정이 이어져요. 하나씩 풀면 이래요(<a href="https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/">kubelet 설정 레퍼런스</a>).</p>
+<p>&middot; <b>cgroupDriver: systemd</b>: kubelet이 cgroup을 다룰 때 systemd를 거치게 하는 값이에요. v1.34부터 기본으로 켜진 자동 감지 기능을 쓰고 런타임이 CRI의 RuntimeConfig 요청을 지원하면 kubelet은 런타임에 드라이버를 물어봐요(4편). 이때 확인할 값은 2절에서 본 containerd 설정의 <code style="font-family:Menlo,monospace;font-size:14px;">SystemdCgroup = true</code>예요.<br>
+&middot; <b>clusterDNS, clusterDomain</b>: 클러스터 DNS를 쓰는 파드는 이름을 조회할 때 10.96.0.10에 물어봐요. 검색 도메인에는 cluster.local도 들어가요. 10.96.0.10은 kube-dns Service의 주소예요(29편).<br>
+&middot; <b>rotateCertificates: true</b>: kubelet이 자기 클라이언트 인증서를 certificates.k8s.io API에 새로 요청해서 바꿔요.<br>
+&middot; <b>staticPodPath</b>: 정적 파드 파일을 읽는 폴더예요(1·5편). kubelet이 이 폴더를 주기적으로 훑는데, 간격(fileCheckFrequency)은 기본값이 20초예요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: cgroup 드라이버</div>
+  kubelet과 컨테이너 런타임이 cgroup을 만들고 고치는 방식이에요. cgroup 파일시스템을 직접 다루면 cgroupfs, systemd를 거쳐서 다루면 systemd예요. <a href="https://kubernetes.io/docs/setup/production-environment/container-runtimes/#cgroup-drivers">컨테이너 런타임 문서</a>에서는 systemd를 init으로 쓰는 노드라면 kubelet과 런타임 양쪽에 systemd 드라이버를 권해요. kubelet의 cgroup 드라이버를 systemd로 정했다면 런타임의 드라이버도 반드시 systemd로 맞춰야 해요.
+</div>
+<p>worker1에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">sudo ss -ltnp | grep kubelet</code>으로 포트와 PID를 확인한 다음 마스터에서는 worker1의 API에, worker1 안에서는 헬스 체크 주소에 요청을 보냈어요. 아래 IP는 당시 worker1의 주소예요. curl로 HTTP 상태 코드만 보려면 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">-o /dev/null -w '%{http_code}'</code>를 붙여요.</p>
+<div class="obsv-code">worker1$ sudo ss -ltnp | grep kubelet
+127.0.0.1:10248 users:(("kubelet",pid=26209,fd=19))
+*:10250 users:(("kubelet",pid=26209,fd=16))
+master$ curl -sk https://192.168.104.3:10250/pods        → 401
+worker1$ curl -s http://127.0.0.1:10248/healthz          → ok</div>
+<p>&rarr; 두 포트를 연 프로세스의 PID가 26209예요. 4절에서 다시 뜬 kubelet의 PID와 같아요. worker1 안에서만 접속할 수 있는 127.0.0.1의 10248 포트로 헬스 체크를 하니 ok가 왔어요. 반면 모든 주소에서 요청을 받는 10250 포트로 인증서 없이 파드 목록을 요청하니 401이 돌아왔어요.</p>
+<p>10250(port)은 kubelet API의 기본 포트이고, 10248(healthzPort)은 localhost에서 헬스 체크를 할 때 쓰는 기본 포트예요(설정 레퍼런스). <a href="https://kubernetes.io/docs/reference/networking/ports-and-protocols/">포트 문서</a>에도 10250은 컨트롤 플레인과 노드 자신이 쓰는 Kubelet API로 올라 있어요. API 서버가 파드 로그를 가져오거나 attach, port-forward를 할 때 이 포트로 kubelet에 붙어요(<a href="https://kubernetes.io/docs/concepts/architecture/control-plane-node-communication/#api-server-to-kubelet">컨트롤 플레인과 노드 통신 문서</a>, 19편).</p>
+<p>401이 나온 건 설정에 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">anonymous.enabled: false</code>가 있어서예요. 기본 설정의 kubelet은 인증되지 않은 요청을 익명 사용자의 요청으로 받아 주지만, 익명 접근을 끄면 그런 요청에 401 Unauthorized로 응답해요(<a href="https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/">kubelet 인증·인가 문서</a>). 19편에서 API 서버에 인증 정보 없이 요청했을 때는 403이 돌아왔어요. 똑같이 인증서 없는 요청인데 API 서버는 익명 사용자로 받아들인 뒤 인가에서 막았고, kubelet은 인증에서 바로 막은 거예요.</p>
+
+<h3>미러 파드를 지우니 파드의 식별자만 바뀌었어요</h3>
+<p>이번에는 마스터에서 kubelet이 관리하는 정적 파드를 봤어요. 1편에서 소개한 <a href="https://kubernetes.io/docs/concepts/workloads/pods/static-pods/#mirror-pods">미러 파드</a>는 노드에서 실행 중인 정적 파드를 API 서버에서도 볼 수 있게 kubelet이 만들어 둔 사본이에요. 이 사본을 지우면 실제 프로세스도 바뀌는지 보려고 파드의 고유 식별자(uid)와 리눅스 프로세스 번호(PID)를 함께 기록했어요.</p>
+<p>실습용 클러스터에 연결한 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl -n kube-system get pod kube-scheduler-k8s-master -o yaml</code>로 <code style="font-family:Menlo,monospace;font-size:14px;">metadata.uid</code> 값을 적어 두세요. 마스터에서는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">pgrep -xo kube-scheduler</code>로 PID를 확인해요. 그런 다음 처음 터미널에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl -n kube-system delete pod kube-scheduler-k8s-master --wait=false</code>를 실행해요. --wait=false를 붙이면 삭제가 끝날 때까지 기다리지 않고 다음 명령을 입력할 수 있어요. 몇 초마다 처음 터미널에서 uid를, 마스터에서 PID를 다시 확인하세요. 새 uid가 보이고 해당 파드의 <code style="font-family:Menlo,monospace;font-size:14px;">status.phase</code>가 Running으로 바뀔 때까지 반복하면 돼요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/26/04-mirror-pod.png" alt="kube-scheduler-k8s-master 미러 파드를 지운 화면. annotation config.source=file, config.mirror=b2ef54c4…, owner=Node/k8s-master. 15:42:42 delete 뒤 15:42:57까지 1/1 Terminating, uid 71f9eade, deletionTimestamp 06:43:12Z, grace 30. 15:43:03에 새 uid c4e87283으로 0/1 Pending 5s, 15:43:09 1/1 Running. 내내 kube-scheduler pid=9117" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 7. API 서버에 새 uid로 미러 파드가 다시 생겼어요. 조회할 때마다 kube-scheduler의 PID는 9117이었어요.</div>
+<p>삭제 전에 미러 파드의 <code style="font-family:Menlo,monospace;font-size:14px;">metadata.annotations</code>를 보면 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes.io/config.source</code> 값이 file이었어요. kubelet이 파일을 읽어 띄운 파드라는 뜻이에요. 미러 파드임을 나타내는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes.io/config.mirror</code>도 있었어요. 소유자(ownerReferences)는 Node/k8s-master였고요.</p>
+<p>15:42:42에 삭제를 요청하니 파드가 Terminating으로 바뀌었어요. 종료 유예 시간은 30초(grace 30)였고 삭제 예정 시각(deletionTimestamp)은 15:43:12였어요. 화면에는 UTC로 06:43:12Z라고 나와요.</p>
+<p>그런데 그 시각이 되기 전인 15:43:03에 이미 새 uid(c4e87283)의 파드가 Pending으로 보이더니 6초 뒤인 15:43:09에는 Running으로 바뀌었어요. 마스터에서 같은 시각에 조회한 kube-scheduler의 PID는 두 번 다 9117이었어요.</p>
+<p><span class="obsv-mark">지워진 건 API 서버에 있던 미러 파드 객체 하나뿐이에요.</span> 정적 파드의 원본은 마스터에 있는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">/etc/kubernetes/manifests/kube-scheduler.yaml</code> 파일인데, 이 파일이 그대로 있으니 kubelet은 정적 파드를 계속 띄워 두고 미러 파드만 다시 만들었어요. 20편에서 컨트롤 플레인 구성 요소를 멈출 때 kubectl delete를 쓰지 않고 매니페스트 파일을 폴더 밖으로 옮긴 것도 그래서예요.</p>
+
+<h2>6. kubelet의 마이너 버전을 올리기 전에는 노드를 비워요</h2>
+
+<p>이번에 worker1에서 한 일은 같은 버전의 서비스를 다시 띄운 거예요. kubelet이 오래 멈췄을 때는 25편의 실습 기록을, 버전을 올릴 때는 kubeadm 문서를 기준으로 볼게요.</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 380" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="같은 버전으로 재시작하거나 미러 파드를 지우면 컨테이너는 그대로 돌고, kubelet을 오래 멈추면 노드가 Unknown이 되고, 마이너 버전을 올리면 컨테이너가 모두 다시 시작돼요">
+<defs><marker id="k26carr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26carr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5a33c" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="k26carr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5533c" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<g class="k8s26d-a1">
+<path d="M20 18 C 102 19.9, 185 19.5, 270 18.3 C 271.9 34, 272.5 50, 271.1 66 C 185 63.6, 102 64.6, 21.0 66.8 C 18.7 50, 19.9 34, 20 18 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="49" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">containerd 재시작</text>
+<path d="M276 42 C 288 45, 305 44, 316 42" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26carr1)"/>
+</g>
+<path d="M324 23 C 346.0 24.1, 368.0 22.1, 390 23.4 C 388.8 35.7, 391.4 48.3, 389.6 61 C 368.0 60.1, 346.0 59.8, 324.4 60.6 C 325.4 48.3, 325.1 35.7, 324 23 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="357" y="49" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+<g class="k8s26d-r1">
+<text x="404" y="39" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="start">컨테이너 PID 그대로 · curl 200</text>
+<text x="404" y="60" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">containerd 877→26048, nginx 10360·10492 그대로</text>
+</g>
+<circle class="fm-mo k8s26d-d1" cx="278" cy="43" r="6" fill="#b3502f"/>
+<g class="k8s26d-a2">
+<path d="M20 82 C 102 83.7, 185 82.0, 270 83.0 C 271.9 98, 272.2 114, 270.5 130 C 185 131.9, 102 129.6, 19.7 129.8 C 21.6 114, 17.9 98, 20 82 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="113" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">kubelet 재시작</text>
+<path d="M276 106 C 288 108, 304 109, 316 106" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26carr1)"/>
+</g>
+<path d="M324 87 C 346.0 86.0, 368.0 88.3, 390 86.6 C 390.9 99.7, 388.8 112.3, 390.6 125 C 368.0 126.3, 346.0 125.9, 323.6 125.5 C 322.8 112.3, 323.0 99.7, 324 87 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="357" y="113" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+<g class="k8s26d-r2">
+<text x="404" y="103" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="start">컨테이너 PID 그대로 · RESTARTS 0</text>
+<text x="404" y="124" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">kubelet 1673→26209, shim 9개 그대로</text>
+</g>
+<circle class="fm-mo k8s26d-d2" cx="278" cy="107" r="6" fill="#b3502f"/>
+<g class="k8s26d-a3">
+<path d="M20 146 C 102 145.1, 185 145.3, 270 147.4 C 271.6 162, 268.1 178, 271.1 194 C 185 196.2, 102 191.9, 18.9 194.4 C 18.5 178, 20.0 162, 20 146 Z" fill="#eef6ef" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="177" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">미러 파드 kubectl delete</text>
+<path d="M276 170 C 288 172, 304 172, 316 170" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26carr1)"/>
+</g>
+<path d="M324 151 C 346.0 151.7, 368.0 152.2, 390 150.4 C 389.4 163.7, 390.9 176.3, 390.6 189 C 368.0 190.2, 346.0 188.4, 323.4 189.7 C 324.9 176.3, 324.7 163.7, 324 151 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="357" y="177" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+<g class="k8s26d-r3">
+<text x="404" y="167" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="start">프로세스 그대로 · 미러 파드만 새 uid</text>
+<text x="404" y="188" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">kube-scheduler PID 9117 그대로</text>
+</g>
+<circle class="fm-mo k8s26d-d3" cx="278" cy="171" r="6" fill="#b3502f"/>
+<g class="k8s26d-a4">
+<path d="M20 210 C 102 212.0, 185 209.6, 270 208.8 C 271.7 226, 271.7 242, 269.5 258 C 185 256.6, 102 257.3, 20.2 257.2 C 21.6 242, 19.5 226, 20 210 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="241" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">kubelet을 오래 멈춤</text>
+<path d="M276 234 C 289 237, 303 236, 316 234" fill="none" stroke="#e5a33c" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26carr2)"/>
+</g>
+<path d="M324 215 C 346.0 214.2, 368.0 213.9, 390 215.6 C 391.0 227.7, 389.3 240.3, 389.4 253 C 368.0 251.9, 346.0 254.0, 324.6 252.3 C 323.3 240.3, 323.2 227.7, 324 215 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="357" y="241" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+<g class="k8s26d-r4">
+<text x="404" y="231" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18" text-anchor="start">52초째 Ready=Unknown 확인 · nginx 응답</text>
+<text x="404" y="252" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">unreachable 300초 지속 시 퇴거 대상(기본값)</text>
+</g>
+<circle class="fm-mo k8s26d-d4" cx="278" cy="235" r="6" fill="#b3502f"/>
+<g class="k8s26d-a5">
+<path d="M20 274 C 102 274.3, 185 274.3, 270 273.3 C 272.6 290, 271.0 306, 269.5 322 C 185 321.9, 102 324.3, 19.4 323.5 C 21.5 306, 20.7 290, 20 274 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="145" y="305" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">kubelet 마이너 버전 올리기</text>
+<path d="M276 298 C 288 300, 305 299, 316 298" fill="none" stroke="#e5533c" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k26carr3)"/>
+</g>
+<g class="k8s26d-new">
+<path d="M324 279 C 346.0 280.3, 368.0 279.6, 390 278.3 C 390.7 291.7, 391.0 304.3, 389.5 317 C 368.0 317.6, 346.0 317.7, 323.3 316.5 C 325.0 304.3, 325.3 291.7, 324 279 Z" fill="#fffdf7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s26d-old">
+<path d="M324.1 279.1 C 346.1 280.4, 368.1 279.7, 390.1 278.4 C 390.8 291.8, 391.1 304.4, 389.6 317.1 C 368.1 317.7, 346.1 317.8, 323.4 316.6 C 325.1 304.4, 325.4 291.8, 324.1 279.1 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="k8s26d-txt">
+<text x="357" y="305" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="middle">컨테이너</text>
+</g>
+<g class="k8s26d-r5">
+<text x="404" y="295" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="start">모든 컨테이너가 다시 시작</text>
+<text x="404" y="316" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">kubeadm 문서: 올리기 전에 drain해요</text>
+</g>
+<circle class="fm-mo k8s26d-d5" cx="278" cy="299" r="6" fill="#b3502f"/>
+<g class="k8s26d-end">
+<text x="350" y="362" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">같은 버전으로 재시작할 때는 그대로였지만, 버전을 올리기 전에는 노드를 비워요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 8. 같은 버전으로 재시작했을 때와 미러 파드를 지웠을 때는 기존 프로세스가 남았어요. kubelet을 오래 멈춘 결과는 25편에서, 마이너 버전을 올릴 때의 동작은 kubeadm 문서에서 확인했어요.</div>
+<p>worker1에서 두 서비스를 재시작하는 동안 보낸 요청 일곱 번은 모두 성공했어요. 하지만 2초마다 파드 한 곳에 보낸 요청이라서 그사이에 다른 요청도 끊김 없이 처리됐는지는 알 수 없어요. 설정을 바꾼 뒤에 재시작하는 경우도 이번에는 확인하지 않았어요.</p>
+<p>그림 8의 마지막 두 경우는 특히 조심해야 해요. 먼저 kubelet이 오래 멈춰 있으면 어떻게 될까요? 죽은 컨테이너를 다시 띄울 때도, 새 파드의 컨테이너를 만들 때도 kubelet이 containerd에 요청해야 해요. 그래서 kubelet이 멈춰 있으면 둘 다 되지 않아요. <a href="https://dding-shark.tistory.com/749">25편</a>에서 worker3의 kubelet을 멈추고 41초 뒤에 확인해 보니 노드는 아직 Ready였어요. 52초째에 다시 보니 Ready 상태가 Unknown으로 바뀌었고 unreachable taint도 붙어 있었어요. 그동안에도 파드에 요청을 보낼 때마다 HTTP 200이 돌아왔어요.</p>
+<p>taint는 아무 파드나 오지 못하게 노드에 붙여 두는 표시이고, 그 표시가 있어도 괜찮다고 파드 쪽에 적어 두는 게 toleration이에요(23편). unreachable에 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/#taint-based-evictions">기본 toleration</a>을 쓰는 파드는 이 표시가 붙은 뒤 300초 동안 노드에 남을 수 있어요. 그때까지 표시가 사라지지 않으면 퇴거 대상이 돼요.</p>
+<p>다른 하나는 버전을 올릴 때예요. <a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/">kubeadm 업그레이드 문서</a>에는 kubelet의 마이너 버전을 올리기 전에 그 노드를 drain해서 파드를 내보내라고 나와 있어요. 업그레이드하고 나면 컨테이너 명세의 해시 값이 바뀌어서 모든 컨테이너가 다시 시작된다고 해요. <span class="obsv-mark">그러니 재시작할 때 컨테이너가 그대로였다고 해서 업그레이드할 때도 그럴 거라고 기대하면 안 돼요.</span></p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: 노드를 하나씩 비우고 올려요</div>
+  &bull; kubeadm의 <a href="https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/upgrading-linux-nodes/">리눅스 워커 노드 업그레이드 문서</a>에는 순서가 이렇게 나와 있어요. kubeadm·kubectl 패키지 업그레이드 &rarr; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">sudo kubeadm upgrade node</code> &rarr; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl drain &lt;노드&gt; --ignore-daemonsets</code> &rarr; kubelet 패키지 업그레이드 &rarr; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">systemctl daemon-reload</code>와 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">systemctl restart kubelet</code> &rarr; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl uncordon &lt;노드&gt;</code><br>
+  &bull; drain은 노드에서 파드를 내보내는 명령이에요. 업그레이드 중에도 요청을 받으려면 다른 노드에 요청을 처리할 파드가 준비돼 있는지 확인하세요<br>
+  &bull; 같은 버전으로 재시작만 했을 때는 drain하지 않아도 컨테이너가 그대로였어요. 그래도 kubelet이 내려가 있는 시간은 짧게 잡아요
+</div>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: 이럴 때는 재시작도 조심해요</div>
+  &bull; 지우는 중인 파드가 있으면 재시작을 미뤄요. <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/">파드 종료 문서</a>에 따르면 종료 유예 시간이 지나기 전에 kubelet이나 컨테이너 런타임 서비스가 재시작되면 유예 시간을 처음부터 다시 계산해요<br>
+  &bull; 노드에서 프로세스를 정리할 때 containerd-shim까지 죽이지 않도록 해요. 컨테이너가 도는 중에 shim이 SIGKILL(프로세스를 즉시 강제 종료하는 신호)을 받아 끝나면 containerd가 delete 명령으로 그 컨테이너의 자원을 정리해요. 번들은 디스크에 남아 있는데 shim에 연결이 안 될 때도 마찬가지예요(runtime v2 문서)<br>
+  &bull; 이미 클러스터에 조인한 노드의 cgroup 드라이버를 바꾸는 건 컨테이너 런타임 문서에서도 "민감한 작업"이라고 경고해요. 기존 파드의 샌드박스를 다시 만들 때 오류가 날 수 있고, kubelet을 재시작해도 안 풀릴 수 있다고 해요
+</div>
+<p>containerd도 업그레이드할 때 챙겨 볼 게 하나 있었어요. 2절에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">containerd config dump</code>를 쳤을 때 출력보다 먼저 이런 경고가 두 줄 찍혔어요.</p>
+<div class="obsv-code">level=warning msg="Configuration migrated from version 2, use `containerd config migrate` to avoid migration"</div>
+<p>&rarr; 설정 파일이 옛 형식(version 2)이라서 containerd가 읽을 때마다 최신 형식으로 바꿔서 쓰고 있어요. containerd v2.4.1의 <a href="https://github.com/containerd/containerd/blob/v2.4.1/RELEASES.md#daemon-configuration">RELEASES.md</a>를 보면 최신 형식은 version 4이고, containerd는 시작할 때마다 설정을 자동으로 변환하지만 파일은 그대로 둬요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">containerd config migrate</code>를 쓰면 새 형식으로 바꾼 설정을 얻을 수 있어요. 다만 바꾼 파일은 옛 containerd에서 못 읽을 수 있으니, containerd 버전을 급히 되돌릴 일이 없다고 확신할 때 바꾸라고 해요. 메이저 버전을 올릴 때는 호환을 보장하지 않는다고도 적혀 있어요.</p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>worker1에서 containerd와 kubelet을 차례로 재시작해도 nginx의 PID는 바뀌지 않았어요.</b><br><br>
+  kubelet이 CRI로 컨테이너를 만들어 달라고 요청하면 containerd가 실행에 필요한 파일과 설정을 준비해요. shim이 이 OCI 번들(config.json과 rootfs)을 runc에 넘기면 runc는 컨테이너를 시작하고 끝나요. 그 뒤에는 shim이 컨테이너의 부모로 남아요. systemd가 containerd 본체만 종료하면 shim과 nginx는 계속 돌 수 있어요. 당시 worker1의 KillMode 값은 기록하지 않았어요.<br><br>
+  containerd(877&rarr;26048)와 kubelet(1673&rarr;26209)의 PID가 바뀌는 동안 nginx의 PID는 10360과 10492로 그대로였어요. curl로 파드 하나에 2초 간격으로 요청을 보냈더니 일곱 번 모두 HTTP 200이 돌아왔고요. 마스터에서 미러 파드를 지웠을 때는 파드의 uid만 바뀌고 kube-scheduler의 PID는 9117로 남았어요.<br><br>
+  nginx의 응답만으로는 kubelet이 정상인지 알 수 없어요. kubelet이 오래 멈추면 노드의 Ready 상태가 Unknown이 되고 죽은 컨테이너도 다시 띄울 수 없어요. kubelet의 마이너 버전을 올릴 때는 컨테이너가 다시 시작되니 kubeadm 문서에 따라 먼저 노드를 drain해요.
+</div>
+
+</div>

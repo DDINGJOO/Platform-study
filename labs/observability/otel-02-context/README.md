@@ -24,7 +24,7 @@
 | CurrentContextExecutorService.java 23~66행 | submit/execute에서 현재 Context를 읽고 작업을 감싼다. |
 | CurrentContextScheduledExecutorService.java 23~42행 | 일회성 예약은 감싸지만 fixed-rate/fixed-delay 반복 예약은 원래 command를 위임한다. |
 
-캡처 명세와 원본 파일 SHA-256은 [source-manifest.json](source-manifest.json)에 있다. 공통 캡처 도구는 시리즈 통합 담당자가 `posts/CS/Observability/otel/images/02`를 출력 디렉터리로 지정해 실행한다. `threadlocal-scope.png`는 부착 부분만 보여 준다. 복원 설명은 이미지 밖의 별도 원문인 [ThreadLocalContextStorage.java 47~58행](https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/context/src/main/java/io/opentelemetry/context/ThreadLocalContextStorage.java#L47-L58)으로 확인했다.
+캡처 명세와 원본 파일 SHA-256은 [source-manifest.json](source-manifest.json)에 있다. 공통 캡처 도구는 시리즈 통합 담당자가 `posts/cs/observability/otel/images/02`를 출력 디렉터리로 지정해 실행한다. `threadlocal-scope.png`는 부착 부분만 보여 준다. 복원 설명은 이미지 밖의 별도 원문인 [ThreadLocalContextStorage.java 47~58행](https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/context/src/main/java/io/opentelemetry/context/ThreadLocalContextStorage.java#L47-L58)으로 확인했다.
 
 ## 문서
 

@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import struct
 import sys
 from html.parser import HTMLParser
@@ -17,9 +18,10 @@ from urllib.parse import unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-POSTS = ROOT / "posts/CS/Observability/otel-practice"
+POSTS = ROOT / "posts/cs/observability/otel-practice"
 SKILL = ROOT / ".codex/skills/tistory-sketch-post"
 TEMPLATE = ROOT / ".claude/skills/tistory-sketch-post/assets/template.html"
+SERIES_LIMIT = runpy.run_path(str(SKILL / "assets/tistory-upload.py"))["SERIES_LIMIT"]
 TITLES = [
     "Collector가 받았다고 한 스팬은 정말 저장됐을까",
     "에러 트레이스만 남기면 장애를 놓치지 않을까",
@@ -70,10 +72,10 @@ def static(path, number, checker, style):
         errors.append("series box missing")
     else:
         box = series.group(1)
-        expected = TITLES[max(0, number - 3):number]
+        expected = TITLES[max(0, number - 1 - SERIES_LIMIT):number]
         actual = [title for title in TITLES if title in box]
         if actual != expected:
-            errors.append("series box differs from current plus last two articles")
+            errors.append(f"series box differs from current plus up to {SERIES_LIMIT} previous articles")
         if len(re.findall(r"<b>", box)) != 1 or f"{number}편. {TITLES[number - 1]}</b>" not in box:
             errors.append("current article emphasis differs")
     terms = len(re.findall(r'class="obsv-term"', source))
@@ -92,11 +94,17 @@ def static(path, number, checker, style):
         src = attrs.get("src", "")
         parsed = urlparse(src)
         if parsed.scheme or parsed.netloc:
-            match = re.fullmatch(r"/gh/DDINGJOO/Platform-study@[0-9a-f]{40}/(posts/CS/Observability/otel-practice/images/.+\.png)", parsed.path)
-            if parsed.scheme != "https" or parsed.netloc != "cdn.jsdelivr.net" or not match or parsed.query or parsed.fragment:
+            # 커밋 URL은 이동 전 디렉터리의 대소문자를 유지한다.
+            source = {
+                "raw.githubusercontent.com": r"/DDINGJOO/Platform-study/",
+                "cdn.jsdelivr.net": r"/gh/DDINGJOO/Platform-study@",
+            }.get(parsed.netloc)
+            match = source and re.fullmatch(source + r"[0-9a-f]{40}/(.+)/images/([a-z0-9-]+/[A-Za-z0-9_.-]+\.png)", parsed.path)
+            if (parsed.scheme != "https" or not match or parsed.query or parsed.fragment
+                    or match.group(1).lower() != POSTS.relative_to(ROOT).as_posix()):
                 errors.append(f"unexpected image origin: {src}")
                 continue
-            image = (ROOT / unquote(match.group(1))).resolve()
+            image = (POSTS / "images" / match.group(2)).resolve()
         else:
             image = (path.parent / unquote(parsed.path)).resolve()
         if not image.is_relative_to(POSTS.resolve()) or not image.is_file():

@@ -1,0 +1,571 @@
+<!-- ============================================================
+  k8s 스터디 23편: 스케줄러는 필터와 스코어로 노드를 어떻게 고를까
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: 파드가 Pending일 때 어느 노드에도 배정되지 않았다면 이벤트에서 FailedScheduling을 찾아보세요. CPU를 3개 요청한 파드와 노드 라벨을 지정한 파드가 왜 같은 상태로 기다렸는지, 후보가 여러 대일 때는 스케줄러가 어떻게 한 대를 골랐는지 살펴봐요. -->
+<!-- tags: kube-scheduler, FailedScheduling, 스케줄러 필터 스코어, nodeAffinity, LeastAllocated, Pending 파드 -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 그림 1: 앞 파드가 바인딩 사이클에 있는 동안 다음 파드가 스케줄링 사이클을 시작한다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s23a-ok { offset-path: path("M92 78 L255 78 L250 112 C210 128 120 136 68 154 L65 171 L160 171 L255 171 L350 171 L445 171 L540 171 L635 171 L636 211 C640 262 600 300 470 318 L445 339 L540 339 L635 339"); offset-rotate: 0deg; animation: k8s23a-ok 16s linear infinite; }
+  .k8s23a-no { offset-path: path("M92 78 L255 78 L250 112 C210 128 120 136 68 154 L65 171 L160 171 L192 171 L192 212 C193 224 191 238 192 250 L160 266 L200 266 L208 276 L224 276"); offset-rotate: 0deg; animation: k8s23a-no 16s linear infinite; }
+  .k8s23a-hold { animation: k8s23a-hold 16s linear infinite; }
+  .k8s23a-bind { animation: k8s23a-bind 16s linear infinite; }
+  .k8s23a-end { animation: k8s23a-end 16s linear infinite; }
+  .k8s23a-key { opacity: 1; }
+}
+@keyframes k8s23a-ok { 0%, 1.5% { offset-distance: 0.0%; opacity: 1; } 4%, 5.5% { offset-distance: 11.22%; opacity: 1; } 8.5%, 9.5% { offset-distance: 27.65%; opacity: 1; } 11%, 15% { offset-distance: 34.19%; opacity: 1; } 16.5%, 17.5% { offset-distance: 40.74%; opacity: 1; } 19%, 23% { offset-distance: 47.28%; opacity: 1; } 24.5%, 26% { offset-distance: 53.82%; opacity: 1; } 27.5%, 28.5% { offset-distance: 60.36%; opacity: 1; } 30%, 31% { offset-distance: 66.9%; opacity: 1; } 35%, 36% { offset-distance: 86.92%; opacity: 1; } 37.5%, 48% { offset-distance: 93.46%; opacity: 1; } 50%, 52% { offset-distance: 100.0%; opacity: 1; } 54%, 100% { offset-distance: 100.0%; opacity: 0; } }
+@keyframes k8s23a-no { 0%, 12% { offset-distance: 0%; opacity: 0; } 14%, 15% { offset-distance: 0.0%; opacity: 1; } 18%, 33% { offset-distance: 22.89%; opacity: 1; } 36%, 37% { offset-distance: 56.39%; opacity: 1; } 39%, 43% { offset-distance: 69.73%; opacity: 1; } 46%, 49% { offset-distance: 90.34%; opacity: 1; } 52%, 54% { offset-distance: 100.0%; opacity: 1; } 56%, 100% { offset-distance: 100.0%; opacity: 0; } }
+@keyframes k8s23a-hold { 0%, 25% { opacity: .22; } 28%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23a-bind { 0%, 31.5% { opacity: .22; } 35%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23a-end { 0%, 56% { opacity: .22; } 59.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+/* 그림 6: 필터 결과가 같은 순간에 나오고, 남은 노드가 있는 쪽만 점수를 비교해 옮겨 간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s23b-pref { offset-path: path("M143 104 C220 182 370 178 428 138"); offset-rotate: 0deg; animation: k8s23b-pref 16s linear infinite; }
+}
+@keyframes k8s23b-pref { 0%, 26% { offset-distance: 0%; opacity: 0; } 28%, 29% { offset-distance: 0%; opacity: 1; } 36%, 40% { offset-distance: 97%; opacity: 1; } 43%, 100% { offset-distance: 97%; opacity: 0; } }
+/* 그림 8: 최고점 칸이 노랗게 켜지고, 그 노드에 파드가 들어가면서 점수가 내려간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s23c-p1 { animation: k8s23c-p1 16s linear infinite; }
+  .k8s23c-p2 { animation: k8s23c-p2 16s linear infinite; }
+  .k8s23c-p3 { animation: k8s23c-p3 16s linear infinite; }
+  .k8s23c-p4 { animation: k8s23c-p4 16s linear infinite; }
+  .k8s23c-p5 { animation: k8s23c-p5 16s linear infinite; }
+  .k8s23c-p6 { animation: k8s23c-p6 16s linear infinite; }
+  .k8s23c-p7 { animation: k8s23c-p7 16s linear infinite; }
+  .k8s23c-h1 { animation: k8s23c-h1 16s linear infinite; }
+  .k8s23c-h2 { animation: k8s23c-h2 16s linear infinite; }
+  .k8s23c-h3 { animation: k8s23c-h3 16s linear infinite; }
+  .k8s23c-h4 { animation: k8s23c-h4 16s linear infinite; }
+  .k8s23c-h5 { animation: k8s23c-h5 16s linear infinite; }
+  .k8s23c-h6 { animation: k8s23c-h6 16s linear infinite; }
+  .k8s23c-key { opacity: 1; }
+}
+@keyframes k8s23c-p1 { 0%, 7% { opacity: .22; } 10%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p2 { 0%, 15% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p3 { 0%, 23% { opacity: .22; } 26%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p4 { 0%, 31% { opacity: .22; } 34%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p5 { 0%, 39% { opacity: .22; } 42%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p6 { 0%, 47% { opacity: .22; } 50%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-p7 { 0%, 55% { opacity: .22; } 58%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s23c-h1 { 0%, 2% { opacity: 0; } 3%, 8.5% { opacity: 1; } 10%, 100% { opacity: 0; } }
+@keyframes k8s23c-h2 { 0%, 2% { opacity: 0; } 3%, 16.5% { opacity: 1; } 18%, 100% { opacity: 0; } }
+@keyframes k8s23c-h3 { 0%, 18% { opacity: 0; } 19%, 24.5% { opacity: 1; } 26%, 100% { opacity: 0; } }
+@keyframes k8s23c-h4 { 0%, 26% { opacity: 0; } 27%, 32.5% { opacity: 1; } 34%, 100% { opacity: 0; } }
+@keyframes k8s23c-h5 { 0%, 26% { opacity: 0; } 27%, 40.5% { opacity: 1; } 42%, 100% { opacity: 0; } }
+@keyframes k8s23c-h6 { 0%, 42% { opacity: 0; } 43%, 48.5% { opacity: 1; } 50%, 100% { opacity: 0; } }
+</style>
+
+<div class="obsv-wrap" style="overflow-wrap:anywhere">
+
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 23편</div>
+  18편. k9s로 kubectl 명령 없이 클러스터를 둘러보는 법<br>
+  19편. 쿠버네티스 아키텍처 그림은 어떻게 읽을까<br>
+  20편. API 서버·스케줄러·컨트롤러 매니저를 하나씩 멈추면 무엇이 안 될까<br>
+  21편. 컨트롤 플레인은 왜 3대 이상이고 워커 노드 수에는 왜 정답이 없을까<br>
+  22편. etcd를 직접 열어 보면 쿠버네티스 객체와 Secret은 어떻게 저장돼 있을까<br>
+  <b>23편. 스케줄러는 필터와 스코어로 노드를 어떻게 고를까</b> &larr; 지금 이 글
+</div>
+
+<p>파드 두 개를 만들고 12초 뒤에 <code style="overflow-wrap:anywhere">kubectl get pods -o wide</code>로 확인해 보니 둘 다 Pending이었어요. <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-phase">Pending은 파드가 만들어졌지만 컨테이너를 아직 다 준비하지 못한 단계</a>예요. 어디서 막혔는지 알아보려면 NODE 칸도 같이 보세요. 이번에는 둘 다 <code>&lt;none&gt;</code>이었어요. 파드를 어느 노드에서 실행할지 정하는 스케줄러가 아직 노드를 고르지 못한 거예요.</p>
+<p>한 파드는 CPU를 3개 요청했어요. 다른 파드에는 <code>nodeSelector</code>로 <code>disktype=ssd</code> 라벨이 붙은 노드에서만 실행하도록 조건을 걸었어요. 쿠버네티스가 파드를 배치하지 못한 이유는 이벤트에 <code>FailedScheduling</code>으로 남아요. CPU를 3개 요청한 파드부터 볼게요.</p>
+<div class="obsv-code">FailedScheduling   0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 Insufficient cpu.
+                   preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling.</div>
+<p><code>0/4</code>는 노드 네 대 중 이 파드를 받을 수 있는 노드가 한 대도 없다는 뜻이에요. 그런데 CPU가 부족하다고 나온 건 세 대예요. 나머지 한 대는 CPU가 충분했을까요?</p>
+<p>그 무렵 제 메모에는 "스케줄러는 필터, 스코어라는 기술도 있대"라고 적혀 있었어요. <a href="https://dding-shark.tistory.com/708">2편</a>에서 본 스케줄러는 먼저 파드를 실행할 수 있는 노드를 추려요(필터). 후보가 여럿이면 그때 점수를 매겨요(스코어). 그런데 앞의 이벤트를 보고 나니 스케줄러가 어떤 순서로 무슨 조건을 검사하는지 궁금해졌어요. 그래서 파드 하나를 배치하는 과정을 처음부터 따라가 봤어요.</p>
+<p>Mac에서 Lima로 리눅스 가상 머신(VM) 4대를 띄웠어요. 쿠버네티스 클러스터를 만들고 노드를 추가할 때 쓰는 도구가 kubeadm인데, 저는 kubeadm v1.37.2로 네 대를 묶어 클러스터를 구성했어요. 한 대는 스케줄러와 API 서버를 띄워 클러스터를 관리하는 마스터로, 나머지 세 대는 실습 파드를 실행할 워커로 썼어요. 노드마다 파드에 나눠 줄 수 있는 CPU는 2개씩이었어요. <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/out">실습 스크립트와 실행 기록</a>은 파일 이름이 23으로 시작해요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; 스케줄러는 어떤 파드를 맡을까? 그 파드를 실행할 노드를 고르면 어디에 기록할까?<br>
+&middot; FailedScheduling 한 줄은 어떻게 끊어 읽을까?<br>
+&middot; 노드를 고르지 못하면 스케줄러는 언제 다시 배치를 시도할까?<br>
+&middot; 필터를 통과한 노드가 여럿이면 점수는 어떻게 매길까?<br>
+&middot; 스케줄러가 보는 CPU와 메모리는 실제 사용량일까?</p>
+
+<h2>1. 스케줄러가 노드를 고르면 kubelet이 컨테이너를 띄워요</h2>
+
+<p>노드가 아직 정해지지 않은 파드가 새로 생기면 스케줄러가 맡아서 어느 노드에서 돌릴지 골라요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/">kube-scheduler 문서</a>, "A scheduler watches for newly created Pods that have no Node assigned."). 고른 결과를 API 서버에 알리는 과정은 바인딩(binding)이라고 불러요. 2편에서 봤듯이 바인딩이 끝나면 파드의 <code style="font-family:Menlo,monospace;font-size:14px;">spec.nodeName</code>에 노드 이름이 들어가요.</p>
+<p>스케줄러가 할 일은 여기서 끝나요. 컨테이너를 띄우는 건 그 노드의 kubelet인데, kubelet도 API 서버를 지켜보고 있다가 자기 노드 이름이 적힌 파드가 보이면 일을 시작해요. 둘이 직접 통신하지는 않고 19편에서 본 대로 API 서버만 거쳐요.</p>
+<p>같은 문서에서는 스케줄러가 노드를 고르는 과정을 두 단계로 나눠 설명해요.</p>
+<div class="obsv-code">kube-scheduler selects a node for the pod in a 2-step operation:
+1. Filtering
+2. Scoring</div>
+<p>필터링(Filtering)을 거치고 나면 파드를 실행할 수 있는 노드만 남아요. 후보가 여럿이면 스코어링(Scoring) 단계에서 점수를 매겨 최고점을 받은 노드를 골라요. 문서에 따르면 최고점이 같을 때는 그중 하나를 무작위로 골라요. 반대로 후보가 없으면 앞의 두 파드처럼 노드를 배정받지 못한 채 기다려요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 스케줄링 프레임워크와 플러그인</div>
+  CPU가 충분한지 검사하는 코드와 노드에 점수를 매기는 코드는 스케줄러 안에서 서로 다른 시점에 실행돼요. 이렇게 단계마다 필요한 코드를 끼워 넣을 수 있게 만든 구조가 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/">스케줄링 프레임워크</a>예요. 코드를 끼워 넣는 자리를 확장 지점(extension point), 거기서 실행할 코드를 플러그인이라고 불러요. 프레임워크는 v1.19부터 정식 기능(stable)이고 플러그인은 스케줄러와 함께 컴파일돼요.
+</div>
+<p>스케줄러가 노드를 고르기 전에는 파드가 큐에서 차례를 기다려요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 460" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="파드는 큐에서 하나씩 나와 스케줄링 사이클에서 노드가 정해지고, 바인딩 사이클에서 그 노드 이름이 API 서버에 기록돼요. 필터를 통과한 노드가 없으면 PostFilter를 거쳐 큐로 돌아가요.">
+<defs>
+<marker id="k23arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker>
+<marker id="k23arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5533c" stroke-width="1.6" stroke-linecap="round"/></marker>
+</defs>
+<text x="350" y="28" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">파드 하나가 지나가는 확장 지점 순서</text>
+<g class="fm-1">
+<text x="25" y="58" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">① 큐</text>
+<path d="M25 68 C 70 66, 115 69, 160 67 C 162 80, 159 95, 161 108 C 115 110, 70 107, 24 109 C 23 95, 26 80, 25 68 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M164 88 C 170 87, 176 89, 182 88" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M188 68 C 233 66, 278 69, 323 67 C 325 80, 322 95, 324 108 C 278 110, 233 107, 187 109 C 186 95, 189 80, 188 68 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="340" y="84" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">새 파드를 검사해서 큐에 넣고</text>
+<text x="340" y="105" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272">우선순위가 높은 파드부터 하나씩 꺼내요</text>
+</g>
+<g class="fm-2">
+<path d="M250 112 C 210 128, 120 136, 68 154" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<text x="345" y="143" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">② 스케줄링 사이클 (파드 하나씩 차례로)</text>
+<path d="M25 162 C 50 160, 80 163, 105 161 C 107 175, 104 192, 106 206 C 80 208, 50 205, 24 207 C 23 192, 26 175, 25 162 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M107 184 C 110 183, 113 185, 116 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M120 160 C 145 158, 175 161, 200 159 C 202 175, 199 193, 201 208 C 175 210, 145 207, 119 209 C 118 193, 121 175, 120 160 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="126" y="230" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#4a7fb5" text-anchor="middle">갈 수 있는 노드만</text>
+</g>
+<g class="fm-3">
+<path d="M202 184 C 205 183, 208 185, 211 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M215 162 C 240 160, 270 163, 295 161 C 297 175, 294 192, 296 206 C 270 208, 240 205, 214 207 C 213 192, 216 175, 215 162 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M297 184 C 300 183, 303 185, 306 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M310 160 C 335 158, 365 161, 390 159 C 392 175, 389 193, 391 208 C 365 210, 335 207, 309 209 C 308 193, 311 175, 310 160 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M392 184 C 395 183, 398 185, 401 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M405 162 C 430 160, 460 163, 485 161 C 487 175, 484 192, 486 206 C 460 208, 430 205, 404 207 C 403 192, 406 175, 405 162 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="398" y="230" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="middle">가중치 적용 후 합산</text>
+</g>
+<g class="k8s23a-hold">
+<path d="M487 184 C 490 183, 493 185, 496 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M500 162 C 525 160, 555 163, 580 161 C 582 175, 579 192, 581 206 C 555 208, 525 205, 499 207 C 498 192, 501 175, 500 162 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M582 184 C 585 183, 588 185, 591 184" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M595 162 C 620 160, 650 163, 675 161 C 677 175, 674 192, 676 206 C 650 208, 620 205, 594 207 C 593 192, 596 175, 595 162 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="540" y="230" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">자원을 미리 확보해요</text>
+</g>
+<g class="fm-7">
+<path d="M192 212 C 193 224, 191 238, 192 250" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="8 6" stroke-linecap="round" marker-end="url(#k23arr2)"/>
+<path d="M115 256 C 145 254, 175 257, 205 255 C 207 268, 204 284, 206 297 C 175 299, 145 296, 114 298 C 113 284, 116 268, 115 256 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="272" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">통과 0대</text>
+<text x="74" y="291" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">일 때만</text>
+</g>
+<g class="fm-8">
+<path d="M208 276 C 216 275, 222 277, 230 276" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr2)"/>
+<text x="240" y="270" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">선점으로 자리가 나는지 따져 보고</text>
+<text x="240" y="291" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">FailedScheduling을 기록하고 다시 큐에 넣어요</text>
+</g>
+<g class="k8s23a-bind">
+<path d="M636 211 C 640 262, 600 300, 470 318" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<text x="395" y="357" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272" text-anchor="end">③ 바인딩 사이클 (여러 파드를 동시에)</text>
+<path d="M405 330 C 430 328, 460 331, 485 329 C 487 343, 484 360, 486 374 C 460 376, 430 373, 404 375 C 403 360, 406 343, 405 330 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M487 352 C 490 351, 493 353, 496 352" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M500 328 C 525 326, 555 329, 580 327 C 582 343, 579 361, 581 376 C 555 378, 525 375, 499 377 C 498 361, 501 343, 500 328 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M582 352 C 585 351, 588 353, 591 352" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k23arr1)"/>
+<path d="M595 330 C 620 328, 650 331, 675 329 C 677 343, 674 360, 676 374 C 650 376, 620 373, 594 375 C 593 360, 596 343, 595 330 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="540" y="400" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5" text-anchor="middle">API 서버에 spec.nodeName을 기록해요</text>
+<text x="540" y="421" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">그 노드의 kubelet이 보고 컨테이너를 띄워요</text>
+</g>
+<circle class="fm-mo k8s23a-ok" r="7" fill="#5a9e6f"/>
+<circle class="fm-mo k8s23a-no" r="7" fill="#b3502f"/>
+<g class="fm-1">
+<text x="92" y="96" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">PreEnqueue</text>
+<text x="255" y="96" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">QueueSort</text>
+</g>
+<g class="fm-2">
+<text x="65" y="193" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">PreFilter</text>
+<text x="160" y="194" font-family="Menlo, monospace" font-size="14" fill="#4a7fb5" text-anchor="middle">Filter</text>
+</g>
+<g class="fm-3">
+<text x="255" y="193" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">PreScore</text>
+<text x="350" y="194" font-family="Menlo, monospace" font-size="14" fill="#2e6b41" text-anchor="middle">Score</text>
+<text x="445" y="187" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">Normalize</text>
+<text x="445" y="201" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">Score</text>
+</g>
+<g class="k8s23a-hold">
+<text x="540" y="193" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">Reserve</text>
+<text x="635" y="193" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">Permit</text>
+</g>
+<g class="fm-7">
+<text x="160" y="287" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">PostFilter</text>
+</g>
+<g class="k8s23a-bind">
+<text x="445" y="362" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">PreBind</text>
+<text x="540" y="363" font-family="Menlo, monospace" font-size="14" fill="#4a7fb5" text-anchor="middle">Bind</text>
+<text x="635" y="362" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">PostBind</text>
+</g>
+<g class="fm-mo k8s23a-key"><circle cx="40" cy="392" r="7" fill="#5a9e6f"/><text x="54" y="398" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">갈 노드를 찾은 파드</text><circle cx="40" cy="416" r="7" fill="#b3502f"/><text x="54" y="422" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">통과한 노드가 0대인 파드</text></g>
+<g class="k8s23a-end">
+<text x="350" y="451" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">필터를 통과한 노드가 여럿이면 점수를 매겨 하나를 골라요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 스케줄러는 ② 스케줄링 사이클에서 필터와 스코어로 노드를 고르고 ③ 바인딩 사이클에서 그 결과를 API 서버에 알려요.</div>
+
+<p>파드가 차례를 기다릴 때부터 노드가 정해질 때까지 어떤 플러그인이 언제 실행되는지 볼게요.<br>
+&middot; <b>큐</b>: 파드를 큐에 넣기 전에 PreEnqueue에서 검사하고, 큐에 든 파드의 순서는 QueueSort에서 정해요.<br>
+&middot; <b>필터</b>: PreFilter와 Filter에서 노드를 걸러 내요. Filter에서는 노드마다 필터 플러그인을 정해진 순서로 실행해요. 노드가 필터 하나라도 통과하지 못하면 스케줄러는 그 노드를 더 검사하지 않아요.<br>
+&middot; <b>통과한 노드가 없을 때</b>: 이때만 PostFilter를 불러요. 문서에 나온 대표적인 예가 선점(preemption)인데, 우선순위가 더 낮은 파드를 내보내서 자리를 만드는 거예요.<br>
+&middot; <b>스코어</b>: PreScore, Score, NormalizeScore를 거치면서 점수를 매겨요.<br>
+&middot; <b>노드를 고른 뒤</b>: 바인딩이 끝나기 전에 Reserve에서 그 노드의 자원을 이 파드 몫으로 잡아 둬요. Permit에서는 바인딩을 허락하거나 미루거나 거절할 수 있어요.</p>
+<p>노드를 고를 때는 파드를 하나씩 차례로 처리하지만, 고른 결과를 API 서버에 쓸 때는 여러 파드를 동시에 처리할 수 있어요("Scheduling cycles are run serially, while binding cycles may run concurrently.").</p>
+<p>그래서 앞 파드의 바인딩이 아직 안 끝났는데 다음 파드의 노드를 고르게 될 수도 있어요. 이때 다음 파드가 같은 자원을 또 차지하지 않도록 미리 잡아 두는 단계가 Reserve예요("It exists to prevent race conditions while the scheduler waits for the bind to succeed.").</p>
+<p><span class="obsv-mark">필터에서는 "이 파드가 갈 수 있는 노드인가"만 보고, 스코어에서는 "갈 수 있는 노드 가운데 어디가 나은가"를 정해요.</span> 맨 앞의 두 파드는 필터를 통과한 노드가 한 대도 없어서 스케줄러가 점수를 매기지 않았어요. FailedScheduling 메시지에도 필터 결과에 이어 PostFilter 결과가 바로 나와요.</p>
+
+<h2>2. 스케줄러는 CPU를 확인하기 전에 taint 때문에 마스터를 후보에서 뺐어요</h2>
+
+<p>먼저 Mac에서 <a href="https://github.com/DDINGJOO/k8s-playground">k8s-playground</a> 저장소 루트로 이동하세요. 스크립트에서 쓰는 <code>./lab kubectl</code>로 확인할게요. <code style="overflow-wrap:anywhere">./lab kubectl config current-context</code>를 실행해 접속 대상이 실습 클러스터인지 확인하세요. 그런 다음 <code style="overflow-wrap:anywhere">./lab kubectl get nodes -L disktype</code>을 실행해 <code>disktype=ssd</code>인 노드가 없는지 보세요. k8s-worker2에는 disktype 라벨 자체가 없어야 해요. 클러스터 안에서 파드 같은 자원을 구분해 관리하는 공간을 네임스페이스라고 해요. <code style="overflow-wrap:anywhere">./lab kubectl get pods</code>로 지금 쓸 네임스페이스에 filter-cpu3와 filter-nodeselector라는 파드가 없는지도 확인하세요. 스크립트가 끝날 때 파드 두 개와 라벨을 지우거든요.</p>
+<p>저장소 루트에서 두 단계 아래 폴더에 <code style="overflow-wrap:anywhere">23-scheduler-filter.sh</code>를 복사하세요. 예를 들어 루트 아래에 <code>study/out</code>을 만들었다면 그 폴더에서 <code style="overflow-wrap:anywhere">bash 23-scheduler-filter.sh</code>를 실행하면 스크립트가 루트로 돌아가 두 파드를 만들어요. 출력에서 NODE가 <code>&lt;none&gt;</code>인지 확인하고 각 파드의 FailedScheduling을 비교해 보세요. 이어서 worker2에 라벨을 붙인 결과는 3절에서 볼게요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/23/01-failedscheduling.png" alt="kubectl get pods로 filter-cpu3와 filter-nodeselector가 12초째 Pending이고 NODE가 none인 화면. filter-cpu3 이벤트는 0/4 nodes are available: 1 node(s) had untolerated taint(s), 3 Insufficient cpu. preemption: 0/4 nodes are available: 4 Preemption is not helpful for scheduling. filter-nodeselector 이벤트는 3 node(s) didn't match Pod's node affinity/selector이고 15:05:46에 k8s-worker2에 disktype=ssd 라벨을 붙인 뒤 15:05:56에는 filter-nodeselector가 k8s-worker2에서 Running이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. 두 파드 모두 필터를 통과한 노드가 한 대도 없었어요. worker2에 라벨을 붙이자 nodeSelector 파드가 그 노드로 갔어요.</div>
+
+<p>CPU 3개짜리 파드(filter-cpu3)의 메시지부터 끊어 볼게요.</p>
+<div class="obsv-code">0/4 nodes are available:                       필터를 통과한 노드 0대 / 전체 4대
+  1 node(s) had untolerated taint(s),          마스터: 허용하지 않은 taint가 있다    (TaintToleration)
+  3 Insufficient cpu.                          워커 3대: CPU가 모자란다            (NodeResourcesFit)
+preemption: 0/4 nodes are available:           PostFilter(선점)가 다시 따져 본 결과
+  4 Preemption is not helpful for scheduling.  4대 모두 다른 파드를 내보내도 소용없다</div>
+<p>&rarr; <span class="obsv-mark">앞부분은 필터 결과이고 "preemption:" 뒤는 PostFilter 결과예요.</span> 이유 앞의 숫자는 그 이유로 빠진 노드가 몇 대인지 센 건데, 이번 메시지에서는 다 더하면 전체 노드 수와 같아요(1 + 3 = 4).</p>
+
+<h3>1 node(s) had untolerated taint(s): 마스터는 taint에서 걸렸다</h3>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: taint와 toleration</div>
+  노드가 파드를 가려 받게 하려면 노드에 taint를 붙이고, 그 노드에도 들어가야 하는 파드에는 그 taint를 허용한다는 toleration을 적어요. effect가 NoSchedule인 taint가 붙은 노드에는 그 taint를 허용하지 않는 파드가 새로 들어갈 수 없어요. kubeadm은 마스터에 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">node-role.kubernetes.io/control-plane:NoSchedule</code>을 붙여요(5편).
+</div>
+<p><a href="https://dding-shark.tistory.com/748">24편 실습</a>에서 노드별로 taint를 확인했을 때는 k8s-master에만 있었어요. 이 파드에는 마스터의 taint를 허용하는 toleration이 없어서 <a href="https://kubernetes.io/docs/reference/scheduling/config/#scheduling-plugins">TaintToleration 플러그인</a>에서 걸렸어요. 마스터는 여기서 검사가 끝나니 CPU가 부족해도 이벤트에 그 이유가 나오지 않아요. 실제로 마스터도 파드에 줄 수 있는 CPU가 2개뿐이었어요.</p>
+
+<h3>3 Insufficient cpu: requests 합이 allocatable을 넘는다</h3>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: requests와 allocatable</div>
+  컨테이너마다 "이만큼은 보장해 달라"고 적는 CPU·메모리 양이 requests예요. allocatable은 노드 전체 용량(capacity)에서 시스템 몫을 떼고 파드에 나눠 줄 수 있는 양이에요. 우리 워커의 allocatable은 CPU 2, 메모리 3896020Ki(약 3.7GiB, worker3만 3896016Ki)예요.
+</div>
+<p>워커 세 대에서는 NodeResourcesFit이 기존 파드와 새 파드의 requests를 더해 allocatable과 비교해요. 워커 한 대가 줄 수 있는 CPU는 2개인데 새 파드 하나가 3개를 요청했어요. 워커를 비워도 이 파드는 들어갈 수 없어요.</p>
+
+<h3>preemption: 4 Preemption is not helpful: 다른 파드를 내보내도 자리가 안 생긴다</h3>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 선점 (preemption)</div>
+  파드마다 우선순위(priority)가 있어요. 스케줄러는 새 파드를 배치할 노드를 찾지 못하면 새 파드보다 우선순위가 낮은 파드를 내보내서(evict) 자리를 만들 수 있는지 살펴봐요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/">Pod Priority and Preemption 문서</a>). 기본 스케줄러에서는 DefaultPreemption 플러그인이 PostFilter 자리에서 이 일을 해요.
+</div>
+<p>필터에서 노드가 모두 빠졌으니 다음은 PostFilter 차례예요. 다른 파드를 내보내면 들어갈 노드가 생기는지 선점 플러그인이 다시 따져 봤는데, 네 노드 모두 소용없다고 나왔어요.</p>
+<p>4절의 req-4도 CPU가 부족해서 배정에 실패했는데 그때는 선점 대상을 찾지 못했다고 나왔어요. 두 메시지는 왜 다를까요? v1.37.2 소스에서 필터가 두 가지 상태를 각각 언제 돌려주는지 살펴볼게요. <code style="font-family:Menlo,monospace;font-size:14px;">Unschedulable</code>이면 스케줄러는 우선순위가 낮은 파드를 내보내서 자리를 만들 수 있을지 검토해요. req-4처럼 내보낼 파드가 없을 수도 있어요. 어떤 파드를 내보내도 배치할 수 없을 때는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">UnschedulableAndUnresolvable</code>을 돌려줘요. 필터가 이 값을 돌려주면 스케줄러는 그 노드를 선점 후보에서 빼요. 이벤트에는 "Preemption is not helpful for scheduling"이라고 나와요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/preemption/preemption.go">preemption.go</a>).</p>
+<p>이번에는 네 노드 모두에서 필터 플러그인이 <code style="overflow-wrap:anywhere">UnschedulableAndUnresolvable</code>을 돌려줬어요. 마스터에는 허용하지 않은 taint가 있어서 TaintToleration이 이 값을 돌려줬어요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/tainttoleration/taint_toleration.go">taint_toleration.go</a>). 파드가 요청한 CPU 3개는 워커 한 대가 줄 수 있는 2개보다 많아서 NodeResourcesFit이 같은 값을 돌려줬고요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/fit.go">fit.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">Unresolvable: podRequest.MilliCPU &gt; nodeInfo.GetAllocatable().GetMilliCPU()</code>).</p>
+<p>nodeSelector 파드(filter-nodeselector)의 메시지는 두 번째 이유만 달라서 "3 node(s) didn't match Pod's node affinity/selector"라고 나와요. nodeSelector를 썼는데 node affinity까지 같이 나오는 건 NodeAffinity 플러그인 하나가 둘을 함께 맡고 있어서예요. node affinity도 노드 라벨로 조건을 적는 방법인데 4절에서 써 볼게요. 이 파드에서도 선점은 소용없다고 나왔어요. 다른 파드를 내보낸다고 노드에 없던 라벨이 생기지는 않으니까요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/nodeaffinity/node_affinity.go">node_affinity.go</a>에서도 UnschedulableAndUnresolvable을 돌려줘요).</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: 이벤트에는 노드마다 처음 통과하지 못한 필터가 알려 준 사유만 남아요</div>
+  &bull; 필터 하나에서 사유가 여러 개 나올 수도 있어요. CPU와 메모리가 함께 모자라면 NodeResourcesFit은 두 가지를 다 알려 줘요(fit.go). 이때는 사유별로 노드 수를 더하면 전체 노드 수보다 커져요<br>
+  &bull; 그래서 메시지에 나온 문제를 해결해도 그 노드가 다음 필터에서 또 걸릴 수 있어요. 이 파드에 마스터의 taint를 허용하는 toleration을 넣어도 CPU를 3개 요청하는 한 마스터에는 여전히 들어가지 못해요<br>
+  &bull; "preemption:" 뒤가 전부 not helpful이면 파드의 우선순위를 높여도 소용없어요. 요청이나 노드 조건부터 고쳐야 해요
+</div>
+
+<h2>3. worker2에 라벨을 붙이자 기다리던 파드가 배정됐어요</h2>
+
+<p>15:05:46에 <code style="overflow-wrap:anywhere">kubectl label node k8s-worker2 disktype=ssd</code>로 라벨을 붙였어요. 10초 뒤인 15:05:56에 다시 조회했을 때는 그림 2의 마지막 줄처럼 filter-nodeselector가 이미 worker2에서 Running이었어요. 이벤트에도 Created와 Started가 차례로 남았고요. <span class="obsv-mark">파드를 다시 만들지 않아도 스케줄러가 배치를 다시 시도했어요.</span> 실험을 마치고 라벨은 지웠어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 스케줄링 큐</div>
+  아직 노드를 받지 못한 파드는 스케줄러 안의 큐에서 기다려요. 스케줄러는 바로 배치를 시도할 파드를 active queue에 넣어요. 배치에 실패한 뒤 대기 시간이 아직 남은 파드는 backoff queue에 넣고요. 조건이 바뀌어야 배치할 수 있는 파드는 unschedulable Pods 목록에서 따로 기다려요. 모두 Scheduling Framework 문서의 PreEnqueue·QueueingHint 설명에 나오는 이름이에요.
+</div>
+<p>그럼 스케줄러는 언제 배치를 다시 시도할까요? 플러그인마다 어떤 변화를 지켜볼지 미리 등록해 둬요. v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/nodeaffinity/node_affinity.go">NodeAffinity 코드</a>를 보면 <code>EventsToRegister</code>에 노드 추가(Add)와 라벨 변경(UpdateNodeLabel)이 있어요. worker2에 라벨을 붙이면 두 번째 조건에 해당해요.</p>
+<p>이런 변화가 생기면 스케줄러는 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/#queueinghint">QueueingHint</a>라는 함수를 호출해요. 이제 파드를 배치할 수 있을 것 같으면 스케줄러가 파드를 다시 큐에 넣어요. 바로 배치를 시도할 수 있으면 active queue에, 대기 시간이 남아 있으면 backoff queue에 넣어요("When the QueueingHint finds that the event might make the Pod schedulable, the Pod is put into the active queue or the backoff queue").</p>
+<p>파드 배치에 실패하면 곧바로 다시 시도하지 않도록 잠시 기다려요. 이 대기 시간(백오프)은 스케줄러 설정에서 확인할 수 있어요. 당시 스케줄러의 설정을 <code style="font-family:Menlo,monospace;font-size:14px;">/configz</code>에서 읽어 보니(읽는 방법은 4절에 있어요) <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">podInitialBackoffSeconds: 1</code>, <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">podMaxBackoffSeconds: 10</code>이었어요. 백오프는 1초부터 시작해서 배치에 실패할 때마다 최대 10초까지 늘어나요. 다만 배치에 실패한 파드가 목록에 머무는 시간은 10초를 넘을 수도 있어요. 노드 라벨이 바뀌는 등 배치를 다시 시도할 만한 변화가 생길 때까지 기다리거든요. 앞에서 본 10초는 스크립트가 다시 조회하기까지 기다린 시간이라서 실제로 배정까지 몇 초가 걸렸는지는 알 수 없어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: Pending 파드를 만나면</div>
+  &bull; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl describe pod &lt;파드&gt;</code>의 Events나 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl get events --field-selector involvedObject.name=&lt;파드&gt;</code>에서 FailedScheduling 메시지를 먼저 봐요<br>
+  &bull; 이유 앞의 숫자로 몇 대가 어떤 필터에서 빠졌는지 세고, "preemption:" 뒤가 전부 not helpful인지 확인해요<br>
+  &bull; 노드에 필요한 라벨이 붙거나 다른 파드가 빠져 자리가 나면 스케줄러가 기존 파드의 배치를 다시 시도해요. nodeSelector 같은 조건을 잘못 적었다면 파드를 만든 워크로드의 설정부터 확인하세요
+</div>
+
+<h2>4. 후보가 여럿이면 플러그인별 점수에 가중치를 곱해 더해요</h2>
+
+<p>라벨을 붙이자 worker2 한 대만 필터를 통과했어요. <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/schedule_one.go">v1.37.2의 schedule_one.go</a>를 보면 후보가 한 대일 때는 점수를 매기지 않고 바로 골라요. 그래서 이번에는 워커 세 대를 비교할 수 있도록 기존 <code style="overflow-wrap:anywhere">kubernetes.io/hostname</code> 라벨로 선호하는 노드를 지정했어요.</p>
+<p>Mac에서 k8s-playground 저장소 루트로 이동해 <code style="overflow-wrap:anywhere">./lab kubectl get nodes -L kubernetes.io/hostname</code>을 실행하세요. <code>k8s-worker3</code> 행에서 hostname 라벨 값이 노드 이름과 같은지 확인하세요. 스크립트가 배치를 예측할 때는 노드 이름을 비교하지만 실제 파드에는 라벨로 조건을 걸거든요.</p>
+<p>이번에는 CPU를 500m(0.5코어)씩 요청하는 파드 네 개를 만들 거예요. worker3에 CPU가 1500m 이상 2000m 미만 남아 있으면 파드 세 개까지는 들어가지만 네 번째 파드까지 받기에는 CPU가 모자라요. <code style="overflow-wrap:anywhere">./lab kubectl describe nodes</code>로 노드별 CPU 여유분을 계산할 수 있어요. <code>Allocatable</code>의 CPU 용량에서 <code>Allocated resources</code>의 CPU Requests 값을 빼면 돼요. 네 번째 파드를 받을 다른 워커에도 CPU가 500m 이상 남아 있어야 해요.</p>
+<p>실습 클러스터에 이미 w23이라는 네임스페이스가 있다면 이 스크립트를 실행하지 마세요. 스크립트가 실습용 네임스페이스 w23을 만들고 마지막에 통째로 지우거든요. 점수는 Mac에서 Python 3으로 계산해요. 또 <code>./lab ssh master</code>로 마스터에 접속해 sudo를 쓸 수 있어야 해요. 마스터에서 관리자 인증서로 <code>https://127.0.0.1:10259/<wbr>configz</code>를 읽어 스케줄러 설정부터 출력하거든요. 준비가 끝나면 앞의 스크립트와 같은 폴더에 <code>23-scheduler-score.sh</code>를 두고 그 폴더에서 <code style="overflow-wrap:anywhere">bash 23-scheduler-score.sh</code>를 실행하세요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/23/02-scheduler-profile.png" alt="kube-scheduler의 /configz에서 꺼낸 프로필. default-scheduler, podInitialBackoffSeconds 1, podMaxBackoffSeconds 10. multiPoint 플러그인 가중치는 TaintToleration 3, NodeAffinity 2, NodeResourcesFit 1, PodTopologySpread 2, InterPodAffinity 2, DynamicResources 2, NodeResourcesBalancedAllocation 1, ImageLocality 1이고 NodeResourcesFit의 scoringStrategy는 LeastAllocated(cpu 1, memory 1)이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 3. 우리 스케줄러가 점수 플러그인마다 주는 가중치예요. NodeResourcesFit은 LeastAllocated 전략을 쓰고 있어요.</div>
+
+<p>제가 실습할 때 <code>/configz</code>에서 확인한 가중치는 TaintToleration이 3으로 가장 크고, NodeAffinity·PodTopologySpread·InterPodAffinity·DynamicResources가 2, NodeResourcesFit·NodeResourcesBalancedAllocation·ImageLocality가 1이었어요. 이 가중치는 v1.37.2 소스에 나온 기본값(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/apis/config/v1/default_plugins.go">default_plugins.go</a>)과 같았어요. 아래 표에서 TaintToleration은 <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/">PreferNoSchedule taint</a> 가운데 이 파드가 허용하지 않은 것만 세요. NoSchedule과 달리 이 조건에 걸려도 후보에 남을 수 있어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: node affinity의 required와 preferred</div>
+  node affinity로 조건을 적을 때는 꼭 지켜야 하는 조건인지, 되도록 맞추면 되는 조건인지에 따라 적는 칸이 달라요. <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">requiredDuringSchedulingIgnoredDuringExecution</code>에 적으면 규칙에 맞는 노드가 없을 때 스케줄하지 않아요(nodeSelector와 같은 역할). <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">preferredDuringSchedulingIgnoredDuringExecution</code>에 적으면 맞는 노드를 찾아보고 없어도 스케줄해요. preferred 규칙마다 가중치(weight)를 1~100 사이로 정해요. 스케줄러는 노드가 만족하는 규칙의 weight를 더해 NodeAffinity 점수를 계산해요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-affinity">Assigning Pods to Nodes 문서</a>).
+</div>
+<p>표에서 InterPodAffinity는 다른 파드가 어디에 있는지도 따져요. 예를 들어 특정 파드와 같은 노드에 배치하고 싶으면 affinity를, 같은 노드를 피하고 싶으면 anti-affinity를 써요.</p>
+<div class="obsv-code">플러그인                          가중치  점수를 주는 기준
+TaintToleration                     3     PreferNoSchedule taint를 덜 가진 노드
+NodeAffinity                        2     preferred 규칙의 weight 합이 큰 노드
+PodTopologySpread                   2     분산 규칙(topologySpreadConstraints)을 덜 어기는 노드
+InterPodAffinity                    2     파드 간 affinity·anti-affinity 선호에 맞는 노드
+NodeResourcesFit                    1     LeastAllocated: requests가 덜 찬 노드
+NodeResourcesBalancedAllocation     1     CPU와 메모리 requests 비율이 고르게 되는 노드
+ImageLocality                       1     컨테이너 이미지를 이미 가진 노드</div>
+<p>실습 스크립트에서는 NodeResourcesBalancedAllocation(Balanced) 점수를 이렇게 추정했어요. 노드마다 파드가 요청한 CPU와 메모리의 합계가 각각 해당 자원의 할당 가능량(allocatable)에서 몇 퍼센트를 차지하는지 계산해요. 새 파드를 배치했을 때 두 비율의 차이가 많이 줄어드는 노드일수록 높은 점수를 줘요.</p>
+<p>&rarr; 플러그인이 노드마다 점수를 내면 거기에 가중치를 곱해서 모두 더해요. 이렇게 더한 값이 가장 큰 노드가 뽑혀요("The scheduler will then select the node with the highest weighted scores sum."). 가중치를 곱하기 전의 점수는 0~100 안에 들어야 해서, NodeAffinity처럼 처음 낸 점수가 100을 넘을 수 있는 플러그인은 NormalizeScore에서 먼저 범위를 맞춰요. NodeResourcesFit과 NodeResourcesBalancedAllocation은 처음부터 0~100으로 점수를 내니까 이 단계를 건너뛰어요(v1.37.2 framework.go).</p>
+<p>이번 파드는 별도 장치나 저장 공간을 요청하지 않아서 표에서 DynamicResources와 VolumeBinding은 뺐어요.</p>
+<div class="obsv-callout">
+<div class="obsv-ct">장치나 저장 공간을 요청할 때 보는 점수</div>
+<p>GPU 같은 장치를 요청할 때 쓰는 객체가 ResourceClaim이에요. v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go">DynamicResources 코드</a>를 보면 이번처럼 ResourceClaim이 없을 때 점수는 0이에요. 파드에서 쓸 저장 공간을 요청할 때는 PVC(PersistentVolumeClaim)를 써요. 이번 파드는 PVC도 없어서 VolumeBinding 점수 역시 0이에요.</p>
+<p>그런데 VolumeBinding의 가중치는 configz에 0으로 찍혀도 실제 계산에선 1이에요. 점수 단계가 있는 플러그인인데 가중치가 비어 있으면(0이면) 스케줄러가 1로 치거든요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/runtime/framework.go">framework.go</a>의 <code style="font-family:Menlo,monospace;font-size:14px;">getValidScoreWeights</code>). 저장 공간에 따라 점수를 매기는 StorageCapacityScoring은 v1.37에서 기본으로 켜져 있어요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/volumebinding/volume_binding.go">volume_binding.go</a>).</p>
+</div>
+
+<h3>worker3을 선호해도 CPU가 모자라면 다른 노드로 가요</h3>
+<p>첫 실험에서는 worker3을 선호하는 preferred 규칙의 weight를 100으로 정했어요. 이 규칙을 적용한 파드 네 개를 하나씩 만들었어요. 파드마다 pause 컨테이너 하나가 CPU 500m(0.5코어)과 메모리 32Mi를 요청해요. 표의 점수는 제가 파드를 만들기 직전에 계산한 값이에요. 스크립트에서 각 파드의 <code>spec.nodeName</code>을 조회해 실제로 배정된 노드와 비교했어요.</p>
+<p>worker3에 있던 파드들의 CPU 요청량은 총 350m이었어요. 500m씩 요청하는 파드 세 개를 더하면 1850m(350 + 1500)이 돼요. 네 번째 파드까지 더하면 2350m으로, worker3이 내줄 수 있는 2000m을 넘어요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/23/03-preferred.png" alt="pref-3과 pref-4를 만들기 직전의 점수 계산표와 결과. pref-3 직전 worker3의 requests는 1350m, 점수용 CPU는 1950m이었다. Fit 29점, Balanced 68점, NodeAffinity×2 200점을 합하면 297점으로 세 워커 중 가장 높았다. pref-3은 k8s-worker3으로 갔다. pref-4 직전 worker3은 requests 1850m이라 필터 탈락(Fit 28)이고 worker2가 112점, worker1이 111점이라 pref-4는 k8s-worker2로 갔다. pref-1과 pref-2는 k8s-worker3에서 Running이고 pref-3은 k8s-worker3에서, pref-4는 k8s-worker2에서 ContainerCreating이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 4. 선호 점수 200을 받던 worker3도 CPU가 차자 필터에서 빠졌고, 네 번째 파드는 worker2로 갔어요.</div>
+
+<p>스크립트는 필터에서 탈락한 노드도 비교할 수 있게 항목별 점수를 계산해요. 그래서 pref-4의 worker3 행에도 선호 점수 200이 보이지만 합계는 <code>-</code>로 표시했어요. 실제 스케줄러는 필터에서 빠진 노드에 점수를 매기지 않아요.</p>
+<p>각 열은 이렇게 읽으면 돼요.<br>
+&middot; <b>requests</b>: 노드에 이미 있는 파드의 requests 합이에요. 스크립트는 필터 통과 여부와 Balanced 점수를 계산할 때 이 값을 그대로 써요.<br>
+&middot; <b>점수용</b>: 스크립트에서 NodeResourcesFit(Fit) 점수를 계산할 때 쓴 값이에요. 컨테이너의 요청량이 빠져 있거나 0이면 그 자리에 값을 채워 넣었는데, 어떤 값을 썼는지는 6절에서 볼게요.<br>
+&middot; <b>Fit, Balanced</b>: NodeResourcesFit과 NodeResourcesBalancedAllocation의 점수이고 둘 다 가중치가 1이에요.<br>
+&middot; <b>NodeAffinity×2</b>: worker3만 weight 100을 받아요. NormalizeScore에서 가장 큰 값을 100으로 맞추고 가중치 2를 곱하니까 200이 돼요.</p>
+<p>실험 파드로 요청을 보내는 Service도, 파드 수를 일정하게 유지하는 ReplicaSet도 없었어요. ResourceClaim도 쓰지 않았고요. PreferNoSchedule taint와 pause 이미지 보유 여부는 세 워커가 같다고 가정했어요.</p>
+<p>그래서 TaintToleration·PodTopologySpread·InterPodAffinity·ImageLocality·DynamicResources는 워커마다 점수 차이가 없을 거라고 보고 계산에서 뺐어요. 이 다섯 플러그인이 실제로 몇 점을 줬는지는 확인하지 않았어요.</p>
+<p><a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/least_allocated.go">Fit</a>과 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/framework/plugins/noderesources/balanced_allocation.go">Balanced</a>는 실습 스크립트로 계산한 예상 점수예요. Balanced의 세부 계산식까지 v1.37.2 구현과 일치하는지는 확인하지 못했어요. v1.37.2에서 자원 점수를 로그로 보려면 <code style="overflow-wrap:anywhere">resource_allocation.go</code>의 <code>logger.V(10)</code>에 맞춰 로그 레벨을 10으로 올려야 해요. 다른 실험에도 쓰는 클러스터라 설정은 그대로 뒀어요.</p>
+<p>앞 파드에 노드가 배정된 뒤에 다음 파드를 만들었으니 계산할 때마다 앞 파드의 requests도 들어가요. 이 절의 네 번과 5절의 여섯 번을 합해 열 번 모두 계산상 최고점을 받은 노드에 파드가 배정됐어요. 최고점이 같을 때는 그중 한 대로 갔고요.</p>
+<p>pref-1부터 pref-3까지는 worker3이 계속 최고점이었어요. 파드가 하나씩 들어갈 때마다 worker3의 Fit은 43, 30, 29로 떨어졌지만 NodeAffinity 200점이 있어서 다른 노드가 따라잡지 못했어요.</p>
+<p>pref-3 직전에는 Fit이 30에서 29로 1점만 내려갔어요. 점수용 CPU 1950m에 500m을 더하면 2450m이라 allocatable 2000m을 넘는데, least_allocated.go에서는 이렇게 넘친 자원을 0점으로 쳐요. CPU 점수가 이미 2점까지 떨어져 있었으니 0점이 돼도 차이가 작았던 거예요. 그래서 Fit은 (CPU 0 + 메모리 58) / 2 = 29점이에요. 여기에 Balanced 68점과 선호 점수 200점을 더하면 297점이 돼요. 그런데도 worker3은 필터를 통과했어요. 필터는 점수용 값이 아니라 requests(1350m + 500m = 1850m)로 판단하거든요.</p>
+<p>pref-4를 배치하기 직전에 worker3에 있던 파드들의 CPU 요청량은 총 1850m이었어요. 여기에 pref-4가 요청한 500m을 더하면 2000m을 넘어서 worker3은 필터를 통과하지 못했어요. 스크립트로 계산한 소계는 worker1이 111점, worker2가 112점으로 worker2가 1점 앞섰어요. 실제로 네 번째 파드도 worker2로 갔어요.</p>
+
+<h3>worker3을 필수로 지정하니 네 번째 파드는 Pending에 머물렀어요</h3>
+<p>앞에서 만든 파드 네 개를 지운 뒤 CPU와 메모리 요청량은 그대로 두고 worker3을 선호하던 규칙을 필수(required)로 바꿨어요. 이번에도 파드를 네 개 만들었어요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/23/04-required.png" alt="requiredDuringSchedulingIgnoredDuringExecution으로 worker3만 허용한 req-1부터 req-4. req-1, req-2, req-3은 k8s-worker3에서 Running이고 req-4는 Pending이다. req-4 이벤트는 0/4 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s), 2 node(s) didn't match Pod's node affinity/selector. preemption: 0/4 nodes are available: 1 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling이다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 5. required로 바꾸자 네 번째 파드는 갈 곳이 없어 Pending으로 남았어요.</div>
+
+<p>세 개는 worker3으로 갔고 네 번째인 req-4가 Pending으로 남았어요. 메시지를 2절에서처럼 끊어 보면 1(worker3, CPU 부족) + 1(마스터, taint) + 2(worker1·2, affinity 불일치) = 4예요.</p>
+<p>"preemption:" 뒤는 2절과 달랐어요. 지금은 worker3에 CPU가 부족하지만 req-4가 요청한 500m은 worker3이 파드에 내줄 수 있는 2000m보다 적어요. 그래서 선점 플러그인이 worker3에서 req-4가 들어갈 자리를 만들 수 있을지 따져 봤지만 내보낼 파드를 찾지 못했어요("No preemption victims found for incoming pod").</p>
+<p>선점으로 내보낼 수 있는 건 새로 들어올 파드보다 우선순위가 낮은 파드뿐이에요. PriorityClass라는 객체에 우선순위 값을 정해 두고 파드의 priorityClassName에 그 객체의 이름을 적어요. 파드에서 priorityClassName을 생략하면 어떻게 될까요? 기본값으로 지정한 PriorityClass(globalDefault)가 없으면 우선순위는 0이에요(Pod Priority and Preemption 문서). 19편에서 어드미션 플러그인이 파드에 붙이던 <code style="font-family:Menlo,monospace;font-size:14px;">priority = 0</code>이 이 값이에요. 우리 클러스터에도 그런 PriorityClass가 없고 req-4에는 priorityClassName을 적지 않았으니 우선순위가 0이에요.</p>
+<p>17:12:10에 worker3의 파드를 조회했을 때는 우선순위가 0보다 낮은 파드는 없었어요. myweb 같은 파드는 0이었고, calico-node·kube-proxy·CoreDNS 같은 시스템 파드는 PriorityClass가 system-node-critical이나 system-cluster-critical이라 더 높았어요. 먼저 들어간 req-1~3도 req-4와 똑같이 우선순위가 0이에요. 이 목록과 설정을 보면 req-4보다 우선순위가 낮은 파드가 없었던 듯해요. 다만 17:16:32에 실패 이벤트를 확인했을 때의 전체 파드 목록은 남아 있지 않아요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 414" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="worker3이 가득 찼을 때 preferred로 적은 pref-4는 필터를 통과한 worker2로 가고, required로 적은 req-4는 갈 수 있는 노드가 없어 Pending으로 남아요.">
+<defs>
+<marker id="k23arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round"/></marker>
+<marker id="k23arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5533c" stroke-width="1.6" stroke-linecap="round"/></marker>
+</defs>
+<text x="350" y="28" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">worker3에 CPU가 150m 남으면 네 번째 파드는 어디로 갈까요?</text>
+<text x="20" y="62" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#4a7fb5">preferred (점수)</text>
+<text x="20" y="225" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18">required (필터)</text>
+<path d="M20 198 C 230 196, 460 200, 680 198" fill="none" stroke="#d8cfba" stroke-width="2" stroke-dasharray="8 8" stroke-linecap="round"/>
+<g class="fm-1">
+<path d="M20 74 C 60 72, 100 75, 140 73 C 142 92, 139 112, 141 132 C 100 134, 60 131, 19 133 C 18 112, 21 92, 20 74 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="80" y="99" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">pref-4</text>
+<text x="80" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">CPU 500m</text>
+<path d="M20 237 C 60 235, 100 238, 140 236 C 142 255, 139 275, 141 295 C 100 297, 60 294, 19 296 C 18 275, 21 255, 20 237 Z" fill="#fffdf7" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="80" y="262" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">req-4</text>
+<text x="80" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">CPU 500m</text>
+</g>
+<g class="fm-2">
+<path d="M220 74 C 260 72, 300 75, 340 73 C 342 92, 339 112, 341 132 C 300 134, 260 131, 219 133 C 218 112, 221 92, 220 74 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="280" y="99" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">worker1</text>
+<text x="258" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">통과</text>
+<path d="M375 74 C 415 72, 455 75, 495 73 C 497 92, 494 112, 496 132 C 455 134, 415 131, 374 133 C 373 112, 376 92, 375 74 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="435" y="99" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">worker2</text>
+<text x="406" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">통과</text>
+<path d="M530 74 C 570 72, 610 75, 680 73 C 682 92, 679 112, 681 132 C 610 134, 570 131, 529 133 C 528 112, 531 92, 530 74 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="605" y="97" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">worker3 1850/2000m</text>
+<text x="605" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">CPU 부족으로 탈락</text>
+<path d="M220 237 C 260 235, 300 238, 340 236 C 342 255, 339 275, 341 295 C 300 297, 260 294, 219 296 C 218 275, 221 255, 220 237 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="280" y="262" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">worker1</text>
+<text x="280" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">affinity 불일치</text>
+<path d="M375 237 C 415 235, 455 238, 495 236 C 497 255, 494 275, 496 295 C 455 297, 415 294, 374 296 C 373 275, 376 255, 375 237 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="435" y="262" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">worker2</text>
+<text x="435" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">affinity 불일치</text>
+<path d="M530 237 C 570 235, 610 238, 680 236 C 682 255, 679 275, 681 295 C 610 297, 570 294, 529 296 C 528 275, 531 255, 530 237 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="605" y="260" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">worker3 1850/2000m</text>
+<text x="605" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">Insufficient cpu</text>
+</g>
+<g class="fm-4">
+<text x="297" y="121" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">111점</text>
+<text x="443" y="121" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">112점</text>
+</g>
+<g class="fm-5">
+<path d="M143 104 C 220 182, 370 178, 428 138" fill="none" stroke="#5a9e6f" stroke-width="2.4" stroke-linecap="round" marker-end="url(#k23arr3)"/>
+<path d="M143 266 C 160 300, 230 330, 300 334" fill="none" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" marker-end="url(#k23arr4)"/>
+</g>
+<circle class="fm-mo k8s23b-pref" r="7" fill="#5a9e6f"/>
+<g class="fm-6">
+<path d="M375 74 C 415 72, 455 75, 495 73 C 497 92, 494 112, 496 132 C 455 134, 415 131, 374 133 C 373 112, 376 92, 375 74 Z" fill="none" stroke="#5a9e6f" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="474" y="121" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#2e6b41" text-anchor="middle">✅</text>
+<text x="290" y="183" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="middle">예상 소계는 worker2가 1점 높았어요</text>
+<text x="310" y="340" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">갈 곳 없음 ⏳ Pending</text>
+</g>
+<g class="fm-7">
+<text x="310" y="363" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">worker3에서 선점 대상을 찾지 못했어요</text>
+</g>
+<g class="fm-8">
+<text x="350" y="401" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">preferred는 점수에 반영하고 required는 후보를 거를 때 써요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 6. 똑같이 "worker3으로"라고 적어도 preferred는 Score에, required는 Filter에 들어가요.</div>
+
+<p><span class="obsv-mark">worker3이 꽉 찼을 때 다른 노드에서 실행해도 괜찮다면 preferred로 선호도를 정해요. 꼭 worker3이어야 한다면 required나 nodeSelector로 후보를 제한해요.</span> 앞에서 네 번째 파드가 worker2로 갈 수 있었던 건 preferred를 썼을 때뿐이에요.</p>
+
+<h2>5. 노드를 지정하지 않은 파드 여섯 개는 세 워커에 고르게 퍼졌어요</h2>
+
+<p>required로 만든 파드를 지우고 이번에는 노드 조건을 빼 봤어요. CPU 300m과 메모리 64Mi를 요청하는 파드 여섯 개를 하나씩 만들었어요. 이제 스크립트에서는 Fit과 Balanced만 더해서 세 워커의 점수를 비교해요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/23/05-spread.png" alt="조건 없는 spread-1부터 spread-3까지의 점수 계산표. spread-1 직전 worker2와 worker3이 119점으로 동점이고 worker1은 118점이며 spread-1은 k8s-worker2로 갔다. spread-2 직전 worker3이 119점으로 최고라 k8s-worker3으로, spread-3 직전 worker1이 118점으로 최고라 k8s-worker1로 갔다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 7. 파드가 들어간 노드는 다음 계산에서 예상 점수가 내려갔고 다음 파드는 다른 노드로 갔어요.</div>
+
+<p>파드 여섯 개는 worker2, worker3, worker1, worker2, worker3, worker1 순서로 들어갔어요. 매번 계산에서 최고점이 나온 노드로 간 거예요. spread-1(119점)과 spread-4(110점) 때는 worker2와 worker3의 예상 소계가 같았어요. 두 번 다 worker2로 갔지만 스케줄러가 계산한 최종 점수도 같았는지는 알 수 없어요. 두 번의 배정 결과만으로는 동점일 때 무작위로 고른다는 문서의 설명도 검증할 수 없어요.</p>
+<p>파드가 들어간 노드의 예상 Fit 점수가 왜 내려가는지는 LeastAllocated 공식을 보면 알 수 있어요. least_allocated.go를 보면 자원마다 (allocatable &minus; 요청 합) &times; 100 &divide; allocatable을 구한 다음, CPU와 메모리에 가중치를 1씩 주고 평균을 내요. 요청 합에는 새로 들어올 파드 몫도 더하고 이 합이 allocatable보다 크면 그 자원은 0점이에요. spread-2를 배치하기 직전의 worker3 값을 이 식에 넣어 볼게요.</p>
+<div class="obsv-code">CPU:    (2000m - (950m + 300m)) × 100 / 2000m           = 37
+메모리:  (3896016Ki - (1470Mi + 64Mi)) × 100 / 3896016Ki  = 59   (정수 나눗셈)
+Fit:    (37 + 59) / 2                                    = 48</div>
+<p><span class="obsv-mark">이번 실험에서 파드를 하나 받은 노드는 다음 계산 때 Fit이 8~9점씩 내려갔어요.</span> Balanced는 워커 간 차이가 1점 정도라 두 점수를 더하면 다른 워커가 앞섰어요. 실제로 다음 파드도 예상대로 그쪽에 배정됐어요. 다만 나머지 플러그인의 점수를 확인하지 못해 Fit이 배정을 결정했는지는 알 수 없어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 436" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="조건 없는 파드 여섯 개가 그때그때 점수가 가장 높은 노드로 들어가서 worker1, worker2, worker3에 두 개씩 놓였어요. 파드가 들어간 노드는 점수가 내려가요.">
+<text x="350" y="28" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">노드 조건을 뺀 파드 여섯 개의 배정 순서</text>
+<g class="fm-mo k8s23c-key"><path d="M256 38 C 262 37, 268 39, 275 38 C 276 43, 274 48, 275 53 C 268 54, 262 52, 256 53 C 255 48, 257 43, 256 38 Z" fill="#ffe08a"/><text x="282" y="51" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">배치 직전에 계산한 최고 소계</text></g>
+<path d="M40 60 C 110 58, 180 61, 220 59 C 222 130, 219 200, 221 262 C 180 264, 110 261, 39 263 C 38 200, 41 130, 40 60 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M260 60 C 330 58, 400 61, 440 59 C 442 130, 439 200, 441 262 C 400 264, 330 261, 259 263 C 258 200, 261 130, 260 60 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M480 60 C 550 58, 620 61, 660 59 C 662 130, 659 200, 661 262 C 620 264, 550 261, 479 263 C 478 200, 481 130, 480 60 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="130" y="88" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">worker1</text>
+<text x="350" y="88" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">worker2</text>
+<text x="570" y="88" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">worker3</text>
+<path class="fm-mo k8s23c-h1" d="M302 104 C 312 103, 324 105, 334 104 C 335 111, 333 119, 334 126 C 324 127, 312 125, 302 126 C 301 119, 303 111, 302 104 Z" fill="#ffe08a"/>
+<path class="fm-mo k8s23c-h2" d="M522 104 C 532 103, 544 105, 554 104 C 555 111, 553 119, 554 126 C 544 127, 532 125, 522 126 C 521 119, 523 111, 522 104 Z" fill="#ffe08a"/>
+<path class="fm-mo k8s23c-h3" d="M82 104 C 92 103, 104 105, 114 104 C 115 111, 113 119, 114 126 C 104 127, 92 125, 82 126 C 81 119, 83 111, 82 104 Z" fill="#ffe08a"/>
+<path class="fm-mo k8s23c-h4" d="M349 104 C 359 103, 371 105, 381 104 C 382 111, 380 119, 381 126 C 371 127, 359 125, 349 126 C 348 119, 350 111, 349 104 Z" fill="#ffe08a"/>
+<path class="fm-mo k8s23c-h5" d="M569 104 C 579 103, 591 105, 601 104 C 602 111, 600 119, 601 126 C 591 127, 579 125, 569 126 C 568 119, 570 111, 569 104 Z" fill="#ffe08a"/>
+<path class="fm-mo k8s23c-h6" d="M129 104 C 139 103, 151 105, 161 104 C 162 111, 160 119, 161 126 C 151 127, 139 125, 129 126 C 128 119, 130 111, 129 104 Z" fill="#ffe08a"/>
+<text x="62" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">소계</text>
+<text x="282" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">소계</text>
+<text x="502" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">소계</text>
+<text x="98" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">118</text>
+<text x="318" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">119</text>
+<text x="538" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">119</text>
+<g class="k8s23c-p1">
+<path d="M280 200 C 320 198, 380 201, 420 199 C 421 213, 419 228, 420 242 C 380 244, 320 241, 279 243 C 278 228, 281 213, 280 200 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="350" y="227" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">① spread-1</text>
+<text x="342" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">→</text>
+<text x="365" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">110</text>
+</g>
+<g class="k8s23c-p2">
+<path d="M500 200 C 540 198, 600 201, 640 199 C 641 213, 639 228, 640 242 C 600 244, 540 241, 499 243 C 498 228, 501 213, 500 200 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="570" y="227" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">② spread-2</text>
+<text x="562" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">→</text>
+<text x="585" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">110</text>
+</g>
+<g class="k8s23c-p3">
+<path d="M60 200 C 100 198, 160 201, 200 199 C 201 213, 199 228, 200 242 C 160 244, 100 241, 59 243 C 58 228, 61 213, 60 200 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="130" y="227" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">③ spread-3</text>
+<text x="122" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">→</text>
+<text x="145" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">109</text>
+</g>
+<g class="k8s23c-p4">
+<path d="M280 150 C 320 148, 380 151, 420 149 C 421 163, 419 178, 420 192 C 380 194, 320 191, 279 193 C 278 178, 281 163, 280 150 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="350" y="177" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">④ spread-4</text>
+<text x="389" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">→</text>
+<text x="412" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">103</text>
+</g>
+<g class="k8s23c-p5">
+<path d="M500 150 C 540 148, 600 151, 640 149 C 641 163, 639 178, 640 192 C 600 194, 540 191, 499 193 C 498 178, 501 163, 500 150 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="570" y="177" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">⑤ spread-5</text>
+<text x="609" y="121" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">→</text>
+<text x="632" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">103</text>
+</g>
+<g class="k8s23c-p6">
+<path d="M60 150 C 100 148, 160 151, 200 149 C 201 163, 199 178, 200 192 C 160 194, 100 191, 59 193 C 58 178, 61 163, 60 150 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="130" y="177" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">⑥ spread-6</text>
+</g>
+<text x="130" y="289" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">처음 requests 250m / 0Mi</text>
+<text x="350" y="289" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">처음 requests 350m / 70Mi</text>
+<text x="570" y="289" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle">처음 requests 350m / 70Mi</text>
+<text x="130" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1600Mi</text>
+<text x="350" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1470Mi</text>
+<text x="570" y="308" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">점수용 950m / 1470Mi</text>
+<text x="350" y="338" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">배치 직전에 스크립트로 Fit과 Balanced의 예상 점수를 더했어요</text>
+<text x="350" y="362" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">worker1은 요청량이 가장 적었지만 첫 예상 소계는 1점 낮았어요</text>
+<g class="k8s23c-p4">
+<text x="350" y="386" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">①과 ④는 worker2와 worker3의 예상 소계가 같았고 둘 다 worker2로 갔어요</text>
+</g>
+<g class="k8s23c-p7">
+<text x="350" y="422" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">다음 계산에서는 다른 워커의 소계가 앞섰고 실제 배정도 예상과 같았어요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 8. 여섯 파드는 세 워커에 두 개씩 배정됐어요. 매번 스크립트로 계산한 소계가 가장 높은 워커가 뽑혔어요.</div>
+
+<p>이번 실험에서는 일부러 Service 없이 파드만 따로 만들었어요. Deployment로 파드를 만들면 어떨까요? Deployment는 ReplicaSet을 관리하면서 파드를 새 버전으로 교체해요. 이때 파드가 ReplicaSet에 속하니 기본 분산 규칙도 점수에 영향을 줄 수 있어요.</p>
+<p>파드마다 고유한 이름을 유지하는 StatefulSet이나 파드 수를 일정하게 유지하는 ReplicationController도 마찬가지예요. Service·ReplicaSet·StatefulSet·ReplicationController에 속한 파드에 따로 분산 규칙(<code style="overflow-wrap:anywhere">topologySpreadConstraints</code>)을 적지 않으면 스케줄러가 클러스터의 기본 분산 규칙을 적용하거든요(<a href="https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/#cluster-level-default-constraints">Pod Topology Spread Constraints 문서</a>). 쿠버네티스에 내장된 노드별 분산 규칙은 <code>maxSkew: 3</code>과 <code>ScheduleAnyway</code>를 함께 써요. 노드별 파드 수가 3개 넘게 차이 나도 배치할 수 있고, 파드가 더 고르게 퍼지는 쪽에 점수를 더 줘요. Deployment로 만든 파드가 왜 그 노드에 배정됐는지 궁금하다면 PodTopologySpread가 어떤 분산 규칙을 쓰는지도 살펴보세요.</p>
+
+<h2>6. 생략한 요청량을 보정하니 worker1의 첫 점수가 다른 워커보다 1점 낮았어요</h2>
+
+<p>지금까지 본 필터와 점수 계산에는 노드가 실제로 쓰고 있는 CPU와 메모리가 한 번도 나오지 않았어요. 스케줄러가 보는 건 requests예요. <span class="obsv-mark">노드의 실제 사용량이 아무리 낮아도 새 파드 몫까지 더한 requests 합이 allocatable을 넘으면 그 노드에는 파드를 놓지 않아요.</span> <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#how-pods-with-resource-requests-are-scheduled">Resource Management 문서</a>에도 그렇게 나와 있어요("although actual memory or CPU resource usage on nodes is very low, the scheduler still refuses to place a Pod on a node if the capacity check fails."). 2절의 CPU 3개짜리 파드가 바로 이 경우라서, 워커가 실제로 CPU를 얼마나 쓰고 있었는지는 판단에 들어가지 않았어요.</p>
+<p>다만 점수를 매길 때는 requests를 그대로 쓰지 않는 곳이 있어요. 이번 실험에서 가장 뜻밖이었던 부분이에요. 그림 8에서 노드마다 적어 둔 requests를 보면 worker1이 CPU 250m·메모리 0Mi로 세 워커 가운데 가장 적어요. 그런데 spread-1을 만들기 직전에 계산한 소계는 worker1이 오히려 1점 낮았어요.</p>
+<p>이유는 v1.37.2 소스(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/scheduler/util/pod_resources.go">pkg/scheduler/util/pod_resources.go</a>)에 적혀 있어요. requests를 적지 않은 컨테이너는 점수를 계산할 때만("for the purpose of computing priority only") CPU 100m·메모리 200Mi를 요청한 것으로 쳐요. 요청량이 0인 파드는 아무리 많이 배치해도 그 노드의 요청량 합계가 늘지 않아요. 주석을 보면 요청량 합계가 가장 적은 노드에 이런 파드가 계속 몰리는 걸 막으려고 이 값을 넣었어요.</p>
+<p>실습 스크립트에서는 요청량을 생략했을 때와 0이라고 적었을 때 모두 이 값을 넣었어요. v1.37.2 스케줄러도 명시적으로 적은 0을 똑같이 처리하는지는 확인하지 못했어요.</p>
+<p>이렇게 보정하니 worker1의 점수용 값은 CPU 950m·메모리 1600Mi가 됐어요. 다른 두 워커도 CPU는 950m으로 같았지만 메모리는 1470Mi였어요. 그래서 worker1은 Fit에서 2점을 덜 받았는데 Balanced에서 1점을 더 받았어요. 두 점수를 더하면 worker1은 46 + 72 = 118점, 나머지 두 워커는 각각 48 + 71 = 119점이에요.</p>
+<p>반면 NodeResourcesFit이 필터로 동작할 때는 <code>GetRequested()</code>로 실제 요청량을 읽어요. 점수를 매길 때 <code style="overflow-wrap:anywhere">resource_allocation.go</code>에서 <code>useRequested</code>가 false이면 <code>GetNonZeroRequested()</code>로 읽는 것과 달라요. 21편에서 봤듯이 실습 클러스터에는 requests를 적지 않은 파드가 많았어요. 이 파드들의 CPU·메모리 요청량이 0이면 실제로 메모리를 많이 써도 필터에서 더할 몫은 0이에요. 다만 노드당 파드 수 한도는 따로 검사해요. 실습 노드에서는 110개였어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: requests를 적어야 스케줄러가 제대로 골라요</div>
+  &bull; 컨테이너마다 평소 사용량에 맞춰 CPU·메모리 requests를 적어요. 그래야 스케줄러가 실제 부하에 가까운 값으로 노드를 거르고 점수를 매겨요<br>
+  &bull; 노드에 배정된 파드의 CPU·메모리 요청량 합계는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl describe node</code>의 Allocated resources에서 확인해요. 실제 사용량은 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl top</code>으로 볼 수 있어요. 이 명령을 쓰려면 metrics-server가 필요해요.<br>
+  &bull; 파드를 특정 노드로 몰고 싶을 때는 required보다 preferred를 먼저 검토해요. 그 노드가 차도 다른 노드가 나머지 필터를 통과하면 그쪽에 배정될 수 있어요
+</div>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ CPU와 메모리 요청량이 0이면 실제 부하가 필터에 드러나지 않아요</div>
+  &bull; CPU·메모리 요청량이 0이어도 노드당 파드 수 한도는 그대로 적용돼요. 점수 계산에 쓰는 CPU 100m·메모리 200Mi는 해당 컨테이너에 미리 확보해 둔 자원이 아니에요<br>
+  &bull; 파드가 한 노드에 몰려 실제로 메모리가 부족해지면 kubelet이 파드를 내보낼 수 있어요
+</div>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>파드가 Pending이면 NODE 칸부터 보세요. 노드가 정해지지 않았다면 이벤트에서 FailedScheduling을 찾아 어느 조건에 걸렸는지 확인해요.</b><br><br>
+  이번에 CPU 3개를 요청한 파드는 워커 한 대가 줄 수 있는 CPU가 2개라 다른 파드를 내보내도 들어갈 수 없었어요. 반면 nodeSelector를 지정한 파드는 worker2에 라벨을 붙이자 스케줄러가 다시 시도해서 그곳에 배정됐어요.<br><br>
+  필터를 통과한 노드가 여럿이면 플러그인마다 점수에 가중치를 곱해 더해요. 실습 당시 가중치는 TaintToleration이 3, NodeAffinity가 2, NodeResourcesFit이 1이었어요. worker3을 선호하도록 설정하면 worker3이 200점을 더 받을 수 있어요. 그런데 네 번째 파드를 배치할 때는 worker3에 CPU가 모자라서 파드가 worker2로 갔어요. worker3을 필수로 지정하니 네 번째 파드는 Pending으로 남았고요.<br><br>
+  노드 조건을 빼자 여섯 파드가 세 워커에 고르게 퍼졌어요. 이때 점수 차이를 이해하려면 실제 사용량보다 requests를 먼저 봐야 해요. Fit 점수를 매길 때는 컨테이너에 CPU 요청량을 적지 않았으면 100m을, 메모리 요청량을 적지 않았으면 200Mi를 요청한 것으로 봐요. 그래서 점수를 매길 때 쓰는 요청량은 필터에서 확인한 요청량과 다를 수 있어요.
+</div>
+<p><a href="https://dding-shark.tistory.com/746">22편에서는 etcd에 저장된 쿠버네티스 객체</a>를 살펴봤어요. 다음 <a href="https://dding-shark.tistory.com/748">24편에서는 온프레미스 클러스터의 LoadBalancer 서비스가 pending에 머무는 이유</a>를 알아봐요.</p>
+
+</div>

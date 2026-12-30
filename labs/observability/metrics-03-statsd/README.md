@@ -1,6 +1,6 @@
 # 메트릭 수집 실습-3: StatsD는 UDP 패킷을 말없이 버린다
 
-글: `posts/CS/Observability/metrics-pipeline/08_실습-3 - StatsD는 UDP 패킷을 말없이 버린다.html`
+글: `posts/cs/observability/metrics-pipeline/08_실습-3 - StatsD는 UDP 패킷을 말없이 버린다.html`
 
 StatsD 줄(`lab.sent:1|c`)을 UDP 패킷 하나씩 보내고, statsd_exporter 가 받은 수(`lab_sent`)와
 받는 쪽 커널이 버린 수(`/proc/net/snmp` 의 `Udp: RcvbufErrors`)를 비교한다.

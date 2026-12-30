@@ -13,7 +13,7 @@ PR 개수만큼 글을 만들지는 않는다. 하나의 문제가 여러 저장
 
 기억만으로 당시의 의도·감정·테스트 결과를 만들지 않는다. PR 상태와 테스트 통과 여부는 집필 시 다시 확인한다. 미공개 보안 제보·비공개 포크의 내용은 포함하지 않는다.
 
-OpenTelemetry의 일반 구조·설계 공부는 [별도 OTel 시리즈](../CS/Observability/otel/ROADMAP.md)에 쓴다. 회고에는 실제 문제를 어떻게 좁히고 수정·검증했는지를 중심으로 담는다.
+OpenTelemetry의 일반 구조·설계 공부는 [별도 OTel 시리즈](../cs/observability/otel/ROADMAP.md)에 쓴다. 회고에는 실제 문제를 어떻게 좁히고 수정·검증했는지를 중심으로 담는다.
 
 글은 `posts/open-source-contribute/<프로젝트>/`에서 관리하고 `tistory-series.json`에 등록했다. 기존 티스토리 글 번호와 실제 공개 범위를 유지해 수정한다.
 

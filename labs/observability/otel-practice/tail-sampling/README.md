@@ -85,12 +85,12 @@ The existing uploader environment has Playwright and Chrome. From the repository
   --cmd 'python3 run.py --build' \
   --source labs/observability/otel-practice/tail-sampling/out/results.txt \
   --title 'OTel sampling: head vs tail' \
-  -o posts/CS/Observability/otel-practice/images/lab-02/results.png
+  -o posts/cs/observability/otel-practice/images/lab-02/results.png
 ```
 
 `capture.py` waits for the real `inventory.lookup` span, verifies the expected service and absence of no-data errors, saves visible DOM text, masks-checks it, then captures Grafana. It reads stored evidence and does not generate more service traffic. Capture again after a new run so screenshots and evidence stay aligned.
 
-Screenshots live in `posts/CS/Observability/otel-practice/images/lab-02/`. They are actual Grafana/output captures, not generated charts. `out/grafana-visible.txt` and `out/results.txt` passed the text masking checker before the final captures.
+Screenshots live in `posts/cs/observability/otel-practice/images/lab-02/`. They are actual Grafana/output captures, not generated charts. `out/grafana-visible.txt` and `out/results.txt` passed the text masking checker before the final captures.
 
 ## Resource note
 

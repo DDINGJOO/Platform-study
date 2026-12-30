@@ -69,7 +69,7 @@ egress:
       - protocol: UDP
         port: 53''')+'''
 <p><code>namespaceSelector</code>와 <code>podSelector</code>가 <b>같은 to 목록 항목</b>에 있어요. kube-system 안이면서 kube-dns 라벨을 가진 Pod라는 교집합이에요. 두 선택자를 별도의 목록 항목으로 나누면 허용 범위가 달라져요. 이 실험에서 관측한 Service DNAT와 정책 적용 결과를 NodeLocal DNSCache 등 다른 DNS 구성에 그대로 적용하지는 않아요.</p>
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-54/matrix.png" alt="실측 17개 검사 결과, ingress egress 분리와 DNS UDP TCP 허용 비교" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-54/matrix.png" alt="실측 17개 검사 결과, ingress egress 분리와 DNS UDP TCP 허용 비교" style="max-width:100%"></p>
 <p>위 이미지는 commands.json에 대응하는 결과 표본을 읽어 만든 텍스트를 렌더링한 화면이에요. 실패 검사의 exit 1·2는 의도한 차단을 확인한 결과이며 전체 실험의 실패를 뜻하지 않아요.</p>
 <h2>5. HTTP 요청이 새로 생겨도 TCP 연결은 같을 수 있다</h2>
 <p>가장 처음의 ingress deny 실험에서는 별도 클라이언트도 함께 실행했어요. 노드의 Python을 A의 네트워크 네임스페이스 안에서 실행하고 HTTPConnection 하나로 약 0.6초마다 요청했어요. 응답 본문을 끝까지 읽고 같은 객체를 재사용해요. 노드의 기본 네트워크에서 요청한 실험과 구분해야 해요.</p>
@@ -77,7 +77,7 @@ egress:
 <p>첫 응답을 받은 다음 서버 ingress deny를 적용했어요. 그 뒤 새 wget은 timeout이 났지만 기존 연결에서는 총 12회의 요청이 모두 200이었어요. 12회 전체가 정책 적용 후 요청이라는 뜻은 아니에요. 첫 요청은 정책 전에 보냈고, 이후 정책 변경과 새 연결 차단을 확인하는 동안 같은 연결의 성공이 이어졌어요.</p>
 <p>기록된 연결은 <code>10.244.194.81:56494 → 10.244.126.25:80</code>으로 같았어요. pcap에도 연결 시작의 SYN과 같은 연결의 HTTP 요청·응답이 남았어요. 요청마다 새 연결을 만들던 wget과 비교해야 정책 적용 실패라는 오진을 피할 수 있어요.</p>
 '''+fig3+'''
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-54/keepalive.png" alt="같은 TCP 출발 포트 56494에서 12회 HTTP 200, 정책 후 새 연결 A B는 차단된 실측" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-54/keepalive.png" alt="같은 TCP 출발 포트 56494에서 12회 HTTP 200, 정책 후 새 연결 A B는 차단된 실측" style="max-width:100%"></p>
 <p>수집된 JSONL을 읽어 소켓 정보와 클라이언트 내부 경과 시간을 표시한 화면이에요. Mac의 명령 시작 시각과 VM의 요청 시각은 서로 다른 시계이므로 두 값의 밀리초 차이로 정책 적용 시간을 계산하지 않았어요.</p>
 <h2>6. YAML 다음에는 커널 규칙과 새 연결을 확인한다</h2>
 '''+term('conntrack','리눅스 커널이 연결의 주소·포트·프로토콜과 상태를 추적하는 기능이에요. TCP의 NEW와 ESTABLISHED 등을 구분해 후속 패킷을 처리할 수 있어요. HTTP 상태 코드와는 다른 계층의 상태예요.')+'''

@@ -1,0 +1,520 @@
+<!-- ============================================================
+  k8s 스터디 69편: 사이드카 KEP는 왜 몇 년 멈췄다가 initContainers로 들어왔을까
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿에서 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: 앱이 끝날 때까지 돌아야 하는 사이드카를 왜 준비 작업부터 끝내는 initContainers에 적을까요? 2018년 첫 제안부터 네 번의 연기와 2020년 논의 중단을 거쳐 2023년 설계가 나오기까지, 공개 리뷰와 회의록에서 그 이유를 찾아봤어요. 세 가지 설계 중 v1.37.2 API 서버가 받아들인 건 initContainers에 restartPolicy: Always를 적은 쪽이었어요. -->
+<!-- tags: KEP-753, 사이드카 컨테이너, initContainers restartPolicy, startupProbe, SIG Node -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 그림 2: 두 줄 모두 한 달이 10.9칸, 한 바퀴의 0.453%. 시간선이 닿은 사건이 켜지고 막대가 그만큼 자란다 */
+  .k8s69a-bar1 { transform-box: fill-box; transform-origin: left center; animation: k8s69a-bar1 16s linear infinite; }
+  .k8s69a-e1 { animation: k8s69a-e1 16s linear infinite; }
+  .k8s69a-e2 { animation: k8s69a-e2 16s linear infinite; }
+  .k8s69a-e3 { animation: k8s69a-e3 16s linear infinite; }
+  .k8s69a-e4 { animation: k8s69a-e4 16s linear infinite; }
+  .k8s69a-e5 { animation: k8s69a-e5 16s linear infinite; }
+  .k8s69a-e6 { animation: k8s69a-e6 16s linear infinite; }
+  .k8s69a-e7 { animation: k8s69a-e7 16s linear infinite; }
+  .k8s69a-e7b { animation: k8s69a-e7b 16s linear infinite; }
+  .k8s69a-e8 { animation: k8s69a-e8 16s linear infinite; }
+  .k8s69a-e9 { animation: k8s69a-e9 16s linear infinite; }
+  .k8s69a-e10 { animation: k8s69a-e10 16s linear infinite; }
+  .k8s69a-bar2 { transform-box: fill-box; transform-origin: left center; animation: k8s69a-bar2 16s linear infinite; }
+  .k8s69a-bar3 { transform-box: fill-box; transform-origin: left center; animation: k8s69a-bar3 16s linear infinite; }
+  .k8s69a-f1 { animation: k8s69a-f1 16s linear infinite; }
+  .k8s69a-f2 { animation: k8s69a-f2 16s linear infinite; }
+  .k8s69a-f3 { animation: k8s69a-f3 16s linear infinite; }
+  .k8s69a-f4 { animation: k8s69a-f4 16s linear infinite; }
+  .k8s69a-f5 { animation: k8s69a-f5 16s linear infinite; }
+  .k8s69a-f6 { animation: k8s69a-f6 16s linear infinite; }
+  .k8s69a-f7 { animation: k8s69a-f7 16s linear infinite; }
+  .k8s69a-f8 { animation: k8s69a-f8 16s linear infinite; }
+  .k8s69a-f9 { animation: k8s69a-f9 16s linear infinite; }
+  .k8s69a-now1 { animation: k8s69a-now1 16s linear infinite; }
+  .k8s69a-now2 { animation: k8s69a-now2 16s linear infinite; }
+  .k8s69a-end { animation: k8s69a-end 16s linear infinite; }
+  /* 그림 4: 색이 찬 동안이 실행 중. vault-agent는 끝나야 다음이 켜지고, istio-proxy는 도는 채로 app이 켜졌다가 app이 끝난 뒤에 내려간다 */
+  .k8s69c-run1 { animation: k8s69c-run1 14s linear infinite; }
+  .k8s69c-run2 { animation: k8s69c-run2 14s linear infinite; }
+  .k8s69c-run3 { animation: k8s69c-run3 14s linear infinite; }
+  .k8s69c-vault { animation: k8s69c-vault 14s linear infinite; }
+  .k8s69c-next1 { animation: k8s69c-next1 14s linear infinite; }
+  .k8s69c-istio { animation: k8s69c-istio 14s linear infinite; }
+  .k8s69c-next2 { animation: k8s69c-next2 14s linear infinite; }
+  .k8s69c-app { animation: k8s69c-app 14s linear infinite; }
+  .k8s69c-stop { animation: k8s69c-stop 14s linear infinite; }
+  .k8s69c-term { animation: k8s69c-term 14s linear infinite; }
+  .k8s69c-end { animation: k8s69c-end 14s linear infinite; }
+}
+@keyframes k8s69a-bar1 { 0%, 13.79% { transform: scaleX(0); opacity: 1; } 27.05%, 96% { transform: scaleX(1); opacity: 1; } 98% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(0); opacity: 0; } }
+@keyframes k8s69a-e1 { 0%, 2% { opacity: .22; } 3.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e2 { 0%, 12.79% { opacity: .22; } 14.29%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e3 { 0%, 18% { opacity: .22; } 19.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e4 { 0%, 18.76% { opacity: .22; } 20.26%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e5 { 0%, 19.73% { opacity: .22; } 21.23%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e6 { 0%, 20.95% { opacity: .22; } 22.45%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e7 { 0%, 22.64% { opacity: .22; } 24.14%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e7b { 0%, 22.64% { opacity: .22; } 24.14%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e8 { 0%, 23.3% { opacity: .22; } 24.8%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e9 { 0%, 24.28% { opacity: .22; } 25.78%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-e10 { 0%, 26.05% { opacity: .22; } 27.55%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-bar2 { 0%, 31.81% { transform: scaleX(0); opacity: 1; } 40.1%, 96% { transform: scaleX(1); opacity: 1; } 98% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(0); opacity: 0; } }
+@keyframes k8s69a-bar3 { 0%, 40.1% { transform: scaleX(0); opacity: 1; } 57.49%, 96% { transform: scaleX(1); opacity: 1; } 98% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(0); opacity: 0; } }
+@keyframes k8s69a-f1 { 0%, 30.81% { opacity: .22; } 32.31%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f2 { 0%, 37.22% { opacity: .22; } 38.72%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f3 { 0%, 37.82% { opacity: .22; } 39.32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f4 { 0%, 39.1% { opacity: .22; } 40.6%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f5 { 0%, 39.6% { opacity: .22; } 41.1%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f6 { 0%, 41.31% { opacity: .22; } 42.81%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f7 { 0%, 43.02% { opacity: .22; } 44.52%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f8 { 0%, 49.92% { opacity: .22; } 51.42%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-f9 { 0%, 56.49% { opacity: .22; } 57.99%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69a-now1 { 0% { transform: translateX(0); opacity: 0; } 3% { transform: translateX(0); opacity: 1; } 28.97% { transform: translateX(625px); opacity: 1; } 29.97%, 100% { transform: translateX(625px); opacity: 0; } }
+@keyframes k8s69a-now2 { 0%, 29.97% { transform: translateX(0); opacity: 0; } 30.97% { transform: translateX(0); opacity: 1; } 57.49% { transform: translateX(638.1px); opacity: 1; } 58.49%, 100% { transform: translateX(638.1px); opacity: 0; } }
+@keyframes k8s69a-end { 0%, 58.49% { opacity: .22; } 60.49%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-run1 { 0%, 3% { opacity: 0; } 4.5%, 16% { opacity: 1; } 17.5%, 100% { opacity: 0; } }
+@keyframes k8s69c-run2 { 0%, 20% { opacity: 0; } 21.5%, 51% { opacity: 1; } 52.5%, 100% { opacity: 0; } }
+@keyframes k8s69c-run3 { 0%, 26% { opacity: 0; } 27.5%, 41% { opacity: 1; } 42.5%, 100% { opacity: 0; } }
+@keyframes k8s69c-vault { 0%, 1% { opacity: .22; } 3%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-next1 { 0%, 17.5% { opacity: .22; } 19.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-istio { 0%, 19% { opacity: .22; } 21%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-next2 { 0%, 22.5% { opacity: .22; } 24.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-app { 0%, 24.5% { opacity: .22; } 26.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-stop { 0%, 42.5% { opacity: .22; } 44.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-term { 0%, 46% { opacity: .22; } 48%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s69c-end { 0%, 54% { opacity: .22; } 56%, 96% { opacity: 1; } 100% { opacity: .22; } }
+</style>
+
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 69편</div>
+  64편. sleep infinity 파드는 왜 지우는 데 30초가 걸릴까, 컨테이너 PID 1과 커널 규칙<br>
+  65편. sh -c로 감싼 컨테이너는 왜 SIGTERM에 반응하지 않을까, exec와 trap<br>
+  66편. 쿠버네티스에는 왜 docker run --init이 없을까, 좀비와 tini와 pause<br>
+  67편. preStop과 terminationGracePeriodSeconds는 어디서부터 세고 stopSignal은 왜 안 먹을까<br>
+  68편. 쿠버네티스 Job에 사이드카를 붙이면 왜 끝나지 않을까<br>
+  <b>69편. 사이드카 KEP는 왜 몇 년 멈췄다가 initContainers로 들어왔을까</b> &larr; 지금 이 글
+</div>
+
+<p>앱이 쓴 로그를 옆에서 모아 주는 컨테이너가 있다고 해 볼게요. 앱이 끝날 때까지 계속 돌아야 마지막 로그도 모을 수 있겠죠. 이렇게 앱을 돕는 컨테이너를 사이드카라고 해요. 쿠버네티스에서는 앱과 사이드카를 파드 하나로 묶어 실행할 수 있어요. 그런데 설정 파일에는 둘을 어디에 적어야 할까요?</p>
+<p>파드에 어떤 컨테이너를 띄울지 적은 설정 파일을 매니페스트라고 해요. 앱은 <code>containers</code>에 적는데, <a href="https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/">쿠버네티스에서 지원하는 사이드카</a>는 <code>initContainers</code>에 적어요. 원래 여기는 앱이 뜨기 전에 준비 작업을 마치고 종료하는 init 컨테이너를 순서대로 적는 자리예요. 계속 돌아야 하는 사이드카를 여기에 넣으면 앱은 언제 뜰 수 있을까요?</p>
+<p>쿠버네티스에 큰 변경을 제안할 때 쓰는 문서를 KEP(Kubernetes Enhancement Proposal)라고 해요. 사이드카를 처음 제안했을 때는 앱과 같은 목록에 적자는 안이 나왔어요. 쿠버네티스에서 파드를 만들어 달라는 요청을 받아 매니페스트를 검사하는 곳이 API 서버예요. 저는 각 시기의 제안대로 매니페스트를 써서 v1.37.2 API 서버에 보내 봤어요.</p>
+<p>앱이 보내는 요청을 대신 전달하는 프록시를 사이드카로 붙인다고 해 볼게요. 이번에는 설정만 비교하면 되니 앱과 프록시 자리에는 <code>busybox:1.37</code> 컨테이너를 하나씩 넣었어요. <code>app</code>에는 <code>sleep 5</code>를, <code>proxy</code>에는 <code>sleep 3600</code>을 실행하도록 적었어요.</p>
+<p><a href="https://github.com/kubernetes/community/blob/2321b9abeb/keps/sig-apps/sidecarcontainers.md">2018년 첫 제안</a>대로 <code>containers</code>에 둘을 나란히 적고 <code>proxy</code>에 <code>sidecar: true</code>를 붙였더니 <code style="overflow-wrap:anywhere">strict decoding error: unknown field "spec.containers[1].sidecar"</code>가 나왔어요. 2019년 판의 <code>lifecycle.type: Sidecar</code>도 서버가 모르는 필드였어요. 세 번째 요청에서는 <code>proxy</code>를 <code>initContainers</code>로 옮기고 종료될 때마다 다시 띄우도록 <code>restartPolicy: Always</code>를 줬어요. 컨테이너가 제대로 시작됐는지 확인하는 <code>startupProbe</code>도 넣었더니 이번엔 통과했어요. 서버가 이 필드를 받아 주는지만 보려고 검사 명령에는 늘 성공하는 <code>true</code>를 적었어요.</p>
+<p>파드 요청에는 모두 <a href="https://kubernetes.io/docs/reference/using-api/api-concepts/#dry-run"><code>--dry-run=server</code></a>를 붙였어요. 서버가 매니페스트를 검증해도 파드를 저장하지 않으니, 여기서 확인한 건 어떤 설정을 받아 주느냐까지예요. 컨테이너가 실제로 뜨는 순서는 <a href="https://dding-shark.tistory.com/794">70편</a>에서 비교해요.</p>
+
+<div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/69/01-api-shape.png" alt="v1.37.2 API 서버가 containers의 sidecar: true와 lifecycle.type: Sidecar는 unknown field로 거절하고 initContainers의 restartPolicy: Always는 받아들이며, restartPolicy 없는 init 컨테이너의 startupProbe는 Forbidden으로 거절한 dry-run 실행 화면" style="max-width:100%;height:auto;border-radius:10px;" loading="lazy"></div>
+<p class="obsv-figcap">그림 1. 2018년과 2019년 판의 필드는 지금 API에 없고, 통과한 건 initContainers에 restartPolicy: Always를 적은 (3)이에요. (4)는 5절에서 다시 볼게요.</p>
+
+<p>그럼 2018년에는 왜 앱과 같은 목록에 굳이 <code>sidecar: true</code>라는 표시를 붙이자고 했을까요? 한 번 실행하고 끝낼 작업을 쿠버네티스에 맡길 때 Job을 써요. <a href="https://dding-shark.tistory.com/792">68편</a>에서는 작업 컨테이너와 사이드카를 아무 표시 없이 둘 다 보통 컨테이너로 띄워 봤어요. 작업이 끝나도 사이드카가 계속 도니까 Job이 끝나지 않았어요.</p>
+<p><a href="https://github.com/kubernetes/kubernetes/issues/25908">2016년에 이 문제가 제기됐어요</a>. 2018년 첫 KEP에서는 앱과 사이드카를 같은 목록에 적되 사이드카에 따로 표시를 해 두자고 했어요. 앱이 끝나면 그 표시를 보고 사이드카도 멈추는 거예요. 다만 이 설계대로라면 사이드카가 앱보다 먼저 떠도 init 컨테이너가 준비 작업을 하는 동안에는 쓸 수 없었어요. 구현 코드가 합쳐진 건 설계가 바뀐 뒤인 2023년 7월이에요. 1.28에 알파로 들어가서 처음에는 기본 설정으로 꺼져 있었어요.</p>
+<p>그동안 어디서 막혔고 왜 결국 initContainers를 골랐을까요? KEP-753의 여러 판본과 변경 요청(PR)에 달린 리뷰, 2022년 SIG Node 사이드카 워킹 그룹 회의록을 읽어 봤어요. 쿠버네티스 개발을 분야별로 나눠 맡는 그룹을 SIG(Special Interest Group)라고 해요. 파드를 실행하는 컴퓨터를 노드라고 해요. 각 노드에서 파드를 관리하는 프로그램이 kubelet인데, SIG Node는 kubelet이 컨테이너 실행 프로그램과 어떻게 연동하고 파드를 언제 띄우고 종료할지 다뤄요. 설계가 어떻게 바뀌었는지는 이 공개 기록을 토대로 정리했어요. 클러스터에서는 매니페스트 검증 결과와 필드 설명을 확인했어요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; 2019년 판은 왜 사이드카를 보통 컨테이너와 거의 똑같이 다뤘을까?<br>
+&middot; 1.15부터 1.18까지 네 번 미뤄지는 동안 매번 어디서 막혔을까?<br>
+&middot; 2020년 3월에 올라온 반대 코멘트에는 어떤 걱정이 담겼을까?<br>
+&middot; 2022년 워킹 그룹은 어떤 대안을 왜 버렸을까?<br>
+&middot; 끝까지 도는 사이드카를 왜 하필 initContainers에 넣었을까?<br>
+&middot; 1.27을 놓친 뒤 1.28 알파를 거쳐 1.37에서 기능 게이트(기능을 켜고 끄는 스위치)가 없어지기까지 어떤 일이 있었을까?</p>
+
+<h2>1. 2019년에는 containers 안에서 lifecycle.type으로 사이드카를 구분했어요</h2>
+
+<p>2018년 원안의 <code style="font-family:Menlo,monospace;font-size:14px;">sidecar: true</code>는 오래가지 않았어요. KEP를 쓴 Joseph-Irving은 2019년 2월 14일에 이 KEP를 추적하는 <a href="https://github.com/kubernetes/enhancements/issues/753#issuecomment-463610216">이슈 #753</a>(KEP-753이라는 이름이 여기서 왔어요)에 진행 상황을 남겼어요. SIG Node의 derekwaynecarr, dchen1107과 이야기해 봤는데 둘 다 큰 우려를 내비치지는 않았다는 내용이에요. 다만 Joseph-Irving은 참과 거짓만 고르는 불리언으로 두면 나중에 종류를 늘리기 어려우니 <code style="font-family:Menlo,monospace;font-size:14px;">containerLifecycle: Sidecar</code> 같은 값이 낫겠다고 덧붙였어요.</p>
+<p>같은 날 luksa가 <a href="https://github.com/kubernetes/enhancements/issues/753#issuecomment-463670342">이 설계의 약점</a>을 짚었어요.</p>
+<div class="obsv-code">it's wrong to have sidecars that run parallel to init containers specified under
+`pod.spec.containers`. So if you really want to be able to extend this to init
+containers eventually, you should find an alternative solution ... something like
+`pod.spec.sidecarContainers`</div>
+<p>&rarr; init 컨테이너와 나란히 돌아야 하는 사이드카까지 containers에 적는 건 잘못이고, 언젠가 init 단계로 넓힐 생각이라면 sidecarContainers처럼 다른 자리를 찾아야 한다는 지적이에요. 당시 설계에서는 init 컨테이너가 모두 끝난 뒤에야 사이드카가 뜨게 돼 있어서, init 단계에서는 사이드카를 쓸 수 없었어요. 2022년 워킹 그룹이 containers에 표시를 붙이는 방식을 버리면서 든 이유도 바로 이 문제예요(4절).</p>
+<p>그래도 당시 제안자들은 containers 안에서 사이드카를 구분하는 방식을 택했어요. 2019년 3월 26일에 올라온 <a href="https://github.com/kubernetes/enhancements/pull/919">enhancements PR #919</a>에서 불리언을 enum(정해진 값 가운데 하나를 고르는 타입)으로 바꿨고, 6월에는 KEP가 implementable이 됐어요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: KEP의 provisional과 implementable</div>
+KEP에는 어디까지 합의했는지 나타내는 상태가 있어요. 방향에는 합의했지만 아직 초안이면 provisional이고, 승인자들이 구현을 시작해도 된다고 하면 implementable이 돼요. 구현 PR을 어느 릴리스에 넣으려면 그 KEP가 implementable이어야 해요. 당시 KEP에 붙어 있던 체크리스트에도 "KEP approvers have set the KEP status to implementable"이라는 항목이 있어요.</div>
+
+<p><a href="https://github.com/kubernetes/enhancements/blob/d4277c2d61/keps/sig-apps/sidecarcontainers.md">implementable 판</a>에서는 컨테이너의 Lifecycle 구조체에 Type 필드가 생겼어요.</p>
+<div class="obsv-code">type Lifecycle struct {
+  // Type
+  // One of Standard, Sidecar.
+  // Defaults to Standard
+  // +optional
+  Type LifecycleType `json:"type,omitempty" ...`
+}</div>
+<p>&rarr; 컨테이너의 lifecycle에 <code style="font-family:Menlo,monospace;font-size:14px;">type: Sidecar</code>를 적으면 사이드카가 되고, 적지 않으면 Standard예요. 시작 순서에는 "Sidecars become ready"라는 단계도 있었어요. 사이드카가 요청을 처리할 준비를 마쳐야(ready) 보통 컨테이너를 띄우는 거예요.</p>
+<p>이 판에서는 사이드카를 일부러 보통 컨테이너와 거의 똑같이 다뤘어요. KEP 본문에는 사이드카가 거의 모든 면에서 보통 컨테이너와 같고 파드의 restartPolicy도 따르며, 다른 건 생명주기뿐이라고 나와요("Sidecars are just normal containers in almost all respects, they have all the same attributes, they are included in pod state, obey pod restart policy etc. The only differences are lifecycle related."). Joseph-Irving은 2019년 4월 30일에 보통 컨테이너와 되도록 다르지 않게 하자는 분위기였다고 설명했어요("the general feeling was that we should diverge from a normal container as little as possible").</p>
+<p>5월 24일에는 smarterclayton이 파드의 phase와 재시작 정책을 먼저 다뤄야 사이드카 KEP를 implementable로 올릴 수 있다고 했어요. phase는 Running, Succeeded, Failed처럼 파드 전체가 어느 단계인지 나타내는 값이에요(63편). Joseph-Irving은 같은 날 단 답글에서 그 둘까지 바꾸면 제안의 범위가 더 커지니까 일부러 건드리지 않았다고 했어요("It was a conscious choice not to change Pod Phases/Restart Policy as that would further increase the scope of this proposal"). 특히 SIG Node에서는 사이드카를 되도록 보통 컨테이너와 같은 방식으로 다루고 싶어 했다고 덧붙였어요.</p>
+<p>그해 11월 <a href="https://github.com/kubernetes/enhancements/pull/1344">enhancements PR #1344</a>에서 SIG Node와 합의해 고친 판을 봐도 둘 가운데 바뀐 건 phase뿐이에요. 사이드카를 phase 계산에서 빼기로 했고, 재시작 정책은 그대로 파드를 따르게 뒀어요. 그래서 이 설계대로라면 restartPolicy가 Never인 파드에서 사이드카가 죽어도 다시 띄우지 않아요. 68편에서 본 옛 방식과 똑같아요.</p>
+<p>implementable 판에는 나중에 문제가 되는 대목이 두 군데 있어요. 리눅스에서 서비스를 시작하고 멈추는 프로그램이 systemd예요. Risks 절에 따르면 당시에는 노드가 꺼질 때 systemd가 컨테이너를 멈췄어요. kubelet이 직접 멈추지 않으니 파드 안에서 어떤 컨테이너가 먼저 끝날지 보장할 수 없다고 적혀 있어요. 그리고 init 단계에서 사이드카를 함께 돌리는 일은 여전히 Non-Goals(이번에 하지 않을 일)에 들어 있었어요. 2020년에 반대한 사람들이 든 이유에도 이 두 가지가 그대로 나와요.</p>
+
+<h2>2. 1.15부터 1.18까지 네 번 미뤄졌어요. 마지막에는 kubelet 코드가 문제였어요</h2>
+
+<p>사이드카 KEP가 처음 목표로 잡은 릴리스는 1.15였어요. 그런데 1.18까지 내리 네 번, 릴리스 마감인 enhancement freeze나 code freeze를 맞추지 못했어요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: enhancement freeze와 code freeze</div>
+쿠버네티스는 릴리스마다 마감이 두 번 있어요. enhancement freeze 전에 KEP가 implementable이 돼야 그 릴리스에 넣을 후보로 오르고, code freeze 전에 구현 PR이 병합돼야 실제로 들어가요. 마감을 놓치고 예외 승인도 받지 못하면 해당 릴리스에서 빠져요. 그러면 이후 릴리스를 다시 목표로 잡아야 해요.</div>
+
+<p>추적 이슈 #753에 달린 코멘트를 날짜순으로 늘어놓으면 이래요.</p>
+<div class="obsv-code">1.15  2019-04-12 milestone v1.15
+      2019-04-29 implementable 로 만드는 PR 들이 움직이지 않아 1.16 으로 (enhancement freeze)
+1.16  2019-08-23 code freeze 일주일 전, kubelet PR #80744 와 API PR #79649 에 리뷰가 없음
+1.17  2019-11-13 code freeze 전에 병합될 가능성이 매우 낮음
+1.18  2020-03-04 API 쪽 hold 해제 → 03-05·06 kubelet 생명주기 우려 → 03-06 1.19 로 연기</div>
+<p>&rarr; 1.15 때는 KEP를 implementable로 만드는 PR들에 진척이 없었고, 1.16 때는 구현 PR 두 개가 리뷰를 좀처럼 받지 못했어요. 1.17 때도 code freeze 전에 병합되기는 어렵겠다는 코멘트가 남았고요. 1.18 때는 사정이 달랐어요. 이번에는 리뷰가 붙었는데 반대가 나왔거든요.</p>
+<p>2020년 3월 4일 Joseph-Irving은 PR을 1.18에 병합할 수 있는지 물어봐도 아무도 답하지 않았다며 <a href="https://github.com/kubernetes/enhancements/issues/753#issuecomment-594483715">긴 코멘트</a>를 남겼어요.</p>
+<div class="obsv-code">This KEP has been in flight for almost two years (original alpha target was 1.15),
+the PRs in question have been open for almost 1 year, there's never any "reviewer
+bandwidth" for them.</div>
+<p>&rarr; KEP는 2년 가까이, PR은 1년 가까이 열려 있었는데 그동안 리뷰어에게 이걸 봐 줄 여유가 난 적은 한 번도 없었다는 말이에요. 어쩌다 받은 리뷰도 작은 수정을 권하는 정도였다고 덧붙였고, 이 일 때문에 오랫동안 속을 끓였다는 말로 코멘트를 끝냈어요. 같은 날 thockin은 <a href="https://github.com/kubernetes/kubernetes/pull/80744#issuecomment-594894169">kubelet PR #80744</a>에서 API는 이대로 좋다며 자기가 걸어 둔 hold(병합을 막아 두는 표시)를 풀었어요. 다만 구현 코드를 병합하려면 SIG Node 담당자의 승인이 필요하다고 했어요. 사이드카를 언제 띄우고 언제 끝낼지는 kubelet 코드에서 정하거든요. KEP도 처음에는 sig-apps가 맡았는데, 2020년 9월 2일에 병합된 <a href="https://github.com/kubernetes/enhancements/pull/1913">enhancements PR #1913</a>에서 파일이 sig-node 디렉터리로 옮겨졌어요.</p>
+
+<p>그 뒤 이틀 동안 같은 PR에 코멘트가 이어졌어요. 아래 세 사람은 이 PR 자체보다 kubelet의 파드 생명주기 코드가 이미 불안정하다는 점을 더 걱정했어요.</p>
+<div class="obsv-code">derekwaynecarr (03-05)
+  For this particular PR, I am having to find every reference to init containers or
+  containers and ask "what about a side car container"?. That includes code that is
+  not present in this PR.
+liggitt (03-05)
+  I think the existing container lifecycle support needs to be rock solid before
+  expanding the surface area.
+smarterclayton (03-06)
+  I just spent a couple of weeks in the Kubelet, and it's dark and scary in there.</div>
+<p>&rarr; 이 PR에서 바뀐 코드만 보면 왜 부족할까요? derekwaynecarr의 설명을 보면 기존에 init 컨테이너와 보통 컨테이너를 구분하던 곳마다 "사이드카라면 어떻게 되지?"를 따져 봐야 해요. 이번에 손대지 않은 코드에도 그런 곳이 있거든요. liggitt도 <a href="https://github.com/kubernetes/kubernetes/issues/88766">이미 알려진 컨테이너 생명주기 문제(#88766)</a>부터 해결하자고 했어요.</p>
+<p>몇 주 동안 kubelet 코드를 살펴본 smarterclayton은 그 안이 어둡고 무섭다고까지 표현했어요. 코드가 이만큼 복잡한데 테스트로 확인할 수 있는 범위는 좁고 리뷰할 시간도 부족하다는 얘기예요. 그래서 알파를 1.19로 미루고 그전에 리뷰를 더 하자고 제안했어요. 릴리스 팀이 마감을 연장해 줬지만 결국 3월 6일에 1.19로 미루기로 했어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 448" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="2016년 이슈부터 2026년 게이트 제거까지의 연표. containers에 표시를 붙이려던 설계는 1.15부터 1.18까지 네 번 미뤄진 끝에 2020년 10월에 닫혔고, 2021년부터 새 설계를 찾아 2023년에 initContainers의 필드로 들어갔어요">
+<defs><marker id="k69-a1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">사이드카를 표시하는 자리가 바뀌기까지</text>
+<path d="M25 130 C 200 128, 420 132, 676 129" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k69-a1)"/>
+<path d="M126.3 126 C 126.9 129, 125.7 132, 126.3 135" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="126.3" y="149" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2017</text>
+<path d="M257 126 C 257.6 129, 256.4 132, 257 135" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="257" y="149" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2018</text>
+<path d="M387.7 126 C 388.3 129, 387.1 132, 387.7 135" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="387.7" y="149" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2019</text>
+<path d="M518.4 126 C 519 129, 517.8 132, 518.4 135" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="518.4" y="149" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2020</text>
+<text x="296.6" y="64" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d6591">containers에 표시 (2018~2020)</text>
+<g class="k8s69a-bar1"><path d="M304.6 129 C 400.4 127, 528 131, 623.7 129" fill="none" stroke="#4a7fb5" stroke-width="6" stroke-linecap="round" opacity="0.6"/></g>
+<g class="k8s69a-e1"><path d="M45 121 C 46 126, 44 134, 45 139" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="25" y="94" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2016-05</text><text x="25" y="112" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">첫 이슈 #25908</text></g>
+<g class="k8s69a-e2"><path d="M304.6 121 C 305.6 126, 303.6 134, 304.6 139" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="304.6" y="94" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2018-05 첫 KEP</text><text x="304.6" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">sidecar: true</text></g>
+<g class="k8s69a-e3"><path d="M430 121 C 431 126, 429 134, 430 139" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="430" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1.15</text></g>
+<g class="k8s69a-e4"><path d="M448.2 121 C 449.2 126, 447.2 134, 448.2 139" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="448.2" y="168" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2019-06</text><text x="448.2" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">lifecycle.type</text></g>
+<g class="k8s69a-e5"><path d="M471.5 121 C 472.5 126, 470.5 134, 471.5 139" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="470.5" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1.16</text></g>
+<g class="k8s69a-e6"><path d="M500.9 121 C 501.9 126, 499.9 134, 500.9 139" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="501.9" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1.17</text></g>
+<g class="k8s69a-e7"><path d="M541.7 121 C 542.7 126, 540.7 134, 541.7 139" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="541.7" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1.18</text></g>
+<g class="k8s69a-e7b"><text x="485.8" y="93" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">네 번 연기</text></g>
+<g class="k8s69a-e8"><path d="M543.1 134 C 544.1 158, 542.1 174, 543.1 190" fill="none" stroke="#8a8272" stroke-width="1.3" stroke-linecap="round"/><text x="543.1" y="206" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2020-03-10</text><text x="543.1" y="224" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">“아직 밀어붙이지 말자”</text></g>
+<g class="k8s69a-e9"><path d="M581.1 121 C 582.1 126, 580.1 134, 581.1 139" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="594.1" y="168" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2020-06</text><text x="594.1" y="186" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">provisional</text></g>
+<g class="k8s69a-e10"><path d="M623.7 121 C 624.7 126, 622.7 134, 623.7 139" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="623.7" y="94" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">2020-10</text><text x="623.7" y="112" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">닫힘</text></g>
+<path d="M25 342 C 200 340, 420 344, 676 341" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" marker-end="url(#k69-a1)"/>
+<path d="M99.8 338 C 100.4 341, 99.2 344, 99.8 347" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="99.8" y="361" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2022</text>
+<path d="M230.5 338 C 231.1 341, 229.9 344, 230.5 347" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="230.5" y="361" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2023</text>
+<path d="M361.2 338 C 361.8 341, 360.6 344, 361.2 347" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="361.2" y="361" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2024</text>
+<path d="M492.3 338 C 492.9 341, 491.7 344, 492.3 347" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="492.3" y="361" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2025</text>
+<path d="M623 338 C 623.6 341, 622.4 344, 623 347" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round"/>
+<text x="623" y="361" text-anchor="middle" font-family="Menlo, monospace" font-size="12" fill="#8a8272">2026</text>
+<text x="25" y="276" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#a86b12">새 설계 찾기 (2021~)</text>
+<text x="287.8" y="276" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">initContainers의 필드 (2023~)</text>
+<g class="k8s69a-bar2"><path d="M45 341 C 104.8 339, 184.6 343, 244.5 341" fill="none" stroke="#e5a33c" stroke-width="6" stroke-linecap="round" opacity="0.6"/></g>
+<g class="k8s69a-bar3"><path d="M244.5 341 C 370.1 339, 537.5 343, 663.1 341" fill="none" stroke="#5a9e6f" stroke-width="6" stroke-linecap="round" opacity="0.6"/></g>
+<g class="k8s69a-f1"><path d="M45 333 C 46 338, 44 346, 45 351" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="45" y="306" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2021-08</text><text x="45" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">Keystone</text></g>
+<g class="k8s69a-f2"><path d="M199.3 333 C 200.3 338, 198.3 346, 199.3 351" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="185.3" y="306" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2022-10</text><text x="185.3" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">TerminatePod</text></g>
+<g class="k8s69a-f3"><path d="M213.7 333 C 214.7 338, 212.7 346, 213.7 351" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><text x="199.7" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2022-11</text><text x="199.7" y="398" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">워킹 그룹</text></g>
+<g class="k8s69a-f4"><path d="M244.5 333 C 245.5 338, 243.5 346, 244.5 351" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round"/><path d="M244.5 294 C 245.5 306, 243.5 318, 244.5 330" fill="none" stroke="#8a8272" stroke-width="1.3" stroke-linecap="round"/><text x="244.5" y="270" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2023-02</text><text x="244.5" y="288" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">새 KEP 병합</text></g>
+<g class="k8s69a-f5"><path d="M256.6 333 C 257.6 338, 255.6 346, 256.6 351" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round"/><text x="266.6" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">2023-03</text><text x="266.6" y="398" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">1.27 놓침</text></g>
+<g class="k8s69a-f6"><path d="M297.8 333 C 298.8 338, 296.8 346, 297.8 351" fill="none" stroke="#2e6b41" stroke-width="2.2" stroke-linecap="round"/><text x="301.8" y="306" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">2023-07</text><text x="301.8" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">1.28 알파</text></g>
+<g class="k8s69a-f7"><path d="M339 333 C 340 338, 338 346, 339 351" fill="none" stroke="#2e6b41" stroke-width="2.2" stroke-linecap="round"/><text x="343" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">2023-10</text><text x="343" y="398" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">1.29 베타</text></g>
+<g class="k8s69a-f8"><path d="M504.8 333 C 505.8 338, 503.8 346, 504.8 351" fill="none" stroke="#2e6b41" stroke-width="2.2" stroke-linecap="round"/><text x="504.8" y="306" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">2025-02</text><text x="504.8" y="324" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">1.33 GA</text></g>
+<g class="k8s69a-f9"><path d="M663.1 333 C 664.1 338, 662.1 346, 663.1 351" fill="none" stroke="#2e6b41" stroke-width="2.2" stroke-linecap="round"/><text x="651.1" y="380" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">2026-04</text><text x="651.1" y="398" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">1.37 게이트 제거</text></g>
+<path class="fm-mo k8s69a-now1" d="M45 117 C 46 125, 44 135, 45 143" fill="none" stroke="#b3502f" stroke-width="2.6" stroke-linecap="round"/>
+<path class="fm-mo k8s69a-now2" d="M25 329 C 26 337, 24 347, 25 355" fill="none" stroke="#b3502f" stroke-width="2.6" stroke-linecap="round"/>
+<g class="k8s69a-end"><text x="350" y="436" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272">첫 이슈부터 알파까지 7년 남짓, 알파부터 게이트 제거까지 3년 가까이</text></g>
+</svg>
+</div>
+<p class="obsv-figcap">그림 2. 1.15부터 1.18까지는 추적 이슈에 코멘트가 달린 날에, 1.28부터는 PR이 병합된 날에 표시했어요. 기능 게이트는 6절에서 다뤄요.</p>
+
+<h2>3. 2020년 3월 10일, 종료 순서를 보장하기 어렵고 초기화 도중엔 사이드카를 쓸 수 없어 제동이 걸렸어요</h2>
+
+<p>1.18을 놓치고 나흘 뒤, thockin이 추적 이슈에 <a href="https://github.com/kubernetes/enhancements/issues/753#issuecomment-597372056">긴 코멘트</a>를 올렸어요. 지난 일주일 동안 여럿이 이 문제를 논의했다는 말로 시작하고("A group of us have been discussing this topic over the last week."), 끝에는 "Clayton, David, Dawn, Derek, John, Tim" 여섯 이름이 적혀 있어요. 이 가운데 Clayton, Dawn, Derek, Tim은 앞에서 GitHub 아이디로 나온 smarterclayton, dchen1107, derekwaynecarr, thockin이에요. Dawn과 Derek은 SIG Node를 이끄는 사람이고, Tim은 2절의 PR에서 API를 검토했어요. 그 일주일 동안 오간 이야기는 공개된 원문이 없어서 여기서는 코멘트에 적힌 것만 옮길게요.</p>
+<p>코멘트에서는 문제를 사람, 절차, 기술로 나눴어요. SIG 안에는 승인을 망설이는 사람도 있었지만 Clayton과 Tim이 밀어붙여 결국 Derek이 KEP를 승인했다고 해요. 당시 승인을 재촉했던 Clayton도 몇 주 동안 kubelet 코드를 들여다본 뒤에는 2절에서 본 우려를 남겼어요. 탈이 나면 결국 떠안는 건 SIG Node이니, 아직 지원할 준비가 안 된 기능을 받으라고 압박해서는 안 된다는 말도 있어요. 절차 문제로는 KEP를 리뷰한 사람이 코드 리뷰까지 맡아야 하는지, 여러 릴리스와 여러 SIG에 걸친 KEP라면 리뷰 시간을 누가 배정하는지가 분명하지 않다는 점을 꼽았어요. 기술 쪽 결론은 다음과 같아요.</p>
+<div class="obsv-code">We think we need to do a bit of first-principles thinking around Pod lifecycle.
+... we fear we merely broke that complexity up into multiple phases, and the net
+result may be MORE complex than just tackling it head-on.
+...
+It probably means we should NOT push this through yet, though.</div>
+<p>&rarr; 파드 생명주기를 처음부터 다시 생각해 봐야 한다는 결론이에요. 복잡한 문제를 여러 단계로 쪼개 놓았을 뿐이라, 결국은 정면으로 푸는 것보다 더 복잡해질까 봐 걱정했어요. 그러니 아직은 밀어붙이지 말자고 했고요.</p>
+<p>구체적인 걱정도 두 가지 적혀 있어요. 하나는 종료 순서예요.</p>
+<div class="obsv-code">We already don't respect graceful termination on node shutdown, and that has surprised
+many users. ... If anyone uses sidecars to "clean up" their pods (e.g. to drain cached
+logs into a logging service), they will expect (reasonably) some clear and useful
+semantics around shutdown, which this KEP doesn't guarantee.</div>
+<p>&rarr; 당시에는 노드가 꺼질 때 파드가 정상 종료 절차를 밟지 못했고, 이 사실에 놀란 사용자도 많았어요. 쌓아 둔 로그를 사이드카가 내보내도록 했다면 파드가 종료될 때 사이드카가 언제까지 도는지 미리 알고 싶겠죠. 당시 설계로는 노드가 꺼질 때 앱이 끝난 뒤에 사이드카가 멈춘다고 보장할 수 없었어요.</p>
+<p>다른 하나는 구조 문제예요. containers 안에서 사이드카를 표시하면 init 단계용 사이드카가 따로 필요해질 텐데, Tim은 그 점이 마음에 걸린다고 했어요("Tim has concerns that init-sidecars will need to become a thing, and that doesn't feel right."). 1절에서 luksa가 짚은 것과 같은 문제예요.</p>
+<p>그 뒤로는 일이 빠르게 정리됐어요. 2020년 5월 8일 thockin은 SIG Node가 할 일은 많은데 사람이 모자라서 이 기능을 검토할 준비가 안 됐다며, 리뷰와 이슈 정리, 버그 수정을 거들어 줄 사람이 늘어야 한다는 코멘트를 남겼어요. 6월 23일 SIG Node 회의에서는 graceful node shutdown이 먼저 들어와야 한다고 정했고, 다음 날 rata가 KEP를 provisional로 되돌리는 <a href="https://github.com/kubernetes/enhancements/pull/1874">enhancements PR #1874</a>를 올렸어요. <a href="https://github.com/kubernetes/enhancements/blob/8c3cfd00db/keps/sig-apps/0753-sidecarcontainers.md">그 판</a>에 적힌 이유는 이래요.</p>
+<div class="obsv-code">The main reason for this is to avoid users relying on something we can't guarantee
+(like the pod shutdown sequence in case the node shutdowns).</div>
+
+<p>&rarr; 노드가 꺼질 때의 종료 순서처럼 보장할 수 없는 동작을 사용자가 믿고 쓰는 일이 없게 하려는 거예요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: graceful node shutdown</div>
+노드가 꺼지는 걸 kubelet이 알아채고 그 노드의 파드를 정상적인 절차에 따라 내리는 기능이에요. 컨테이너에 종료 신호를 보내기 전에 할 일을 <code>preStop</code>에 적어 두면 kubelet이 그 작업부터 실행해요. 이때 걸리는 시간도 파드가 종료될 때까지 기다려 주는 유예 시간에 포함돼요. 이 기능이 없던 때 노드가 꺼지면 어떻게 됐는지는 사이드카 KEP의 두 판본에 나와요. 2019년 implementable 판에는 kubelet이 아니라 systemd가 컨테이너를 멈춘다고, 2020년 판에는 kubelet이 컨테이너를 정상 종료하지 않는다고 적혀 있어요. graceful node shutdown은 1.20에 GracefulNodeShutdown이라는 이름의 알파 기능으로 들어왔어요.</div>
+
+<p>그리고 2020년 10월 21일, Joseph-Irving이 #753을 닫았어요.</p>
+<div class="obsv-code">This KEP will not be progressing, Sig-node and others feel that this is not an
+incremental step in the right direction so they've gone back to the drawing board
+... I've already spent over two years trying to get this through so I think this a
+good time for me to move on</div>
+<p>&rarr; SIG Node와 다른 사람들이 보기에 이 KEP로는 제대로 된 방향으로 나아갈 수 없어서 설계를 처음부터 다시 하기로 했다는 말이에요. 자신은 2년 넘게 매달렸으니 이제 손을 떼겠다고도 했어요.</p>
+<p>리뷰할 사람이 모자랐다는 얘기만으로는 왜 설계까지 다시 해야 했는지 설명하기 어려워요. kubelet에 이미 문제가 있었고, 노드가 꺼질 때도 사이드카가 마지막까지 남아 로그를 보낸다고 약속할 수 없었어요. 또 사이드카를 앱과 함께 띄우면 앱이 뜨기 전에 준비 작업을 하는 init 컨테이너는 그 사이드카를 쓸 수 없어요. 이 마지막 문제가 2022년 회의록에 다시 나와요.</p>
+
+<h2>4. 2022년 회의에서 프록시보다 먼저 비밀 값을 받아 와야 하는 사례가 나왔어요</h2>
+
+<p>KEP는 닫혔지만 문제는 그대로 남아 있었어요. 2021년 8월에는 adisky가 Keystone containers(KEP-2872)를 올렸어요. 사이드카가 아니라 거꾸로 주 컨테이너(keystone)를 표시해 두고, 그 컨테이너가 끝나면 파드를 끝내자는 안이에요. 2022년 10월 6일 thockin은 Derek, Dawn, Mrunal(mrunalp), Sergey(SergeyKanzhelev)와 며칠 동안 논의한 결과를 <a href="https://github.com/kubernetes/enhancements/pull/2869#issuecomment-1270508226">그 PR에 정리했어요</a>.</p>
+<div class="obsv-code">There is some reluctance to endorse something that leaves the door open to further
+"semantic creep" ... without ALSO addressing the need to have "sidecars" for
+init-containers. In fact, we're trying to avoid the word "sidecar" for now because
+of the baggage.</div>
+<p>&rarr; 주 컨테이너를 표시해도 init 컨테이너는 여전히 사이드카를 쓸 수 없어요. 그 문제는 그대로 둔 채 필드 하나에 여러 뜻을 덧붙이게 될 수도 있어 선뜻 지지하기 어렵다고 했어요. "사이드카"라는 말에는 그동안 얽힌 사연이 있어서 당분간 쓰지 않으려 한다고도 했어요. 이때 thockin이 견준 안은 세 가지예요.</p>
+<p>&middot; <code style="font-family:Menlo,monospace;font-size:14px;">lifecycle.onCompletion: TerminatePod</code>는 표시한 컨테이너가 끝나면 파드를 끝내는 안이에요. 그런 컨테이너를 하나만 둘 수 있는 게 흠이에요.<br>
+&middot; runlevels는 컨테이너마다 앱이나 사이드카 같은 단계를 정해 주고 <a href="https://github.com/kubernetes/enhancements/pull/2869#discussion_r987431316">단계 순서대로 띄우는 안</a>이에요. 여기에는 init 컨테이너보다 앞선 단계도 들어가요. thockin은 이 안이 좋아 보이지만 지금 아는 것만으로 해낼 수 있을지는 자신이 없다고 했어요.<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;">lifecycle.endOfLife: Coerced</code>는 앱 컨테이너가 여럿이어도 되도록 첫 번째 안을 넓힌 거예요. 다만 이름은 thockin이 보기에도 영 아니었어요.</p>
+<p>결국 논의는 runlevels 대신 알파에 넣을 수 있도록 범위를 좁힌 안으로 돌아갔어요. thockin은 솔직히 그렇게 범위를 좁히는 게 맞는지 모르겠다고 덧붙였어요("it doesn't feel right"). 그래도 그동안 어떤 우려 때문에 논의가 막혔는지는 훨씬 잘 알게 됐다고 했어요. 그러면서 조건에 맞는 설계가 나올 때까지 더 적극적으로 논의하자고 했어요. 어느 때보다 답에 가까워졌다고도 했고요("I think we're closer than we have ever been").</p>
+<p>같은 시기에 SergeyKanzhelev는 컨테이너가 끝나면 파드도 끝내자는 이슈(enhancements #3582, "Terminate pod on container completion")를 올렸어요. 이 이슈에는 본인이 2022년에 쓴 <a href="https://docs.google.com/document/d/1gX_SOZXCNMcIe9d8CkekiT0GU9htH_my8OB7HSm3fM8">Per Container Restart Policy override</a>라는 문서가 연결돼 있는데, 거기에 이 방식의 약점도 나와요. 주 컨테이너가 둘이면 어느 쪽에 TerminatePod를 붙일지 애매하고, 그래서 아무 파드에나 사이드카를 자동으로 끼워 넣을 수가 없어요.</p>
+<p>2022년 11월 15일에는 SIG Node 사이드카 워킹 그룹이 첫 회의를 열었어요. <a href="https://docs.google.com/document/d/1E1guvFJ5KBQIGcjCrQqFywU9_cBQHRtHvjuqcVbCXvU">회의록</a>에는 버린 설계와 요구사항부터 적혀 있어요.</p>
+<div class="obsv-code">Rejected designs:
+ 1. Not the graph (systemd-like before and after)
+ 2. Not the per-container termination/restartPolicy control
+ 3. Not regular containers with the sidecar "flag", must cover the Init containers
+Requirements:
+ 1. Will not block pod termination even when running
+ 2. Can start before Init containers, allow Init-like behavior before sidecars
+ 3. Restart behavior can be different from the pod restartPolicy
+ 4. Semantically different enough to allow future scope expansion
+    ...
+ 5. Establishes the pattern to follow that will not bloat Pod yaml on every new use case
+    - Sidecars can reliably be injected by webhooks
+ 6. Termination ordering - sidecars last</div>
+<p>&rarr; 버린 설계는 컨테이너 사이의 의존 관계를 그래프로 적는 방식, 컨테이너별 restartPolicy로 제어하는 방식, containers에 플래그를 붙이는 방식이에요. 마지막 방식에는 init 컨테이너까지 다뤄야 한다는 이유가 붙어 있는데, 앞의 두 방식을 왜 버렸는지는 회의록에 나오지 않아요.</p>
+<p>그래프를 버린 이유는 5절에서 볼 2023년 KEP에 나와요. 의존 관계를 그래프로 적게 하면 아무 파드에나 사이드카를 자동으로 끼워 넣을 수가 없어요. 게다가 컨테이너를 init과 앱 두 단계로 나눠 차례로 띄우는 것보다 더 복잡한 순서가 필요한 시나리오도 별로 없었다고 해요. 컨테이너별 restartPolicy에는 첫 회의가 열리기 전에 thockin이 이미 반대했어요. 2022년 10월 1일 Keystone PR에 남긴 <a href="https://github.com/kubernetes/enhancements/pull/2869#discussion_r985022143">리뷰</a>를 보면, 이 API로는 지금 풀려는 문제에 필요한 것보다 훨씬 많은 일을 할 수 있는데("this API enables MUCH more than we need for the problem at hand"), 그 때문에 새로 생기는 특수한 경우를 아직 다 따져 보지는 못했다고 해요.</p>
+<p>요구사항 2번을 보면 사이드카는 init 컨테이너보다 먼저 뜰 수도 있고, 준비 작업을 하는 컨테이너 뒤에 뜰 수도 있어야 해요. 3번에서는 사이드카의 재시작 동작이 파드의 restartPolicy와 달라도 된다고 했어요. 1절의 설계에서는 사이드카도 파드의 restartPolicy를 따라서 Never 파드에서 죽으면 다시 뜨지 않았는데, 이 조건대로라면 다시 띄울 수 있어요. 5번에는 웹훅으로 사이드카를 확실하게 끼워 넣을 수 있어야 한다는 조건이 딸려 있어요. API 서버가 파드 정보를 저장하기 전에 요청 내용을 바꾸거나 검사하는 단계를 어드미션이라고 해요. 이때 API 서버가 호출하는 외부 HTTP 서버가 웹훅이에요(33편). 같은 회의에서 Mike Brown은 그래프를 피하면 쉬워 보여도 실은 커다란 일렬 그래프를 하나 만드는 셈이라고 짚었어요.</p>
+<p>11월 22일 회의록에는 무엇이 먼저 떠야 하는지가 더 구체적으로 나와요. Tim은 네트워크 프록시가 준비되기 전에는 아무것도 돌면 안 된다는 요구로 정리했어요("nothing can run before network proxy is set up"). 반면 Felix는 어떤 시나리오든 순서가 A, B, C로 이어진다며 Vault, Cloud API, 프록시 설정을 차례로 들었어요("all scenarios are A -&gt; B -&gt; C. Vault, than Cloud API, than setting up proxy"). 비밀 값을 받아 오는 Vault 컨테이너가 프록시보다 먼저 떠야 하는 경우가 실제로 있었던 거예요. Tim은 흔한 사례 80%에 집중하되 예외를 따로 처리할 방법도 꼭 남겨 두자고 했어요.</p>
+<p>지금처럼 보통 init 컨테이너와 사이드카를 한 목록에 적은 예가 12월 6일 회의록에 처음 나와요.</p>
+<div class="obsv-code">initContainers:
+- name: vault-agent
+  image: hashicorp/vault:1.12.1
+  restartPolicy: OnFailure
+- name: istio-proxy
+  image: istio/proxyv2:1.16.0
+  args: ["proxy", "sidecar"]
+  restartPolicy: Always</div>
+<p>&rarr; 보통 init 컨테이너인 vault-agent 다음에 사이드카인 istio-proxy를 같은 목록에 이어 적은 모양이에요. 다만 vault-agent에 적힌 OnFailure는 2023년 KEP에 들어가지 않았어요. KEP에 실린 예시에서는 vault-agent의 restartPolicy를 비워 뒀으니, 보통 init 컨테이너에는 이 필드를 적지 않으면 돼요.</p>
+<p>같은 회의에서 jpbetz는 보통 init 컨테이너와 사이드카를 섞어 적을 수 있다는 점을 아주 좋게 봤어요("interleaving normal and sidecar init containers is a very nice feature"). 그러면서도 Always가 알맞은 말은 아닐 수 있다며("Always may not be the right word") Ambient, background, sidecar 같은 이름을 꺼냈어요. 기존 init 컨테이너에 실수로 이 필드를 붙이면 탈이 나니까 특별한 이름을 붙여야 한다는 말도 회의록에 남아 있어요.</p>
+
+<h2>5. initContainers에 함께 적으면 사이드카를 준비 작업 앞에도 뒤에도 띄울 수 있어요</h2>
+
+<p>앞에서 본 vault-agent와 istio-proxy를 서로 다른 목록에 적으면 어느 쪽을 먼저 띄울지 따로 정해야 해요. 한 목록에 적어 두면 위에서부터 읽는 대로 실행 순서가 정해져요. 남은 문제는 계속 도는 istio-proxy 차례에 언제 다음으로 넘어가느냐예요.</p>
+<p>2023년 1월에 올라온 <a href="https://github.com/kubernetes/enhancements/pull/3761">enhancements PR #3761</a>을 보면 이 순서를 어떻게 정했는지 알 수 있어요. 기존 KEP-753을 고쳐 쓴 PR이라 번호는 그대로예요. 닫혔던 이슈 #753도 2월 2일에 다시 열렸어요.</p>
+<p>이 PR의 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1083030806">리뷰</a>에서 smarterclayton은 사이드카를 initContainers에 두면 좋은 점을 세 가지 들었어요. 우선 이름만 봐도 파드가 평소에 하는 일과는 별개라는 걸 알 수 있고, 목록을 더 늘리면 사용자가 목록끼리의 관계까지 알아야 해서 오히려 더 헷갈릴 수 있다고 했어요. 나머지 하나가 순서예요.</p>
+<div class="obsv-code">initContainers have order, and we can reuse the ordering semantics to say that sidecar
+containers are started in FIFO order, and shut down in LIFO order</div>
+<p>&rarr; initContainers에 적힌 순서대로 사이드카를 띄우고(FIFO), 끝낼 때는 그 순서를 거꾸로 따르면(LIFO) 된다는 설명이에요. smarterclayton은 init 컨테이너와 인프라 컨테이너(사이드카)를 서로 다른 목록으로 나누는 데에도 반대했어요. 인프라 컨테이너보다 init 컨테이너가 먼저 돌아야 하는 경우도 있는데, 목록을 나누면 목록 사이의 순서까지 따로 정해야 하니까요. 그래서 둘 다 init 컨테이너의 한 종류로 두자고 했어요.</p>
+<p><a href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/753-sidecar-containers">KEP 본문</a>의 Naming 절에도 같은 이유가 나와요. 초기화 순서를 표현하려면 사이드카를 다른 init 컨테이너 사이에 적을 수 있어야 해요. 다만 KEP에는 smarterclayton의 의견과 달리 initContainers가 사이드카에 잘 맞는 이름은 아니라고 적혀 있어요("The name initContainers is not a good fit for sidecar containers"). infrastructureContainers라는 새 목록으로 바꾸는 안도 있었지만 결정은 알파 뒤로 미뤘고, GA(정식 기능)가 된 지금도 목록 이름은 initContainers 그대로예요.</p>
+<p>사이드카만 담는 sidecarContainers 목록을 따로 만드는 안은 세 가지 이유로 버렸어요. 첫째, 목록을 따로 두면 거기 든 사이드카를 언제 띄울지 한 가지로 정해야 해요. 그런데 init 컨테이너 전체의 앞이나 뒤에 떠야 할 때도 있고, 특정한 init 컨테이너의 앞이나 뒤에 떠야 할 때도 있어서 그렇게 못 박을 수 없었어요. 둘째, 목록마다 쓰임새를 하나씩 정해 두면 나중에 새 속성을 넣기가 더 어려워질 수 있어요. 셋째, 파드에 목록을 하나 더할 때마다 OpenAPI 스키마(필드와 타입을 기계가 읽을 수 있게 적어 둔 명세, 59편)가 크게 늘어나요. 파드만이 아니라 PodTemplate(Deployment나 Job에 적는 파드 틀)을 품은 리소스와 CRD(새 오브젝트 종류를 등록하는 오브젝트, 20편)의 스키마까지 함께 커지거든요.</p>
+
+<p>사이드카라고 표시하는 필드에도 새 이름을 붙이지 않고, 파드에 있던 restartPolicy를 이름 그대로 컨테이너에도 적을 수 있게 했어요. 재시작 정책을 컨테이너마다 따로 정하게 해 달라는 요청이 커뮤니티에서 오래전부터 있었는데, KEP에서는 이 필드를 컨테이너에도 두면 그 요청을 들어줄 길도 생긴다고 봤어요("Introducing this field on containers opens up opportunities to implement those long-standing requests from the community."). <code style="font-family:Menlo,monospace;font-size:14px;">ambient: true</code>라는 필드를 새로 만드는 안도 있었지만, 원래 restartPolicy로 다루던 성질에 새 개념을 하나 더 얹는 셈이라 밀렸어요. 4절에서 컨테이너별 restartPolicy 제어를 버렸는데 왜 다시 나왔나 싶겠지만 범위가 훨씬 좁아요. 2022년 문서에서는 컨테이너마다 Always, OnFailure, Never, TerminatePod를 골라 적자고 했는데, 2023년 KEP에서는 이 필드를 init 컨테이너에만 적을 수 있고 값도 Always 하나뿐이에요.</p>
+<p>값도 이미 있던 Always를 그대로 썼는데, 여기에는 반대가 있었어요. 보통은 init 컨테이너가 성공하면 다음 차례로 넘어가요. 그런데 init 컨테이너에 Always를 적으면 "성공해도 계속 다시 돈다"는 뜻인지 헷갈릴 거라고 smarterclayton이 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1083039174">지적했어요</a>. 그래서 <code style="font-family:Menlo,monospace;font-size:14px;">WithPod</code>나 <code style="font-family:Menlo,monospace;font-size:14px;">UntilPodShutdown</code> 같은 다른 값을 권했고요. SergeyKanzhelev는 2023년 1월 27일 답글에서, 헷갈릴 수 있다는 점은 문서에 적어 뒀고 의견을 더 받되 일단 Always로 가기로 했다고 설명했어요("this confusion is highlighted in the document and the agreement is to proceed with the Always while keep asking for additional feedback"). KEP에서도 Always의 뜻이 사이드카에 필요한 것과 아주 가깝다고 보면서, 파드에 적은 Always와는 뜻이 조금 다르다는 걸 단점으로 함께 적어 뒀어요.</p>
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 같은 Always라도 적는 자리마다 뜻이 달라요</div>
+파드에 <code style="font-family:Menlo,monospace;font-size:14px;">restartPolicy: Always</code>를 적으면 그 정책을 따르는 앱 컨테이너는 정상 종료해도 다시 떠요. init 컨테이너에 적으면 그 컨테이너는 끝날 때마다 다시 뜨지만 파드의 종료를 막지는 않고, 파드가 내려갈 때 함께 멈춰요. 1.34부터는 보통 컨테이너에도 restartPolicy를 적을 수 있는데(1.34에서는 알파), 파드에 Never를 줘도 보통 컨테이너에 직접 Always를 주면 그 컨테이너는 다시 떠요. 여전히 앱으로 취급하니까 다른 작업이 끝나도 이 컨테이너가 계속 다시 뜨면 Job이 끝나지 않을 수 있어요(71편).</div>
+
+<p>1절의 설계에 남아 있던 재시작 문제도 여기서 풀렸어요. init 컨테이너에 적은 Always는 파드의 restartPolicy보다 우선하니까, Never 파드에서도 사이드카가 죽으면 다시 떠요. v1.37.2에서 kubectl explain으로 본 필드 설명에도 "This overrides the pod-level restart policy"라고 나와요.</p>
+<p>thockin이 2023년 1월 23일 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1084549110">리뷰</a>에 남긴 조합표를 보면 이 선택이 한눈에 정리돼요. thockin은 앞 컨테이너가 끝나야 다음 컨테이너를 띄울 수 있는지, 앞 컨테이너가 끝나면 다시 띄울지를 따로 따져 봤어요. 실제로 필요한 조합은 세 가지일 거라고 했어요.</p>
+<div class="obsv-code">I think we probably want {blocking, Never}, {blocking, OnFailure}, {async, Always}.
+That suggests that we don't need an "extra bit" of information to specify async vs
+blocking.  Or rather, we have it - `initContainers` vs `containers`</div>
+<p>&rarr; 이 리뷰에서 검토한 조합은 세 가지예요. Never와 OnFailure라면 앞 컨테이너가 끝나야 다음으로 넘어가고, Always라면 앞 컨테이너가 계속 도는 동안 다음 컨테이너를 띄워요. 마지막 줄만 읽으면 어느 목록에 적었는지만 봐도 구분할 수 있을 것 같아요. 그런데 같은 코멘트의 표를 보면 initContainers 안에서도 restartPolicy에 따라 달라져요.</p>
+<p>여기서 주의할 점이 있어요. 이 표는 설계 중에 따져 본 조합이고, 2023년 KEP에서 init 컨테이너에 직접 적을 수 있게 한 값은 Always뿐이에요. 필드를 비우면 보통 init 컨테이너라서 파드의 정책이 Always여도 OnFailure처럼 실패했을 때 다시 띄우고, 성공하면 다음으로 넘어가요.</p>
+<p>같은 리뷰에서 thockin은 보통 컨테이너에 파드보다 "높은" 정책을 주는 조합(예를 들면 Never 파드의 보통 컨테이너에 Always)은 뜻이 불분명해서 막아야 할 것 같다고도 했어요. 그 조합이 지금 어떻게 동작하는지는 71편에서 실험해요.</p>
+
+<h3>앱이 떠야 준비되는 사이드카도 있어서 시작 여부를 따로 봐요</h3>
+<p>사이드카는 파드가 끝날 때까지 도니까, init 목록에 넣고 끝나기를 기다리면 다음으로 넘어갈 수가 없어요. 그래서 언제 다음 컨테이너로 넘어갈지를 새로 정해야 해요. 2019년 판에서는 사이드카가 ready가 되기를 기다렸고, thockin이 원한 기준도 ready였어요. 2023년 1월 26일 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1087305486">코멘트</a>에서 readiness는 컨테이너를 써도 된다고 알리는 신호인데 그걸 기다리지 않고 넘어가는 건 잘못된 것 같다고 했어요("Readiness is there for a container to indicate that it is consumable. Moving ahead without waiting for that feels wrong."). startupProbe를 기준으로 삼으면 사이드카가 준비됐는지 확인하고 싶은 사람은 readinessProbe가 아니라 startupProbe를 써야 하는 셈인데, 그건 이상하지 않냐고도 물었어요.</p>
+<p>반대쪽은 실제로 쓰이는 사이드카를 근거로 들었어요. Knative에서는 사용자 컨테이너의 readinessProbe를 지우고, 사이드카인 queue-proxy가 그 컨테이너를 대신 확인해서 결과를 queue-proxy의 readiness로 알려요. 이 방식을 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1089483909">설명한</a> evankanderson 스스로도 "It's disgusting"이라고 했어요. 이런 사이드카가 ready가 되기를 기다리면 사용자 컨테이너는 영원히 뜨지 못해요. 사이드카는 사용자 컨테이너가 떠야 ready가 되는데, 사용자 컨테이너도 사이드카가 ready가 되기만 기다리니까요. SergeyKanzhelev도 같은 점을 짚었어요("the container will never get ready - no containers will be started before sidecar initialization complete"). 워킹 그룹 회의에서 내린 결론도 SergeyKanzhelev가 2023년 2월 1일(UTC)에 <a href="https://github.com/kubernetes/enhancements/pull/3761#discussion_r1092674043">PR에 옮겨 적었어요</a>.</p>
+<div class="obsv-code">The concern of not being able to express "not ready, but started" was dominant.
+@smarterclayton mentioned other prior KEPs trying to take dependency on Ready state
+that wasn't accepted. There was agreement on using the Startup probes</div>
+<p>&rarr; ready를 기준으로 삼으면 "준비는 안 됐지만 시작은 됐다"를 나타낼 수 없다는 걱정이 가장 컸어요. Ready 상태를 기준으로 삼으려던 예전 KEP들이 받아들여지지 않은 적도 있어서 startupProbe를 쓰기로 했어요. 컨테이너를 시작한 직후에 실행하는 postStart 훅(68편)만 기준으로 삼자는 안도 나왔지만, howardjohn은 훅이 남긴 로그가 나오지 않아서 디버깅하기 어렵다고 했어요. 최종 KEP에서는 startupProbe가 성공하고(없으면 생략) postStart도 끝나야 컨테이너가 시작됐다고 봐요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: startupProbe</div>
+컨테이너가 제대로 시작됐는지 확인하는 검사예요. 이 검사를 통과하기 전에는 컨테이너가 살아 있는지(liveness), 요청을 받을 수 있는지(readiness) 확인하는 검사를 미뤄요. 정해진 횟수만큼 연속으로 실패하면 kubelet이 컨테이너를 종료해요. 사이드카라면 죽인 뒤 다시 띄우고요(70편). 보통 컨테이너의 startupProbe는 다른 컨테이너의 시작을 막지 않는데, 사이드카의 startupProbe는 성공해야 다음 init 컨테이너가 시작돼요.</div>
+
+<p>그래서 init 컨테이너에도 프로브와 lifecycle을 적을 수 있게 됐는데, 사이드카일 때만 받아 줘요. 그림 1의 (4)처럼 restartPolicy가 없는 보통 init 컨테이너에 startupProbe를 주면 v1.37.2는 "may not be set for init containers without restartPolicy=Always"라며 거절해요(<a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/apis/core/validation/validation.go#L3931-L3978">validation.go</a>).</p>
+<div class="obsv-callout"><div class="obsv-ct">💡 앱보다 먼저 준비돼야 하는 사이드카에는 startupProbe를 달아요</div>
+앱이 프록시를 거쳐야 한다면 프록시가 요청을 받을 수 있는지 검사하는 명령을 사이드카의 startupProbe에 넣어 주세요. 그래야 검사가 성공한 뒤에 다음 init 컨테이너나 앱이 떠요. 같은 검사를 readinessProbe에 넣으면 kubelet은 그 결과를 보고 파드가 요청을 받을 준비가 됐는지 판단해요. 이때는 프록시가 준비되기 전에 앱이 뜰 수 있어요. <a href="https://dding-shark.tistory.com/794">70편</a>에서 두 검사를 파드 하나로 비교해요.</div>
+
+<h3>목록을 따로 두면 초기화 순서도 따로 정해야 해요</h3>
+<p>2022년 워킹 그룹부터 2023년 리뷰까지 버린 대안과 이유를 한데 모으면 이래요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 540" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="2022년부터 2023년까지 버린 사이드카 대안 여덟 가지와 이유. 어디에 적을지는 initContainers, 무엇으로 표시할지는 restartPolicy: Always, 언제 다음으로 넘어갈지는 started가 남았어요">
+<defs><marker id="k69-a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">버린 대안과 이유, 그리고 남은 설계</text>
+<text x="575" y="68" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41">남은 설계</text>
+<g class="fm-1"><g>
+<g fill="#fbeee7" stroke="#e5533c" stroke-width="2" stroke-linejoin="round"><path d="M25 52 C 150 50, 280 53, 420 51 C 422 67, 421 82, 420 96 C 280 98, 150 95, 26 97 C 24 82, 25 67, 25 52 Z"/><path d="M25 104 C 150 102, 280 105, 420 103 C 422 119, 421 134, 420 148 C 280 150, 150 147, 26 149 C 24 134, 25 119, 25 104 Z"/><path d="M25 156 C 150 154, 280 157, 420 155 C 422 171, 421 186, 420 200 C 280 202, 150 199, 26 201 C 24 186, 25 171, 25 156 Z"/></g>
+<text x="38" y="72" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">의존 그래프</text><text x="38" y="90.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">아무 파드에나 자동으로 끼워 넣을 수 없음</text>
+<text x="38" y="124" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">sidecarContainers 새 목록</text><text x="38" y="142.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">언제 띄울지 한 가지로 정해야 함, OpenAPI 스키마도 커짐</text>
+<text x="38" y="176" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">containers 안의 플래그 (2018~2020)</text><text x="38" y="194.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">init 단계에서 사이드카를 쓸 수 없음</text>
+</g></g>
+<g class="fm-2"><path d="M428 56 C 437 57, 438 62, 437 74 C 438 106.5, 436 146.5, 437 179 C 438 191, 437 196, 428 197" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/><path d="M438 126.5 C 445 125.5, 452 127.5, 463 126.5" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k69-a2)"/>
+<path d="M470 85.5 C 540 82.5, 610 86.5, 680 84.5 C 682 114.5, 681 138.5, 680 167.5 C 610 170.5, 540 166.5, 471 168.5 C 469 138.5, 470 114.5, 470 85.5 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="575" y="107.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">어디에 어떤 순서로 적을까?</text><text x="575" y="131.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">initContainers 안에</text><text x="575" y="153.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">순서가 이미 있는 목록</text></g>
+<g class="fm-3"><g transform="translate(0 10)">
+<g fill="#fbeee7" stroke="#e5533c" stroke-width="2" stroke-linejoin="round"><path d="M25 208 C 150 206, 280 209, 420 207 C 422 223, 421 238, 420 252 C 280 254, 150 251, 26 253 C 24 238, 25 223, 25 208 Z"/><path d="M25 260 C 150 258, 280 261, 420 259 C 422 275, 421 290, 420 304 C 280 306, 150 303, 26 305 C 24 290, 25 275, 25 260 Z"/><path d="M25 312 C 150 310, 280 313, 420 311 C 422 327, 421 342, 420 356 C 280 358, 150 355, 26 357 C 24 342, 25 327, 25 312 Z"/><path d="M25 364 C 150 362, 280 365, 420 363 C 422 379, 421 394, 420 408 C 280 410, 150 407, 26 409 C 24 394, 25 379, 25 364 Z"/></g>
+<text x="38" y="228" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">TerminatePod·Keystone</text><text x="38" y="246.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">주 컨테이너가 둘이면 애매, 자동으로 끼워 넣기 어려움</text>
+<text x="38" y="280" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">컨테이너별 restartPolicy 제어</text><text x="38" y="298.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">지금 필요한 것보다 할 수 있는 일이 훨씬 많음</text>
+<text x="38" y="332" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">새 필드 ambient</text><text x="38" y="350.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">restartPolicy로 다루던 성질인데 새 개념이 하나 더 생김</text>
+<text x="38" y="384" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">새 값 WithPod·UntilPodShutdown</text><text x="38" y="402.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">두 값 모두 Always와 뜻이 비슷해 혼동할 점만 문서에 설명</text>
+</g></g>
+<g class="fm-4"><path d="M428 222 C 437 223, 438 228, 437 240 C 438 298.5, 436 338.5, 437 397 C 438 409, 437 414, 428 415" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/><path d="M438 318.5 C 445 317.5, 452 319.5, 463 318.5" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k69-a2)"/>
+<path d="M470 277.5 C 540 274.5, 610 278.5, 680 276.5 C 682 306.5, 681 330.5, 680 359.5 C 610 362.5, 540 358.5, 471 360.5 C 469 330.5, 470 306.5, 470 277.5 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="575" y="299.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">무엇으로 표시할까?</text><text x="575" y="323.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">restartPolicy: Always</text><text x="575" y="345.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">2023년에는 init 컨테이너에만</text></g>
+<g class="fm-5"><g transform="translate(0 20)">
+<g fill="#fbeee7" stroke="#e5533c" stroke-width="2" stroke-linejoin="round"><path d="M25 416 C 150 414, 280 417, 420 415 C 422 431, 421 446, 420 460 C 280 462, 150 459, 26 461 C 24 446, 25 431, 25 416 Z"/></g>
+<text x="38" y="436" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">다음 시작 기준을 ready로</text><text x="38" y="454.5" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f">“준비는 안 됐지만 시작은 됐다”를 나타낼 수 없음</text>
+</g></g>
+<g class="fm-6"><path d="M426 458.5 C 438 457.5, 450 459.5, 463 458.5" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k69-a2)"/>
+<path d="M470 417.5 C 540 414.5, 610 418.5, 680 416.5 C 682 446.5, 681 470.5, 680 499.5 C 610 502.5, 540 498.5, 471 500.5 C 469 470.5, 470 446.5, 470 417.5 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="575" y="439.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">언제 다음으로 넘어갈까?</text><text x="575" y="463.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41">started가 되면</text><text x="575" y="485.5" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">ready는 기다리지 않음</text></g>
+<g class="fm-7"><text x="350" y="528" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">= 목록도 필드 이름도 값도 새로 만들지 않고 이미 있는 것을 썼어요</text></g>
+</svg>
+</div>
+<p class="obsv-figcap">그림 3. 이유는 회의록과 Per Container Restart Policy override 문서, 2023년 KEP의 Naming·Alternatives 절, Keystone PR과 PR #3761의 리뷰에서 옮겼어요.</p>
+
+<p>결국 이미 있는 것을 가져다 쓰는 설계로 정해졌어요. 새 목록을 만드는 대신 initContainers를 썼고, 필드 이름과 값도 새로 만들지 않고 파드에 있던 restartPolicy와 Always를 컨테이너로 가져왔어요. 종료 순서도 마찬가지예요. KEP의 Termination of containers 절을 보면, 베타를 준비하면서 유예 시간 필드를 따로 두는 안도 생각했지만 필드나 훅을 더하지 않는 쪽("an alternative that doesn't require additional fields or hooks")을 골랐다고 해요. 그래서 파드의 유예 시간 하나를 앱과 사이드카가 나눠 써요. 이렇게 가져다 쓴 것들이 실제로 어떻게 동작하는지는 70편에서 실험해요.</p>
+
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 316" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="initContainers 목록에서 보통 init 컨테이너 vault-agent가 끝나면 사이드카 istio-proxy가 시작되고, istio-proxy가 도는 동안 app이 시작돼요. 종료할 때는 app이 끝난 뒤 istio-proxy가 SIGTERM을 받아요">
+<defs><marker id="k69-a3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="350" y="30" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34">목록 하나, 컨테이너마다 다른 restartPolicy</text>
+<text x="30" y="60" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d6591">시작: 적힌 순서 (FIFO)</text>
+<g transform="translate(0 6)">
+<path d="M18 68 C 160 66, 310 70, 457 68 C 459 95, 458 125, 457 154 C 310 156, 160 152, 19 154 C 17 125, 18 95, 18 68 Z" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-dasharray="7 6" stroke-linejoin="round"/>
+<text x="454" y="60" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">initContainers 목록</text>
+<g class="k8s69c-vault"><path d="M30 78 C 90 76, 150 79, 200 77 C 202 100, 201 122, 200 142 C 150 144, 90 141, 31 143 C 29 122, 30 100, 30 78 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2" stroke-linejoin="round"/></g>
+<g class="k8s69c-istio"><path d="M255 77 C 320 79, 385 76, 445 78 C 447 100, 446 122, 445 143 C 385 141, 320 144, 256 142 C 254 122, 255 100, 255 77 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linejoin="round"/></g>
+<g class="k8s69c-app"><path d="M500 78 C 560 76, 620 79, 670 77 C 672 100, 671 122, 670 142 C 620 144, 560 141, 501 143 C 499 122, 500 100, 500 78 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.2" stroke-linejoin="round"/></g>
+<g class="fm-mo k8s69c-run1"><path d="M33 81 C 90 79, 150 82, 197 80 C 199 100, 198 122, 197 139 C 150 141, 90 138, 34 140 C 32 122, 33 100, 33 81 Z" fill="#e5a33c" fill-opacity="0.24"/><text x="115" y="171" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#a86b12">실행 중</text></g>
+<g class="fm-mo k8s69c-run2"><path d="M258 80 C 320 82, 385 79, 442 81 C 444 100, 443 122, 442 140 C 385 138, 320 141, 259 139 C 257 122, 258 100, 258 80 Z" fill="#e5a33c" fill-opacity="0.24"/><text x="300" y="171" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#a86b12">실행 중</text></g>
+<g class="fm-mo k8s69c-run3"><path d="M503 81 C 560 79, 620 82, 667 80 C 669 100, 668 122, 667 139 C 620 141, 560 138, 504 140 C 502 122, 503 100, 503 81 Z" fill="#e5a33c" fill-opacity="0.24"/><text x="640" y="171" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#a86b12">실행 중</text></g>
+<g class="k8s69c-vault"><text x="115" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">vault-agent</text><text x="115" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">보통 init: 성공해야 다음</text></g>
+<g class="k8s69c-istio"><text x="350" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">istio-proxy</text><text x="350" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">Always: 시작되면 다음</text></g>
+<g class="k8s69c-app"><text x="585" y="102" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">app (containers)</text><text x="585" y="125" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">보통 컨테이너</text></g>
+<g class="k8s69c-next1"><path d="M205 110 C 225 108, 235 111, 249 110" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k69-a3)"/></g>
+<g class="k8s69c-next2"><path d="M450 110 C 470 108, 480 111, 494 110" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k69-a3)"/></g>
+<g class="k8s69c-istio"><path d="M350 148 C 352 175, 349 200, 351 228" fill="none" stroke="#5a9e6f" stroke-width="2" stroke-dasharray="4 5" stroke-linecap="round"/><text x="342" y="206" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41">app이 끝날 때까지 돎</text></g>
+<g class="k8s69c-stop"><path d="M585 148 C 580 190, 520 215, 440 236" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k69-a3)"/><text x="470" y="190" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f">종료: 반대 순서 (LIFO)</text></g>
+<g class="k8s69c-term"><path d="M255 230 C 320 228, 385 231, 435 229 C 437 242, 436 254, 435 266 C 385 268, 320 265, 256 267 C 254 254, 255 242, 255 230 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2" stroke-linejoin="round"/><text x="345" y="254" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">app이 끝난 뒤 SIGTERM</text></g>
+<text x="30" y="214" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">thockin의 조합표:</text>
+<g class="k8s69c-vault"><text x="30" y="236" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">{blocking, Never·OnFailure}</text></g>
+<g class="k8s69c-istio"><text x="30" y="258" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">{async, Always}</text></g>
+</g>
+<g class="k8s69c-end"><text x="350" y="306" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f">= 순서는 목록으로, 기다릴지 말지는 restartPolicy로 정해요</text></g>
+</svg>
+</div>
+<p class="obsv-figcap">그림 4. vault-agent와 istio-proxy는 2022년 12월 6일 회의록에 나온 예시(4절)에서 가져왔고, 종료 순서는 1.29 베타에서 들어온 동작이에요(6절).</p>
+
+<h3>2020년의 우려는 풀렸을까요? 노드가 꺼질 때 컨테이너가 멈추는 순서도 보장할까요?</h3>
+<p>3절에서 정리한 네 가지 이유 가운데 init 단계에서 사이드카를 쓰지 못하던 문제는 이 설계로 풀렸어요. 2020년 코멘트에서 Tim은 init 단계용 사이드카가 따로 필요해질까 봐 걱정했는데, 사이드카를 init 목록 안에 넣으면 따로 만들 필요가 없으니까요. 2023년 KEP의 kep.yaml에는 승인자로 mrunalp와 함께 thockin이 올라 있어요. 다만 2020년의 그 걱정과 이 설계를 직접 이어서 설명한 원문은 찾지 못했어요.</p>
+<p>종료 순서는 나중으로 미뤘어요. 2023년 KEP에서는 컨테이너 종료 순서를 알파의 Non-Goals에 넣었고, 사이드카를 보통 컨테이너 뒤에 역순으로 끝내는 동작은 1.29 베타에서 들어왔어요(6절). 하지만 노드가 꺼질 때 순서가 어떻게 되는지는 KEP 본문에 나오지 않아요.</p>
+<p>그사이 리뷰할 사람이 늘었을까요? kubelet에서 컨테이너의 생명주기를 관리하는 코드도 안정됐을까요? 제가 읽은 기록만으로는 두 가지 다 확인할 수 없었어요. 확인되는 건 2022년 10월에 thockin이 Derek, Dawn 등과 며칠 동안 이 문제를 다시 논의했고, 11월에는 SIG Node 사이드카 워킹 그룹이 첫 회의를 열었다는 것까지예요(4절).</p>
+
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 노드가 꺼질 때의 사이드카 순서는 확인하지 않았어요</div>
+GracefulNodeShutdown은 1.21에서 베타가 된 뒤로 기본으로 켜져 있어요. 그래도 kubelet 설정의 shutdownGracePeriod와 shutdownGracePeriodCriticalPods는 기본값이 0이라서, 두 값을 정해 줘야 <a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#configuring-graceful-node-shutdown">실제로 동작해요</a>. 2020년에 내건 선행 조건이 이걸로 채워졌다고 밝힌 원문은 찾지 못했어요. v1.37.2에서 노드가 꺼질 때도 사이드카가 보통 컨테이너보다 나중에, 역순으로 끝나는지는 코드로도 실험으로도 확인하지 않았어요. 70편에서 실험한 종료 순서는 모두 파드를 지웠을 때나 앱이 스스로 끝났을 때의 순서예요. 노드가 꺼질 때 사이드카가 해 줘야 하는 정리 작업이 있다면 그 환경에서 따로 시험해 보세요.</div>
+
+<h2>6. 1.27을 놓친 뒤 1.28에서 알파로 나왔고 1.33에서 정식 기능(GA)이 됐어요. 1.37에서 기능 게이트도 사라졌어요</h2>
+
+<p>새 KEP는 2023년 2월에 통과됐어요. 2월 8일에 mrunalp는 사이드카 문제를 풀어 나가기에 알파 단계의 설계로는 충분히 좋다며 승인했어요("I think this is a good design for an alpha to make progress on sidecar pattern."). 같은 날 dchen1107과 API 검토를 맡은 thockin도 승인했어요. 2월 9일에는 wojtek-t가 PRR(Production Readiness Review, 운영 환경에 낼 준비가 됐는지 보는 리뷰)까지 마쳤고, KEP PR도 그날 병합됐어요. 지금 kep.yaml에 적힌 저자는 SergeyKanzhelev, matthyx, jpbetz, gjkim42예요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 기능 게이트 (feature gate)</div>
+쿠버네티스 구성 요소의 기능을 켜고 끄는 스위치예요. 알파 기능은 기본으로 꺼져 있고 베타는 보통 기본으로 켜져 있어요. GA(정식 기능)가 되면 켜진 채로 고정되고, 몇 릴리스 뒤에는 게이트 이름 자체가 코드에서 지워져요.</div>
+
+<p>처음 목표는 1.27이었어요. 그런데 구현 PR이 code freeze 전에 병합되지 않아서 2023년 3월 15일에 릴리스 팀이 사이드카를 1.27에서 뺐어요. 1.27 CHANGELOG에도 사이드카 항목은 하나도 없어요. 그 뒤로 1.37까지의 일정은 다음과 같아요.</p>
+<div class="obsv-code">2023-07-08  1.28 알파   #116429 (gjkim42)  SidecarContainers 게이트, 기본 꺼짐
+2023-10-31  1.29 베타   #120620 (tzneal)   사이드카 종료를 보통 컨테이너 뒤, 역순으로 하나씩
+                        #121579 (gjkim42)  베타, 기본 켜짐
+2024-01-30  종료 중 사이드카 재시작을 KEP-4438 로 분리 (enhancements #4324)
+2025-02-05  1.33 GA     #129731 (gjkim42)  게이트 잠금, "will be removed in v1.36"
+                        LegacySidecarContainers 는 1.33 에만 (1.34 에서 제거)
+2026-04-23  1.37        #137755            SidecarContainers 게이트 제거</div>
+<p>&rarr; 1.28 CHANGELOG에서는 이 기능을 새로운 종류의 init 컨테이너라고 소개했어요. 다른 컨테이너보다 먼저 시작해서 파드가 떠 있는 내내 돌지만 파드의 종료는 막지 않는다는 설명이에요("a new type of init container that starts before other containers but remains running for the full duration of the pod's lifecycle and will not block pod termination"). 1.33 CHANGELOG에서는 게이트를 1.36에 지우겠다고 예고했는데 실제로는 한 릴리스 늦은 1.37에 지웠어요. 게이트를 지우는 <a href="https://github.com/kubernetes/kubernetes/pull/137755">PR #137755</a>에 2026년 3월 19일 liggitt이 남긴 코멘트를 보면, 이번에도 code freeze를 놓쳐서 1.37로 넘어간 거예요. v1.37.2의 <code style="font-family:Menlo,monospace;font-size:14px;">pkg/features/kube_features.go</code>에는 SidecarContainers라는 이름이 더는 나오지 않아요.</p>
+<p>목록에 함께 적힌 LegacySidecarContainers는 SidecarContainers가 들어오기 전의 코드로 되돌려 볼 수 있게 1.33에만 잠깐 둔 게이트예요. 2024년에 KEP-4438로 떼어 낸 건 파드가 종료되는 도중에 죽은 사이드카를 다시 띄우는 일인데, 실습한 v1.37.2에서는 아직 구현되지 않았어요. <a href="https://dding-shark.tistory.com/795">71편</a>에서 이 문제를 다뤄요.</p>
+<h3>v1.37.2에서 옛 필드와 새 필드를 비교하는 방법</h3>
+<p>실습 때는 Mac에서 <a href="https://github.com/DDINGJOO/k8s-playground">k8s-playground</a>로 클러스터를 띄웠어요. 같은 환경에서 확인하려면 <a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/69-api-shape.sh">실습 스크립트</a>를 내려받아 <code>./lab</code>이 있는 k8s-playground 최상위 폴더에 두세요. 거기서 <code>./lab kubectl version</code>으로 서버 버전을 확인하고 <code>./lab kubectl get ns blog-69</code>로 실습용 공간인 네임스페이스가 이미 있는지 확인해 주세요.</p>
+<p><b>blog-69가 이미 있으면 실행하지 마세요.</b> 스크립트는 네임스페이스를 만들지 못해도 마지막에 그 이름으로 삭제를 요청해요. 파드만 저장하지 않을 뿐 네임스페이스는 실제로 만들고 지우니까, 생성과 삭제 권한이 있는 실습 클러스터에서 조회 결과가 <code>NotFound</code>일 때 <code>bash 69-api-shape.sh</code>를 실행하세요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/69-api-shape.txt">v1.37.2 실행 기록</a>에서 (1)과 (2)는 <code>unknown field</code>, (3)은 <code>pod/kep2023 created (server dry run)</code>이었어요. (4)는 <code>Forbidden</code>인데, 5절에서 봤듯이 서버가 startupProbe를 알지만 보통 init 컨테이너에는 허용하지 않는다는 차이가 있어요. 마지막에는 <code>네임스페이스 blog-69 삭제 (없음)</code>이 찍혔어요.</p>
+<p>(5)에서 lifecycle 아래에 나온 필드는 postStart, preStop, stopSignal이고 type은 없었어요. (6)에서 <code style="overflow-wrap:anywhere">kubectl explain pod.spec.initContainers.restartPolicy</code>로 필드 설명을 읽어 봤어요. Always를 준 init 컨테이너는 종료될 때마다 다시 떠요. 보통 컨테이너가 모두 끝나면 더는 다시 뜨지 않아요. 이런 컨테이너를 흔히 사이드카라고 부른다는 문구도 있어요(<code>often referred to as a "sidecar" container</code>).</p>
+<h3>Istio는 노드의 kubelet 버전을 보고 사이드카를 넣어요</h3>
+<p>파드마다 프록시를 사이드카로 넣는 서비스 메시인 Istio(68편)는 더 천천히 옮겨 갔어요. 2023년 7월 17일에 병합된 <a href="https://github.com/istio/istio/pull/45959">istio#45959</a>에서 istio-proxy를 initContainers로 옮기는 기능을 넣었지만 기본으로는 꺼 뒀어요. <code style="font-family:Menlo,monospace;font-size:14px;">ENABLE_NATIVE_SIDECARS</code>의 기본값을 false에서 auto로 바꾼 건 2025년 7월 7일에 병합된 <a href="https://github.com/istio/istio/pull/56428">istio#56428</a>이에요. 이 변경은 Istio 1.27에 들어갔는데, <a href="https://github.com/istio/istio/blob/1.27.0/pkg/kube/inject/webhook.go#L1235-L1286">1.27.0 코드</a>를 보면 auto는 노드의 kubelet이 1.33 이상일 때만 네이티브 사이드카를 켜는 값이에요. 파드가 들어갈 노드가 아직 정해지지 않았으면 클러스터의 모든 노드가 1.33 이상이어야 하고요. 그전까지 기본 설정의 Istio에서 시작 순서를 맞추고 Job을 제대로 끝내려면 68편에서 본 holdApplicationUntilProxyStarts나 /quitquitquit 같은 방법으로 우회해야 했어요.</p>
+<p><b>출처</b><br>
+&middot; <a href="https://github.com/kubernetes/enhancements/issues/753">enhancements#753</a> 코멘트(2019-02-14 luksa, 2019-05-24 Joseph-Irving, 2020-03-04 Joseph-Irving, <a href="https://github.com/kubernetes/enhancements/issues/753#issuecomment-597372056">2020-03-10 thockin</a>, 2020-05-08 thockin, 2020-10-21 닫힘, 2023-02-02 다시 열림), <a href="https://github.com/kubernetes/kubernetes/pull/80744">kubernetes#80744</a> 코멘트(2020-03-05·06)<br>
+&middot; KEP 판본: <a href="https://github.com/kubernetes/community/blob/2321b9abeb/keps/sig-apps/sidecarcontainers.md">2018-05-14</a>, <a href="https://github.com/kubernetes/enhancements/blob/d4277c2d61/keps/sig-apps/sidecarcontainers.md">2019-06-19 implementable</a>, <a href="https://github.com/kubernetes/enhancements/blob/8c3cfd00db/keps/sig-apps/0753-sidecarcontainers.md">2020-06-24 provisional</a>, <a href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/753-sidecar-containers">현재 KEP-753</a><br>
+&middot; <a href="https://github.com/kubernetes/enhancements/pull/2869#issuecomment-1270508226">enhancements#2869 thockin 2022-10-06</a>, <a href="https://github.com/kubernetes/enhancements/issues/3582">enhancements#3582</a>, <a href="https://docs.google.com/document/d/1gX_SOZXCNMcIe9d8CkekiT0GU9htH_my8OB7HSm3fM8">Per Container Restart Policy override 문서</a>, <a href="https://docs.google.com/document/d/1E1guvFJ5KBQIGcjCrQqFywU9_cBQHRtHvjuqcVbCXvU">SIG Node sidecar WG 회의록</a>, <a href="https://github.com/kubernetes/enhancements/pull/3761">enhancements#3761 리뷰</a><br>
+&middot; CHANGELOG 1.20, 1.27~1.37, <a href="https://github.com/kubernetes/kubernetes/pull/116429">#116429</a>, <a href="https://github.com/kubernetes/kubernetes/pull/120620">#120620</a>, <a href="https://github.com/kubernetes/kubernetes/pull/121579">#121579</a>, <a href="https://github.com/kubernetes/kubernetes/pull/129731">#129731</a>, <a href="https://github.com/kubernetes/kubernetes/pull/137755">#137755</a><br>
+&middot; <a href="https://istio.io/latest/news/releases/1.27.x/announcing-1.27/change-notes/">Istio 1.27 변경 사항</a>, 쿠버네티스 공식 문서 <a href="https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/">Node Shutdowns</a><br>
+&middot; 실험 스크립트와 출력은 이 시리즈 저장소의 <code style="font-family:Menlo,monospace;font-size:14px;">labs/devops/k8s-study/out/</code>에 있는 69-api-shape.sh와 69-api-shape.txt예요</p>
+
+<div class="obsv-summary">
+<div class="obsv-st2">📝 정리</div>
+<p>2018년의 <code>sidecar: true</code>와 2019년의 <code>lifecycle.type: Sidecar</code>는 둘 다 사이드카를 앱과 나란히 containers에 적는 안이었어요. 1.15부터 1.18까지 네 번 미뤄졌는데 앞의 세 번은 제안서 검토나 코드 병합이 늦었고 마지막에는 kubelet이 컨테이너를 시작하고 끝내는 방식에 이미 문제가 있다는 지적이 나왔어요.</p>
+<p>2020년 3월에 여섯 사람이 남긴 글을 보면 노드가 꺼질 때 종료 순서를 보장하기 어려웠어요. 게다가 앱보다 먼저 도는 init 컨테이너도 사이드카를 쓰려면 별도 설계가 필요했어요. 그해 10월에 이슈가 닫혔어요.</p>
+<p>2022년 워킹 그룹에서 논의한 예처럼 프록시가 먼저 떠야 할 때도 있고, 프록시를 띄우기 전에 다른 준비 작업부터 해야 할 때도 있어요. initContainers에 둘을 섞어 적으면 적은 순서대로 시작할 수 있어요. <code>restartPolicy: Always</code>를 준 사이드카 차례에는 종료를 기다리지 않아요. 시작 직후 실행하는 postStart가 끝나야 하고, startupProbe를 설정했다면 그 검사까지 성공해야 다음으로 넘어가요.</p>
+<p style="margin-bottom:0;">새 설계는 1.27을 놓친 뒤 1.28 알파, 1.29 베타, 1.33 GA를 거쳤고 1.37에서 기능 게이트가 사라졌어요. v1.37.2에서 세 가지 설계를 비교해 보니 옛 필드 둘은 <code>unknown field</code>로 거절됐고 initContainers에 <code>restartPolicy: Always</code>를 적은 요청이 통과했어요. 앱이 뜨기 전에 프록시가 준비돼야 한다면 그 조건을 startupProbe로 확인하세요. readinessProbe만 설정하면 앱이 프록시를 기다리지 않아요.</p>
+</div>
+</div>

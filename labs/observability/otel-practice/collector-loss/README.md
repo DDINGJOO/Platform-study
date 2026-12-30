@@ -62,7 +62,7 @@ Not covered: SDK buffers, Collector `batch` processor, host power loss, volume d
 
 `service.py`, `memory.yaml`, `disk.yaml`, `tempo.yaml`, `compose.yaml`, `run.py`, `verify.py`. `out/summary.json` is machine-readable evidence; `out/results.txt` is the capture source; `out/compose.log` contains the retry, restart queue-load and queue-full logs. Raw evidence contains generated synthetic random trace IDs and timestamps, not real user data.
 
-See `references.md` for version-specific official sources. Browser screenshots are in `posts/CS/Observability/otel-practice/images/lab-01/` relative to the repository root. `capture.py` recreates the Grafana screenshot using an existing Playwright/Chrome environment.
+See `references.md` for version-specific official sources. Browser screenshots are in `posts/cs/observability/otel-practice/images/lab-01/` relative to the repository root. `capture.py` recreates the Grafana screenshot using an existing Playwright/Chrome environment.
 
 ```sh
 # Recreate only the browser capture, with an existing Playwright/Chrome environment:

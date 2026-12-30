@@ -8,7 +8,7 @@
 | 2 | [sticky-ab](sticky-ab/README.md) | 재요청·재기동에도 사용자 할당과 노출·전환 분모가 유지되나? |
 | 3 | [decision](decision/README.md) | SRM·표본·에러·지연을 거른 뒤 전환율 차이를 어떻게 해석하나? |
 
-각 디렉터리는 독립 실행 안내, 버전, 실제 결과와 한계를 제공한다. 글은 [시리즈 지도](../../../posts/CS/DevOps/deployment-experiments/ROADMAP.md)에 연결한다. 검수 결과는 `validation/`에 기록한다.
+각 디렉터리는 독립 실행 안내, 버전, 실제 결과와 한계를 제공한다. 글은 [시리즈 지도](../../../posts/cs/devops/deployment-experiments/ROADMAP.md)에 연결한다. 검수 결과는 `validation/`에 기록한다.
 
 A는 먼저 기동한 기존 버전, A′는 같은 버전과 설정을 새로 띄운 대조군, B는 같은 시점에 띄운 변경본이다. 주 비교는 A′와 B이며 A와 A′는 재배포 영향 진단에 사용한다. 배포 안전성 판정과 사용자 단위 기능 실험은 다른 의사결정이다.
 

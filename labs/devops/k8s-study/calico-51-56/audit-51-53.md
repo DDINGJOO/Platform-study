@@ -19,9 +19,9 @@
 
 | 편 | HTML 경로 | SHA256 |
 |---|---|---|
-| 51 | `posts/CS/DevOps/k8s-study/51_51편 - 파드의 eth0 반대편에는 무엇이 있을까, Calico의 netns와 veth 추적.html` | `8b148e411ab1b729916dcdecc9baa927fa9e445aeb460058657834dce2fb25a1` |
-| 52 | `posts/CS/DevOps/k8s-study/52_52편 - 다른 노드의 파드까지 패킷은 어떻게 갈까, Calico IPIP를 tcpdump로 보기.html` | `660fa5381faadd0135da51194b19fd5306d664ec75f5b0f38169a209da4c22dc` |
-| 53 | `posts/CS/DevOps/k8s-study/53_53편 - 작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD.html` | `799fa034f2eab4c2850e2bdae4af5e4e3395db15fe0d48a846f93624252d7b7c` |
+| 51 | `posts/cs/devops/k8s-study/51_51편 - 파드의 eth0 반대편에는 무엇이 있을까, Calico의 netns와 veth 추적.html` | `8b148e411ab1b729916dcdecc9baa927fa9e445aeb460058657834dce2fb25a1` |
+| 52 | `posts/cs/devops/k8s-study/52_52편 - 다른 노드의 파드까지 패킷은 어떻게 갈까, Calico IPIP를 tcpdump로 보기.html` | `660fa5381faadd0135da51194b19fd5306d664ec75f5b0f38169a209da4c22dc` |
+| 53 | `posts/cs/devops/k8s-study/53_53편 - 작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD.html` | `799fa034f2eab4c2850e2bdae4af5e4e3395db15fe0d48a846f93624252d7b7c` |
 
 판정은 저장된 이번 실행의 증거에 대한 것이다. 추가 클러스터 실험, 현재 클러스터 상태 조회, 본문 수정, 자식 에이전트 생성은 하지 않았다.
 

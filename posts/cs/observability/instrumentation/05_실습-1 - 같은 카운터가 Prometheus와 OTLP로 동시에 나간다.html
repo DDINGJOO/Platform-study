@@ -1,0 +1,330 @@
+<!-- lead: Micrometer 레지스트리 두 개로 같은 카운터를 Prometheus 스크레이프와 OTLP로 동시에 보냈어요. orders.created가 orders_total과 orders_created_total로 갈린 이유, 초와 밀리초로 갈린 타이머를 실측으로 정리했어요. -->
+<!-- tags: Micrometer, CompositeMeterRegistry, OTLP, Prometheus 네이밍, Spring Boot Actuator -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">🔧 계측 라이브러리, 실습-1</div>
+  1편. Micrometer는 파사드다<br>
+  2편. 미터의 해부학<br>
+  3편. 게이지는 왜 약한 참조인가<br>
+  4편. 태그에는 왜 표준이 없는가<br>
+  <b>실습-1. 같은 카운터가 Prometheus와 OTLP로 동시에 나간다</b> &larr; 지금 이 글
+</div>
+
+<p>주문 지역을 서울로 지정해 10건, 부산으로 지정해 5건을 넣은 뒤 Prometheus에서 <code>orders_created_total</code>을 조회해 봤어요. 두 지역 다 주문 수가 딱 맞는데, 앱에서 직접 읽어 온 값만 보려고 <code>{job="app-scrape"}</code>를 붙이니 결과가 비었어요. 같은 주문을 셌는데 왜 한 건도 안 나올까요? 앱에서 직접 읽어 온 카운터는 <code>orders_total</code>이라는 이름으로 저장돼 있었거든요.</p>
+
+<p>주문을 받을 때마다 앱에서는 카운터를 한 번씩 올렸어요. 카운터와 타이머처럼 값을 세거나 재는 도구를 미터라고 해요. 이번에는 이 미터를 등록하는 <b>레지스트리</b>를 두 개 썼어요. 한쪽에 기록한 지표는 Prometheus가 직접 읽어 갈 수 있게 앱에서 공개해요. 다른 쪽에 기록한 지표는 앱이 OTLP라는 전송 규약에 맞춰 보내요. 두 경로의 도착지는 같은 Prometheus예요.</p>
+
+<p><a href="https://dding-shark.tistory.com/451">1편</a>에서 Micrometer를 파사드라고 부른 건 지표를 어디로 보내든 주문 코드에서는 같은 메서드를 쓸 수 있어서예요. <a href="https://dding-shark.tistory.com/457">4편</a>에서 다룬 태그도 양쪽에 똑같이 달았어요. 그럼 대시보드에서 주문 수를 조회하는 쿼리도 그대로 쓸 수 있을까요? 앱에서 내보낸 이름과 Prometheus에 저장된 이름을 차례로 비교해 봤어요.</p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">🧭 이 글에서 확인할 것</div>
+  &bull; 주문 코드에서는 레지스트리 두 개를 어떻게 쓸까요?<br>
+  &bull; 한쪽에서만 <code>created</code>가 사라진 이유는 뭘까요?<br>
+  &bull; 주문을 멈추면 가장 오래 걸린 주문의 처리 시간(<code>max</code>)은 언제 0이 될까요?<br>
+  &bull; 대시보드와 알람 쿼리를 옮기기 전에 무엇을 확인해야 할까요?
+</div>
+
+<h2>1. 같은 주문을 센 지표를 두 경로로 보내 한곳에서 비교해요</h2>
+
+<p>실습 앱의 <code>/orders</code>로 주문을 보내면 <code>orders.created</code>에 한 건을 더해요. 이때 서울과 부산 주문을 따로 세려고 <code>region</code>이라는 태그에 지역명을 적어요. 처리 시간은 <code>checkout.latency</code>로 재요. 실습 코드에서는 몇 밀리초 동안 기다릴지 정하려고 20 이상 80 미만의 정수를 무작위로 하나 골라 <code>sleep</code>에 넘겼어요. 타이머로는 실제로 얼마나 기다렸는지 쟀어요.</p>
+
+<p>요청 크기를 바이트 단위로 기록하는 <code>order.payload</code>에는 예시로 난수를 넣었어요. 이렇게 등록한 세 미터를 아래 그림처럼 두 경로로 내보냈어요.</p>
+
+<div class="obsv-fig">
+<svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;">
+  <defs>
+    <marker id="arrI1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+    </marker>
+    <marker id="arrI1b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#e5a33c" stroke-width="1.6" stroke-linecap="round"/>
+    </marker>
+  </defs>
+  <path d="M24 112 C 70 110, 120 113, 158 111 C 160 140, 159 170, 158 196 C 120 198, 68 195, 25 197 C 23 170, 24 140, 24 112 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6"/>
+  <text x="91" y="140" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34">🛒 주문 코드</text>
+  <text x="91" y="162" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">orders.created</text>
+  <text x="91" y="178" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">checkout.latency</text>
+  <path d="M162 154 C 180 153, 194 155, 208 154" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI1)"/>
+  <path d="M214 120 C 250 118, 290 121, 318 119 C 320 142, 319 166, 318 188 C 288 190, 250 187, 215 189 C 213 166, 214 142, 214 120 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
+  <text x="266" y="148" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34">Composite</text>
+  <text x="266" y="170" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">MeterRegistry</text>
+  <path d="M322 136 C 340 110, 352 86, 372 72" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI1)"/>
+  <path d="M322 172 C 340 196, 352 220, 372 234" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI1)"/>
+  <path d="M372 44 C 420 42, 470 45, 512 43 C 514 62, 513 82, 512 98 C 470 100, 420 97, 373 99 C 371 82, 372 62, 372 44 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4"/>
+  <text x="442" y="68" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34">Prometheus용</text>
+  <text x="442" y="88" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">/actuator/prometheus</text>
+  <path d="M378 208 C 420 206, 462 209, 498 207 C 500 226, 499 246, 498 262 C 462 264, 420 261, 379 263 C 377 246, 378 226, 378 208 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4"/>
+  <text x="438" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">OTLP용</text>
+  <text x="438" y="252" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">10초마다 전송</text>
+  <path d="M502 235 C 530 234, 548 236, 566 235" fill="none" stroke="#e5a33c" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI1b)"/>
+  <path d="M572 210 C 600 208, 640 211, 670 209 C 672 226, 671 244, 670 260 C 640 262, 600 259, 573 261 C 571 244, 572 226, 572 210 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.2"/>
+  <text x="620" y="232" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34">Collector</text>
+  <text x="620" y="252" text-anchor="middle" font-family="Menlo, monospace" font-size="10" fill="#8a8272">debug 로그</text>
+  <path d="M620 204 C 622 180, 621 162, 620 146" fill="none" stroke="#e5a33c" stroke-width="2" stroke-linecap="round" marker-end="url(#arrI1b)"/>
+  <path d="M566 94 C 600 92, 640 95, 676 93 C 678 110, 677 126, 676 140 C 640 142, 600 139, 567 141 C 565 126, 566 110, 566 94 Z" fill="#fffdf7" stroke="#3d3a34" stroke-width="2.4"/>
+  <text x="621" y="122" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34">Prometheus</text>
+  <path d="M566 104 C 548 92, 532 80, 518 72" fill="none" stroke="#3d3a34" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#arrI1)"/>
+  <text x="560" y="40" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#4a7fb5">A · 10초마다 조회</text>
+  <text x="612" y="178" text-anchor="end" font-family="'Nanum Pen Script', cursive" font-size="16" fill="#c07f18">B · OTLP로 전달</text>
+  <text x="350" y="292" text-anchor="middle" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f">같은 주문 건수가 수집 경로에 따라 다른 이름으로 저장돼요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. Prometheus가 앱에서 직접 읽은 지표와 Collector를 거쳐 받은 지표</div>
+
+<p>경로 A에서는 Prometheus가 10초마다 앱의 <code>/actuator/prometheus</code>에 접속해 지표를 읽어 가요. 이렇게 가져오는 방식을 스크레이프라고 해요. 경로 B에서는 앱이 10초마다 OTLP로 지표를 보내요. 중간에서 지표를 받아 Prometheus로 전달하는 프로그램이 그림의 Collector예요. 앱이 보낸 이름과 단위를 볼 수 있게 Collector에서 받은 내용도 <code>debug</code> 로그로 남겼어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: OTLP (OpenTelemetry Protocol)</div>
+  지표를 보낼 때 이름과 단위, 어떤 식으로 값을 집계했는지를 따로 적을 수 있어요. 이번에는 <a href="https://prometheus.io/docs/guides/opentelemetry/">Prometheus의 OTLP 수신 설정</a>에 따라 <code style="overflow-wrap:anywhere">--web.enable-otlp-receiver</code> 옵션을 켜서 Collector가 보낸 지표를 받았어요.
+</div>
+
+<p>Gradle에 Prometheus용 레지스트리와 OTLP용 레지스트리를 함께 추가했어요. 스프링 부트가 OTLP 전송을 자동으로 설정할 때 <code style="overflow-wrap:anywhere">OpenTelemetryProperties</code> 클래스가 필요해서 이 클래스가 들어 있는 <code style="overflow-wrap:anywhere">spring-boot-opentelemetry</code>도 넣었어요.</p>
+
+<div class="obsv-code">dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'io.micrometer:micrometer-registry-prometheus'   // pull: /actuator/prometheus
+    implementation 'io.micrometer:micrometer-registry-otlp'         // push: OTLP/HTTP
+    implementation 'org.springframework.boot:spring-boot-opentelemetry'
+}</div>
+
+<div class="obsv-code">Spring Boot           4.1.1   (Micrometer 1.17.1, Prometheus Java client 1.7.0)
+OTel Collector        0.162.0 (contrib)
+Prometheus            3.15.0  (--web.enable-otlp-receiver)
+실행 환경             Docker Desktop, Apple M5 Pro</div>
+
+<p><a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/observability/instr-01-composite">주문 앱과 수집 설정</a>을 내려받고 Docker Compose로 실행해 보세요. 앱은 Docker 이미지 안에서 Gradle로 빌드하고, 아래 명령 중 Collector 로그를 추리는 데는 로컬의 Python 3을 써요.</p>
+
+<p>먼저 <code>/registries</code>에 2절처럼 두 레지스트리가 보이는지 확인하세요. 앱이 아직 뜨지 않아 응답이 없으면 잠시 뒤에 다시 확인해요. 서울 주문 10건과 부산 주문 5건을 보낸 뒤 양쪽에서 지표를 수집할 수 있도록 20초 동안 기다리세요. 5절에서는 주문을 다시 보내고 최댓값이 얼마나 오래 남는지 확인할 거예요.</p>
+
+<div class="obsv-code">git clone https://github.com/DDINGJOO/Platform-study.git
+cd Platform-study/labs/observability/instr-01-composite
+docker compose up -d --build
+curl -s localhost:22080/registries          # 주입된 레지스트리 확인(2절)
+for i in $(seq 1 10); do curl -s -XPOST 'localhost:22080/orders?region=seoul' &gt;/dev/null; done
+for i in $(seq 1 5);  do curl -s -XPOST 'localhost:22080/orders?region=busan' &gt;/dev/null; done
+sleep 20                                   # OTLP push(10초)와 스크레이프(10초)를 기다린다
+curl -s localhost:22080/actuator/prometheus | grep -E '^(orders|checkout|order_payload)'
+docker compose logs otel-collector --no-log-prefix | python3 show-otlp.py
+# Prometheus: http://localhost:22090 에서 {__name__=~"orders.*"} 를 표로 조회(그림 2)</div>
+
+<h2>2. 복합 레지스트리가 주문 한 건을 양쪽에 기록해요</h2>
+
+<p>컨트롤러가 생성자에서 받는 <code>MeterRegistry</code>는 하나예요. 주문을 세는 <code>increment()</code>도 한 번만 호출해요. 코드 어디에도 Prometheus와 OTLP를 구분하는 부분이 없어요.</p>
+
+<div class="obsv-code">OrderController(MeterRegistry registry) {
+    this.registry = registry;
+    this.checkout = Timer.builder("checkout.latency").register(registry);
+    this.payload  = DistributionSummary.builder("order.payload")
+            .baseUnit("bytes").register(registry);
+}
+
+@PostMapping("/orders")
+String order(@RequestParam(defaultValue = "seoul") String region) {
+    Counter.builder("orders.created").tag("region", region)
+           .register(registry).increment();
+    long ms = ThreadLocalRandom.current().nextLong(20, 80);
+    checkout.record(() -&gt; sleep(ms));          // 실제로 20~80ms 걸리는 작업을 잰다
+    payload.record(ThreadLocalRandom.current().nextInt(200, 1200));
+    ...
+}</div>
+
+<p>그럼 스프링 부트가 컨트롤러에 넘겨준 레지스트리는 어느 쪽일까요? <code>/registries</code>에서 실제 클래스 이름과 그 안에 묶인 레지스트리 목록을 출력해 봤어요.</p>
+
+<div class="obsv-code">$ curl -s localhost:22080/registries
+org.springframework.boot.micrometer.metrics.autoconfigure.AutoConfiguredCompositeMeterRegistry
+  └ io.micrometer.prometheusmetrics.PrometheusMeterRegistry
+  └ io.micrometer.registry.otlp.OtlpMeterRegistry</div>
+
+<p>첫 줄에 복합 레지스트리가 찍혔고 그 아래에 Prometheus와 OTLP가 나란히 나왔어요. 이번 설정에서는 스프링 부트가 두 레지스트리를 각각 빈으로 등록했어요. 스프링이 직접 관리하면서 컨트롤러처럼 필요한 곳에 넘겨주는 객체를 빈이라고 해요. <code>MeterRegistry</code> 빈이 둘 이상이면 <code style="overflow-wrap:anywhere">CompositeMeterRegistryConfiguration</code>에서 이 빈들을 묶어 복합 레지스트리를 만들어요. 복합 레지스트리 빈에는 <code>@Primary</code>가 붙어 있어서 컨트롤러가 <code>MeterRegistry</code> 하나를 요청하면 스프링이 복합 레지스트리를 우선 선택해요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: CompositeMeterRegistry</div>
+  <a href="https://docs.micrometer.io/micrometer/reference/concepts/registry.html">복합 레지스트리</a>에 카운터를 등록하면 그 안의 레지스트리마다 같은 이름의 카운터가 생겨요. 복합 레지스트리는 <code>increment()</code> 호출을 각각에 전달하고, 값을 저장하고 내보내는 일은 각 레지스트리에서 맡아요.
+</div>
+
+<p>1편에서처럼 주문 코드에 쓴 이름은 양쪽 다 <code>orders.created</code>였어요. 어느 쪽에서 이름이 바뀌었는지 보려면 Prometheus에 저장되기 전의 출력을 비교하면 돼요.</p>
+
+<h2>3. 스크레이프할 때는 이미 이름 끝에서 created가 빠져 있어요</h2>
+
+<p>경로 A에서 앱의 <code>/actuator/prometheus</code>를 열어 보니 벌써 <code>orders_total</code>이었어요. 지역 태그는 중괄호 안에 <code>region</code>이라는 라벨로 붙었어요. Prometheus에서는 이름과 라벨 조합이 같은 값을 시간순으로 모아 둔 걸 시계열이라고 해요. 여기서는 서울과 부산이 각각 한 시계열이에요.</p>
+
+<div class="obsv-code"># TYPE orders_total counter
+orders_total{region="busan"} 5.0
+orders_total{region="seoul"} 10.0</div>
+
+<p>경로 B에서는 1절의 <code>show-otlp.py</code>로 Collector 로그를 읽어 지표별로 가장 최근에 받은 값을 추렸어요. 맨 위의 <code>Name</code>에서 지표 이름을, 아래쪽의 <code>Value</code>에서 지역별 주문 수를 확인해 보세요.</p>
+
+<div class="obsv-code">     -&gt; Name: orders.created
+     -&gt; Unit:
+     -&gt; DataType: Sum
+     -&gt; IsMonotonic: true
+     -&gt; AggregationTemporality: Cumulative
+Data point attributes:
+     -&gt; region: Str(seoul)
+Value: 10.000000
+Data point attributes:
+     -&gt; region: Str(busan)
+Value: 5.000000</div>
+
+<p>여기에는 <code>orders.created</code>라고 점까지 그대로 남아 있어요. <code>Sum</code>에 <code>IsMonotonic: true</code>가 붙었으니 주문이 들어올 때마다 늘어나는 합계예요. <code>Cumulative</code>는 처음부터 누적한 값이라는 뜻이고요.</p>
+
+<p>이제 <code>localhost:22090</code>에서 <code style="overflow-wrap:anywhere">{__name__=~"orders.*"}</code>로 이름이 <code>orders</code>로 시작하는 지표를 한꺼번에 조회해 보세요. 표로 보면 서울 10건과 부산 5건이 이름마다 한 번씩 나와요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/instrumentation/images/lab-01/prom-two-names.png" alt="Prometheus에서 orders로 시작하는 지표를 조회한 표. OTLP로 온 orders_created_total 두 줄과 스크레이프한 orders_total 두 줄이 같은 값 10과 5를 가진다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. 서울 주문 10건과 부산 주문 5건이 두 이름으로 조회돼요</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 시간성 (aggregation temporality)</div>
+  이 실습처럼 누적 합계를 보내면 Cumulative, 지난번에 보낸 뒤 늘어난 양을 보내면 Delta예요. 스프링 부트의 OTLP 기본 설정은 Cumulative예요. Prometheus에서는 누적 값에 <code>rate()</code>를 써서 초당 얼마나 늘었는지 계산해요.
+</div>
+
+<h3>자바 클라이언트가 이름 끝의 예약 접미사를 떼요</h3>
+
+<p>경로 B에서 Prometheus는 <code>orders.created</code>의 점을 밑줄로 바꾸고 카운터 이름 뒤에 <code>_total</code>을 붙였어요. 그래서 <code>orders_created_total</code>이 됐어요. 경로 A에서 왜 <code>created</code>가 빠졌는지 보려고 Micrometer에서 Prometheus용 이름을 정하는 <code style="overflow-wrap:anywhere">PrometheusNamingConvention</code>을 열어 봤어요. 마지막에 이 함수를 호출해요.</p>
+
+<div class="obsv-code">return PrometheusNaming.sanitizeMetricName(conventionName);</div>
+
+<p>함수를 따라가 보니 이번 실습에 쓴 Prometheus 자바 클라이언트 1.7.0에 아래 접미사를 따로 예약해 뒀어요.</p>
+
+<div class="obsv-code">static final String[] RESERVED_METRIC_NAME_SUFFIXES = {
+  "_total", "_created", "_bucket", "_info", ".total", ".created", ".bucket", ".info"
+};</div>
+
+<p><a href="https://prometheus.io/docs/specs/om/open_metrics_spec/">OpenMetrics 형식</a>에서는 카운터의 누적 값에 <code>_total</code>을, 언제부터 세기 시작했는지를 나타내는 시각에 <code>_created</code>를 붙일 수 있어요. 주문 생성을 뜻하는 <code>created</code>와 헷갈릴 만해요. 이 버전의 자바 클라이언트는 이름이 예약 접미사로 끝나면 그 부분을 떼요. 그래서 <code>orders.created</code>에서 점을 밑줄로 바꾼 <code>orders_created</code>가 <code>orders</code>로 줄었고, 카운터를 출력할 때 <code>_total</code>이 붙어 <code>orders_total</code>이 됐어요.</p>
+
+<p>그런데 같은 앱의 톰캣 지표 <code style="overflow-wrap:anywhere">tomcat.sessions.created</code>는 <code style="overflow-wrap:anywhere">tomcat_sessions_created_sessions_total</code>로 나왔어요. 단위가 <code>sessions</code>라서 Micrometer가 먼저 이름 뒤에 <code>_sessions</code>를 붙였거든요. <span class="obsv-mark">자바 클라이언트가 이름을 검사할 때는 이미 <code>_created</code>가 중간에 있었어요.</span></p>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 1편의 주문 카운터를 그대로 쓴다면</div>
+  1편처럼 <code style="overflow-wrap:anywhere">registry.counter("orders.created", "region", "seoul")</code>로 카운터를 등록하면 이번 버전에서는 스크레이프 결과에 <code>orders_total</code>로 나와요. 클라이언트 버전에 따라 처리 방식이 달라질 수 있으니 새 카운터를 만들 때는 이름 끝에 <code>.created</code>, <code>.total</code>, <code>.info</code>, <code>.bucket</code>을 피하는 편이 안전해요.
+</div>
+
+<h2>4. 같은 처리 시간이 초와 밀리초로 찍혀요</h2>
+
+<p>이번에는 지역을 구분하지 않고 주문 15건의 처리 시간을 쟀어요. 양쪽 다 횟수(<code>count</code>)는 15인데 처리 시간을 더한 값(<code>sum</code>)은 크게 달라 보여요.</p>
+
+<div class="obsv-code"># 경로 A: 스크레이프
+checkout_latency_seconds_count 15
+checkout_latency_seconds_sum   0.723872208
+checkout_latency_seconds_max   0.077636083
+
+# 경로 B: OTLP 원문 (Collector debug)
+     -&gt; Name: checkout.latency          -&gt; Name: checkout.latency.max
+     -&gt; Unit: milliseconds              -&gt; Unit: milliseconds
+     -&gt; DataType: Histogram             -&gt; DataType: Gauge
+Count: 15                               Value: 77.636083
+Sum: 723.872208</div>
+
+<p>스크레이프 쪽 합계는 약 <code>0.7239</code>초, OTLP 쪽은 약 <code>723.87</code>밀리초예요. 소수점을 옮겨 보면 같은 시간이에요. <a href="https://docs.micrometer.io/micrometer/reference/implementations/otlp.html">Micrometer OTLP 레지스트리</a>의 <code style="overflow-wrap:anywhere">OtlpConfig.baseTimeUnit()</code> 기본값이 <code>MILLISECONDS</code>이고, 스프링 부트의 <code style="overflow-wrap:anywhere">management.otlp.metrics.export.base-time-unit</code>도 기본값이 밀리초예요.</p>
+
+<p>Prometheus에서 두 경로의 지표를 찾아보니 시간 단위가 이름에 붙어 있었어요. 크기를 바이트로 기록한 <code>order.payload</code>도 함께 놓고 봤어요.</p>
+
+<div class="obsv-code">경로 A (스크레이프)                    경로 B (OTLP → Prometheus)
+checkout_latency_seconds_count         checkout_latency_milliseconds_count
+checkout_latency_seconds_sum           checkout_latency_milliseconds_sum
+(없음)                                 checkout_latency_milliseconds_bucket{le="+Inf"}
+checkout_latency_seconds_max           checkout_latency_max_milliseconds
+
+order_payload_bytes_count / _sum       order_payload_bytes_count / _sum
+order_payload_bytes_max                order_payload_max_bytes</div>
+
+<p>앞에서 본 처리 시간 합계를 주문 건수인 15로 나누면 앱을 띄운 뒤 지금까지 받은 주문의 평균 처리 시간이 나와요. 한 건당 약 0.048초, 즉 48밀리초예요.</p>
+
+<p>최근 5분 동안 처리를 마친 주문의 평균 처리 시간은 <code style="overflow-wrap:anywhere">rate(..._sum[5m]) / rate(..._count[5m])</code>로 구해요. 처리 시간 합계가 초당 얼마나 늘었는지 계산하고 그 값을 같은 5분 동안 초당 처리한 주문 건수로 나눠요. 이때 최근 5분 동안 수집한 주문 건수를 차례로 비교해 보면 적어도 한 번은 이전보다 건수가 늘어야 해요. 처음 수집할 때 이미 15건이었고 그 뒤로 주문이 없었다면 분모가 0이라 위 평균을 구할 수 없어요. 대시보드에서 쿼리를 바꿀 때는 <code>_seconds</code>와 <code>_milliseconds</code> 중 어느 단위로 표시할지도 맞춰야 해요.</p>
+
+<p>OTLP 쪽에만 보이는 <code>_bucket</code>은 처리 시간을 구간별로 나눠 건수를 세는 히스토그램(Histogram)에서 나왔어요. 이번에는 구간을 나누는 옵션을 켜지 않아서 모든 건이 들어가는 <code>+Inf</code> 하나뿐이에요.</p>
+
+<p>최댓값도 이름을 잘 봐야 해요. OTLP로는 현재 값을 나타내는 게이지(Gauge)에 <code>checkout.latency.max</code>라는 이름을 붙여 따로 보냈어요. Prometheus에서 그 뒤에 단위를 붙여 <code>_max_milliseconds</code>가 됐고, 스크레이프 쪽은 순서가 반대라 <code>_seconds_max</code>예요. 위 표의 <code>order.payload</code>처럼 양쪽 단위가 같아도 <code>max</code>가 붙는 자리는 달라요.</p>
+
+<p>스프링이 자동으로 기록한 HTTP 요청 수도 <code style="overflow-wrap:anywhere">http_server_requests_seconds_count</code>와 <code style="overflow-wrap:anywhere">http_server_requests_milliseconds_count</code>로 나뉘었어요. <a href="https://docs.micrometer.io/micrometer/reference/concepts/naming.html">Micrometer의 이름 규칙 문서</a>에는 <code>http.server.requests</code>를 Prometheus로 보내는 예로 <code style="overflow-wrap:anywhere">http_server_requests_duration_seconds</code>가 나와요. 이번 버전에서는 <code style="overflow-wrap:anywhere">PrometheusNamingConvention</code>이 타이머 이름에 기본으로 붙이는 문자열이 비어 있어서 실제로는 <code>duration</code>이 빠진 <code style="overflow-wrap:anywhere">http_server_requests_seconds</code>가 찍혔어요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 네이밍 컨벤션 (NamingConvention)</div>
+  레지스트리마다 <code>checkout.latency</code> 같은 미터 이름을 내보낼 때 쓰는 규칙이 있어요. 이번에 Prometheus용 레지스트리는 점을 밑줄로 바꾸고 단위를 이름에 붙였어요. OTLP용 레지스트리는 이름에 점을 그대로 두고 단위를 <code>Unit</code>에 따로 적었어요.
+</div>
+
+<h2>5. 10초마다 수집해도 max가 0이 되는 시점은 달라요</h2>
+
+<p>가장 오래 걸린 주문의 처리 시간은 스크레이프 쪽에 0.077636083초, OTLP 쪽에 77.636083밀리초로 찍혔어요. 15시 22분 16초쯤 마지막 주문을 보낸 뒤 몇 분 동안 두 값을 다시 조회해 봤어요. 아래 표에서 두 지표가 처음 0으로 나온 시각을 비교해 보세요.</p>
+
+<p>직접 확인할 때는 먼저 앱의 <code style="overflow-wrap:anywhere">localhost:22080/actuator/prometheus</code>와 Prometheus의 <code>localhost:22090</code>을 각각 열어 두세요. 1절에서 주문을 보내는 두 줄만 다시 실행하고 마지막 주문을 보낸 시각을 적어 두세요. 이번에는 20초를 기다리지 말고 곧바로 확인을 시작해요.</p>
+
+<p>앱 응답에서는 <code style="overflow-wrap:anywhere">checkout_latency_seconds_max</code>를 찾고, Prometheus 쿼리 창에서는 OTLP로 받은 <code style="overflow-wrap:anywhere">checkout_latency_max_milliseconds</code>를 조회하세요. 주문을 더 보내지 말고 10초마다 앱 화면을 새로 고치고 쿼리도 다시 실행해 보세요. 양쪽에서 각각 최댓값이 올라간 뒤 처음 0을 본 시각을 적으면 마지막 주문부터 얼마나 지났는지 비교할 수 있어요.</p>
+
+<div class="obsv-code">시각       checkout_latency_seconds_max    checkout_latency_max_milliseconds
+                (스크레이프, 초)                (OTLP, 밀리초)
+15:22:26        0.077636083                     77.636083
+15:22:36        0.077636083                     77.636083
+15:22:46        0.077636083                     0
+15:23:26        0.077636083                     0
+15:24:36        0.077636083                     (이 시각은 스크레이프 쪽만 조회)
+15:25:16        0  ← 앱의 /actuator/prometheus 에서 0 을 처음 본 시각</div>
+
+<p>15시 22분 46초에 보니 OTLP 쪽은 이미 0이었어요. 스크레이프 쪽은 15시 24분 36초까지도 같은 값이 남아 있었고, 앱의 <code>/actuator/prometheus</code>에서 처음 0을 본 건 15시 25분 16초였어요. 마지막 주문부터 따지면 한쪽은 30초 안에, 다른 쪽은 약 3분 뒤에 0을 봤어요.</p>
+
+<p>양쪽 다 10초마다 지표를 모았는데 왜 이렇게 차이가 날까요? <a href="https://docs.micrometer.io/micrometer/reference/concepts/timers.html">Micrometer 타이머의 최댓값</a>은 최근 일정 기간에 기록한 값 중 가장 큰 값이에요. 얼마나 오래 남을지는 레지스트리에서 시간을 나누는 기준인 <code>step</code>에 따라 달라져요.</p>
+
+<p>Micrometer 1.17.1의 <code style="overflow-wrap:anywhere">PrometheusMeterRegistry</code>와 <code>OtlpMeterRegistry</code>는 둘 다 <code style="overflow-wrap:anywhere">defaultHistogramConfig()</code>에서 한 구간의 길이(<code>expiry</code>)를 <code>step</code>으로 정해요. 두 레지스트리 모두 백분위를 계산할 때도 이 구간을 써요. 최댓값을 보관하는 <code>TimeWindowMax</code>는 칸 3개를 돌려 쓰면서 한 구간이 지날 때마다 한 칸씩 비워요. 구간 안에서 언제 값을 기록했느냐에 따라 그 값이 남는 시간은 <code>step</code>의 2~3배예요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 수집 주기와 step을 따로 확인하세요</div>
+  OTLP는 <code>step</code>마다 지표를 보내요. 이번에는 기본 60초를 <code style="overflow-wrap:anywhere">management.otlp.metrics.export.step: 10s</code>로 줄여서 최댓값이 남는 기간도 최대 30초로 짧아졌어요. 반면 Prometheus가 10초마다 앱에서 지표를 읽어 가도 앱 안의 Prometheus 레지스트리는 기본 <code>step</code>인 1분을 그대로 써요. 그래서 최댓값이 최대 3분까지 남을 수 있어요.
+</div>
+
+<h2>6. OTLP로 받은 주문 수 지표에는 instance 라벨이 없었어요</h2>
+
+<p>그림 2에서 서울 주문 두 줄의 라벨을 비교해 보세요. 스크레이프 쪽의 <code>job="app-scrape"</code>와 <code>instance="app:8080"</code>은 Prometheus에 설정한 수집 작업 이름과 앱 주소예요. OTLP 쪽에는 <code>job="instr-01"</code>이 붙었고 어떤 앱 인스턴스에서 보냈는지 구분할 <code>instance</code>는 없었어요.</p>
+
+<p><a href="https://prometheus.io/docs/guides/opentelemetry/">Prometheus의 OTLP 수신 가이드</a>를 보면 Prometheus는 앱이 지표와 함께 보낸 리소스 속성으로 <code>job</code>과 <code>instance</code> 라벨을 만들어요. 이번에 스프링 부트는 <code style="overflow-wrap:anywhere">spring.application.name</code>을 <code>service.name</code>으로 보내서 그 값이 <code>job</code>에 들어갔어요. 반면 <code>instance</code>에 쓸 <code>service.instance.id</code>는 보내지 않았어요. 리소스 정보는 아래처럼 <code>target_info</code>에서도 볼 수 있었어요.</p>
+
+<div class="obsv-code">target_info{job="instr-01", telemetry_sdk_language="java",
+            telemetry_sdk_name="io.micrometer", telemetry_sdk_version="1.17.1"}</div>
+
+<p>이번에는 앱 인스턴스를 하나만 띄웠어요. 같은 앱을 여러 개 띄우면 어떻게 될까요? 지표 이름과 <code>job</code>, <code>region</code> 등 모든 라벨이 같으면 각 인스턴스에서 센 주문이 한 시계열에 섞일 수 있어요. 서로 다른 누적 값이 번갈아 들어오면 <code>rate()</code>로 계산한 초당 주문 수가 틀어질 수 있어요. 이 상황은 실습에서 재현하지 않았어요. 여러 대에서 보낸다면 <code style="overflow-wrap:anywhere">management.opentelemetry.resource-attributes</code> 설정 등을 살펴보고 <code>service.instance.id</code>로 각 인스턴스를 구분할 수 있는지 확인하세요.</p>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: target_info</div>
+  Prometheus가 OTLP로 받은 서비스 이름과 지표를 보내는 데 쓴 개발 도구 모음(SDK)의 정보 등을 라벨에 담은 시계열이에요. 값은 1이에요. 다른 지표에 서비스 정보가 필요하면 공통 라벨을 기준으로 두 시계열을 연결해 필요한 속성을 가져올 수 있어요. 이렇게 연결하는 걸 조인이라고 해요.
+</div>
+
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 대시보드와 알람 쿼리를 옮길 때</div>
+  &bull; <b>주문 수를 어느 경로에서 읽을지 정하세요.</b> 두 경로의 서울 주문을 합치면 같은 10건을 두 번 세게 돼요. 중복 저장을 피하려면 같은 Prometheus에는 한 경로로 보내는 편이 좋아요.<br>
+  &bull; <b>앱과 Collector에서 이름을 먼저 확인하세요.</b> <code>/actuator/prometheus</code>와 Collector의 <code>debug</code> 로그를 보고 Prometheus에서 실제 이름과 라벨을 대조해 보세요.<br>
+  &bull; <b>기존 패널이 초 단위라면</b> OTLP 쪽에 <code style="overflow-wrap:anywhere">management.otlp.metrics.export.base-time-unit=seconds</code>를 설정하는 방법도 있어요. 이번에 이 값을 바꿔서 돌려 보지는 않았어요.
+  <br>&bull; <b>최댓값으로 알람을 걸었다면</b> 주문이 끊겼을 때 얼마 만에 0이 되는지도 확인하세요.
+</div>
+
+
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>주문 코드에서 카운터를 한 번 올리면 복합 레지스트리가 양쪽에 한 건씩 기록해요.</b> 서울 10건과 부산 5건을 스크레이프 쪽에서는 <code>orders_total</code>로, OTLP 쪽에서는 <code>orders_created_total</code>로 찾았어요. 처리 시간은 한쪽에선 초로, 다른 쪽에선 밀리초로 찍혔어요. 마지막 주문을 보낸 뒤 OTLP 쪽에서는 30초 안에, 앱의 스크레이프 응답에서는 약 3분 뒤에 최댓값이 0으로 나온 걸 처음 확인했어요.<br><br>
+  그럼 아직 처리 중인 주문은 타이머에 어떻게 보일까요? <a href="https://dding-shark.tistory.com/591">다음 실습</a>에서는 오래 걸리는 보고서 요청을 하나 보내고, 요청이 끝나기 전과 후에 어떤 값이 찍히는지 비교해 봐요.
+</div>
+
+</div>

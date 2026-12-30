@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[3]
-IMAGES = REPO / 'posts/CS/Observability/otel-practice/images/lab-03'
+IMAGES = REPO / 'posts/cs/observability/otel-practice/images/lab-03'
 summary = json.loads((ROOT / 'out/summary.json').read_text())
 assert summary['assertions'] == 'PASS'
 mask_path = REPO / '.claude/skills/blog-post-pipeline/assets/mask-check.py'

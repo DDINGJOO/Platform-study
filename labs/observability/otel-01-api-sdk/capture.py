@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-DEFAULT_OUTPUT = ROOT / "posts/CS/Observability/otel/images/01"
+DEFAULT_OUTPUT = ROOT / "posts/cs/observability/otel/images/01"
 
 
 def download(url):

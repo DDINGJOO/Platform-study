@@ -1,6 +1,6 @@
 # ds-01-bluegreen: 하이랜더와 블루그린을 Argo Rollouts로 돌려 본다
 
-`posts/CS/DevOps/delivery-safety/05_실습-1 - 하이랜더와 블루그린을 Argo Rollouts로 돌려 본다.html` 의 실습 코드.
+`posts/cs/devops/delivery-safety/05_실습-1 - 하이랜더와 블루그린을 Argo Rollouts로 돌려 본다.html` 의 실습 코드.
 같은 앱을 재생성(Recreate), 롤링 업데이트, 하이랜더, 블루그린으로 배포하면서 k6 로 초당 50건을 계속 보내
 실패 건수와 버전 전환 시점, 롤백 시간을 잰다.
 

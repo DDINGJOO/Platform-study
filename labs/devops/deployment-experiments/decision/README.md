@@ -96,7 +96,7 @@ python3 labs/devops/deployment-experiments/decision/integrate.py labs/devops/dep
 /Users/dding/.local/share/tistory-uploader/venv/bin/python labs/devops/deployment-experiments/decision/capture.py
 ```
 
-Playwright와 Chrome이 있는 Python에서 실행한다. HTTP 자체 보고서에 실제 다섯 결과가 표시되는지 확인한 뒤 DOM 전체를 마스킹 검사하고 캡처한다. stdout 이미지도 추적된 `.claude/skills/blog-post-pipeline/assets/term-shot.py`에서 텍스트를 먼저 검사한다. 저장 위치는 `posts/CS/DevOps/deployment-experiments/images/lab-03/`다. `.codex` 로컬 스킬 심볼릭 링크를 실행 의존성으로 사용하지 않는다.
+Playwright와 Chrome이 있는 Python에서 실행한다. HTTP 자체 보고서에 실제 다섯 결과가 표시되는지 확인한 뒤 DOM 전체를 마스킹 검사하고 캡처한다. stdout 이미지도 추적된 `.claude/skills/blog-post-pipeline/assets/term-shot.py`에서 텍스트를 먼저 검사한다. 저장 위치는 `posts/cs/devops/deployment-experiments/images/lab-03/`다. `.codex` 로컬 스킬 심볼릭 링크를 실행 의존성으로 사용하지 않는다.
 
 ## 확인한 1차 자료
 

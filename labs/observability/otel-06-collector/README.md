@@ -8,7 +8,7 @@
 - 태그: `v0.163.0`
 - 고정 커밋: `5177a6a85ca3783068077e25aec6cebbe1d50d1f`
 - 공식 웹 문서 확인일: 2026-10-21
-- 글: `posts/CS/Observability/otel/06_6편 - Collector를 두면 무엇을 중앙에서 바꿀 수 있을까.html`
+- 글: `posts/cs/observability/otel/06_6편 - Collector를 두면 무엇을 중앙에서 바꿀 수 있을까.html`
 
 ## 캡처와 소스 읽기
 
@@ -22,7 +22,7 @@
 - `exporter/otlpexporter/metadata.yaml`: 예제의 현재 type `otlp_grpc`, deprecated type `otlp`, trace/metric/log stable 및 core/contrib 배포판 포함을 확인했다.
 - `exporter/exporterhelper/internal/queuebatch/config.go` L20–89: WaitForResult·BlockOnOverflow·Sizer 설정과 persistent queue 조합의 검사를 추가 확인했다. 본문은 wait_for_result의 모든 조합 지원을 주장하지 않는다.
 
-루트 담당자가 두 PNG를 `posts/CS/Observability/otel/images/06/`에 생성했다. 원문 파일 해시, 줄 텍스트 동일성, 렌더링 잘림 검사를 통과했다고 전달받았다. PNG는 실제 고정 소스의 로컬 렌더링이며 동작 테스트 화면이 아니다.
+루트 담당자가 두 PNG를 `posts/cs/observability/otel/images/06/`에 생성했다. 원문 파일 해시, 줄 텍스트 동일성, 렌더링 잘림 검사를 통과했다고 전달받았다. PNG는 실제 고정 소스의 로컬 렌더링이며 동작 테스트 화면이 아니다.
 
 ## 주요 공식 문서
 

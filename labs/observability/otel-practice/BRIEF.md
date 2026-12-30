@@ -10,7 +10,7 @@
 | 4 | sensitive-data | 04_4편 - Collector에서 지운 개인정보는 어디까지 사라졌을까.html |
 
 lab root: /Users/dding/orca/Platform-study/labs/observability/otel-practice
-post root: /Users/dding/orca/Platform-study/posts/CS/Observability/otel-practice
+post root: /Users/dding/orca/Platform-study/posts/cs/observability/otel-practice
 image dirs: post root/images/lab-01, lab-02, lab-03, lab-04
 
 읽을 스킬·가이드 (모두 절대 경로):
@@ -19,7 +19,7 @@ image dirs: post root/images/lab-01, lab-02, lab-03, lab-04
 - /Users/dding/orca/Platform-study/.codex/skills/tistory-sketch-post/references/easy-read-guide.md
 - /Users/dding/orca/Platform-study/.codex/skills/tistory-sketch-post/references/svg-sketch-guide.md
 - /Users/dding/orca/Platform-study/.codex/skills/tistory-sketch-post/assets/template.html
-톤 기준: /Users/dding/orca/Platform-study/posts/CS/Observability/tracing-debugging/10_실습-4 - 지연을 주입하고 트레이스로 원인을 찾는다.html
+톤 기준: /Users/dding/orca/Platform-study/posts/cs/observability/tracing-debugging/10_실습-4 - 지연을 주입하고 트레이스로 원인을 찾는다.html
 
 템플릿 style 원문 유지, 해요체, 비유·엠대시 금지, 용어 4~8개, SVG 2개 이상(path 기반, rect/line/circle 없음), 충분한 재현 명령과 오류 풀이. 본문 분량은 내용을 따라가되 4~6개 절을 기본으로 한다. lead 80~150자와 tags 주석 포함.
 

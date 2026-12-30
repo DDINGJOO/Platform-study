@@ -1,0 +1,414 @@
+<!-- ============================================================
+  k8s 스터디 78편: Service는 파드를 어떻게 찾고 파드 IP·ClusterIP·externalIP는 어디서 닿을까
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿에서 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: Mac에서 같은 8001번 포트로 요청을 보냈는데 worker3에서는 nginx가 응답했고 worker1에서는 연결조차 안 됐어요. 파드로 요청을 넘겨주는 Service에 어떤 주소를 적었는지, 노드에서는 어떤 조건으로 요청을 골라내는지 확인했어요. -->
+<!-- tags: externalIPs, EndpointSlice, 라벨 셀렉터, ClusterIP, NodePort, kubectl expose, CVE-2020-8554 -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 78편 그림만의 움직임 */
+@media (prefers-reduced-motion: no-preference) {
+  /* 그림 1: 파드 IP가 EndpointSlice에 적힌다. 마지막 줄은 결과가 다 켜진 뒤에 켜진다 */
+  .k8s78a-ip { animation: k8s78a-ip var(--fm-t) linear infinite; }
+  .k8s78a-end { animation: k8s78a-end var(--fm-t) linear infinite; }
+  /* 그림 3: 요청이 화살표를 따라가 규칙에 걸리면 파드까지 가고, 안 걸리면 worker1에서 멈춘다 */
+  .k8s78b-in1 { animation: k8s78b-in1 var(--fm-t) linear infinite; }
+  .k8s78b-out1 { animation: k8s78b-out1 var(--fm-t) linear infinite; }
+  .k8s78b-in2 { animation: k8s78b-in2 var(--fm-t) linear infinite; }
+  .k8s78b-out2 { animation: k8s78b-out2 var(--fm-t) linear infinite; }
+  .k8s78b-miss { animation: k8s78b-miss var(--fm-t) linear infinite; }
+  .k8s78b-end { animation: k8s78b-end var(--fm-t) linear infinite; }
+}
+@keyframes k8s78a-ip { 0%, 10.9% { transform: translate(186.0px, 110.0px); opacity: 0; } 11% { transform: translate(186.0px, 110.0px); opacity: 1; } 13.25% { transform: translate(204.7px, 132.4px); opacity: 1; } 15.5% { transform: translate(219.9px, 154.5px); opacity: 1; } 17.75% { transform: translate(233.4px, 175.8px); opacity: 1; } 20% { transform: translate(247.0px, 196.0px); opacity: 1; } 21.5%, 100% { transform: translate(247.0px, 196.0px); opacity: 0; } }
+@keyframes k8s78a-end { 0%, 56% { opacity: .22; } 60%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s78b-in1 { 0%, 2.9% { transform: translate(194.0px, 82.0px); opacity: 0; } 3% { transform: translate(194.0px, 82.0px); opacity: 1; } 4.25% { transform: translate(207.5px, 80.5px); opacity: 1; } 5.5% { transform: translate(220.8px, 80.1px); opacity: 1; } 6.75% { transform: translate(233.7px, 80.7px); opacity: 1; } 8% { transform: translate(246.0px, 82.0px); opacity: 1; } 9.5%, 100% { transform: translate(246.0px, 82.0px); opacity: 0; } }
+@keyframes k8s78b-out1 { 0%, 10.9% { transform: translate(466.0px, 82.0px); opacity: 0; } 11% { transform: translate(466.0px, 82.0px); opacity: 1; } 12.25% { transform: translate(480.6px, 80.5px); opacity: 1; } 13.5% { transform: translate(494.5px, 80.1px); opacity: 1; } 14.75% { transform: translate(507.6px, 80.7px); opacity: 1; } 16% { transform: translate(520.0px, 82.0px); opacity: 1; } 17.5%, 100% { transform: translate(520.0px, 82.0px); opacity: 0; } }
+@keyframes k8s78b-in2 { 0%, 30.9% { transform: translate(194.0px, 246.0px); opacity: 0; } 31% { transform: translate(194.0px, 246.0px); opacity: 1; } 32.25% { transform: translate(207.5px, 244.5px); opacity: 1; } 33.5% { transform: translate(220.8px, 244.1px); opacity: 1; } 34.75% { transform: translate(233.7px, 244.7px); opacity: 1; } 36% { transform: translate(246.0px, 246.0px); opacity: 1; } 37.5%, 100% { transform: translate(246.0px, 246.0px); opacity: 0; } }
+@keyframes k8s78b-out2 { 0%, 38.9% { transform: translate(466.0px, 246.0px); opacity: 0; } 39% { transform: translate(466.0px, 246.0px); opacity: 1; } 40.25% { transform: translate(480.6px, 244.5px); opacity: 1; } 41.5% { transform: translate(494.5px, 244.1px); opacity: 1; } 42.75% { transform: translate(507.6px, 244.7px); opacity: 1; } 44% { transform: translate(520.0px, 246.0px); opacity: 1; } 45.5%, 100% { transform: translate(520.0px, 246.0px); opacity: 0; } }
+@keyframes k8s78b-miss { 0%, 45.9% { transform: translate(150.0px, 278.0px); opacity: 0; } 46% { transform: translate(150.0px, 278.0px); opacity: 1; } 47.5% { transform: translate(167.0px, 293.3px); opacity: 1; } 49% { transform: translate(188.2px, 305.8px); opacity: 1; } 50.5% { transform: translate(214.4px, 314.8px); opacity: 1; } 52% { transform: translate(246.0px, 320.0px); opacity: 1; } 53.5%, 100% { transform: translate(246.0px, 320.0px); opacity: 0; } }
+@keyframes k8s78b-end { 0%, 56% { opacity: .22; } 60%, 96% { opacity: 1; } 100% { opacity: .22; } }
+</style>
+
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 78편</div>
+  73편. no matches for kind 에러는 왜 날까, API deprecation policy가 정해진 과정<br>
+  74편. API 버전을 지워도 etcd의 옛 데이터는 어떻게 될까, storage version과 StorageVersionMigration<br>
+  75편. 업그레이드 전에 deprecated API를 누가 쓰는지 찾는 법<br>
+  76편. 파드 하나가 만들어지고 지워지기까지 무엇이 바뀔까, 생명주기 지도<br>
+  77편. env로 넣은 비밀번호는 왜 kubectl describe에 보일까, Secret과 secretKeyRef<br>
+  <b>78편. Service는 파드를 어떻게 찾고 파드 IP·ClusterIP·externalIP는 어디서 닿을까</b> &larr; 지금 이 글
+</div>
+
+<p>Mac에서 worker3의 8001번 포트로 요청을 보내니 nginx가 응답했어요. 포트는 그대로 두고 주소만 worker1로 바꿨더니 연결이 안 됐어요. 둘 다 같은 클러스터의 노드인데 왜 한쪽에서만 응답이 왔을까요?</p>
+<p>먼저 요청을 어떻게 보냈는지 볼게요. 파드에 접속할 주소와 포트를 정해 두고 그쪽으로 들어온 요청을 파드에 넘겨주는 게 <a href="https://kubernetes.io/docs/concepts/services-networking/service/">Service</a>예요. nginx를 띄울 파드 myweb1과 Service myweb-svc를 한 번에 만들었어요. Service가 8001번으로 받아서 파드의 80번으로 넘기도록 했어요(port 8001, targetPort 80).</p>
+<p>외부에서 요청을 받을 IP 주소는 <a href="https://kubernetes.io/docs/concepts/services-networking/service/#external-ips">spec.externalIPs</a>에 적어요. 여기에 worker3의 주소 192.168.64.5를 넣었어요.</p>
+<p>Mac에서 실습 클러스터에 명령을 보낼 때는 kubectl을 써요. kubectl이 실습 클러스터를 가리키도록 설정한 뒤 <code>kubectl get namespace ch05</code>로 ch05가 있는지 확인하세요. 네임스페이스는 클러스터 안에서 파드나 Service를 나눠 관리하는 단위예요(11편). ch05가 없으면 <code>kubectl create namespace ch05</code>로 먼저 만들어요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/78-label-service-ip.sh#L9-L22">실습 스크립트의 Pod와 Service 설정</a>을 myweb1.yaml로 저장하고 <code>$EXT</code>를 Mac에서 접속할 수 있는 worker3의 IP로 바꿔 주세요. Mac에서 <code>kubectl apply -n ch05 -f myweb1.yaml</code>을 실행하면 두 설정을 한꺼번에 적용할 수 있어요. 실습 때는 이 단계에서 이런 경고가 떴어요.</p>
+<div class="obsv-code">Warning: spec.externalIPs is deprecated and may no longer be implemented in some clusters</div>
+<p>쿠버네티스 1.36부터는 이 필드를 더 이상 쓰지 말라고 권해요(deprecated). 클러스터에 따라서는 아예 동작하지 않을 수도 있다는 경고예요. 실습 때는 경고가 떠도 Service가 만들어졌어요. Mac에서 HTTP 요청을 보낼 때 쓰는 명령은 curl이에요. <code>curl 192.168.64.5:8001</code>을 실행하니 nginx가 응답했어요. worker1의 주소 192.168.64.3은 externalIPs에 없었어요.</p>
+<p>클러스터 안에서 쓰는 Service 주소(ClusterIP)와 파드 자체의 IP로도 접속해 봤어요. 마스터 노드에서는 두 주소 모두 응답이 왔는데 Mac에서는 어느 쪽으로도 접속할 수 없었어요. 이 차이를 보려면 먼저 Service가 어느 파드로 요청을 넘기는지 알아야 해요. 그다음엔 Mac에서 보낸 요청이 노드까지 가는지, 노드에 도착하면 어떤 규칙에 맞는지 차례로 살펴볼게요.</p>
+<p>Mac에서 가상 머신(VM)을 띄우는 도구인 Lima로 노드 4대(마스터 1, 워커 3)를 준비했어요. 이 네 대를 하나의 쿠버네티스 클러스터로 묶을 때 쓴 도구가 kubeadm v1.37.2예요. 노드끼리 통신할 때는 eth0을 쓰고 Mac에서 노드로 접속할 때는 lima1을 써요(3편). 앞서 curl로 요청을 보낸 192.168.64.5와 192.168.64.3은 각각 worker3과 worker1의 lima1 주소예요.</p>
+<p>파드 네트워크는 Calico v3.33.0이 맡아요. 각 노드의 kube-proxy는 Service로 들어온 요청을 파드로 넘기도록 규칙을 설정해요. 이때 쓰는 리눅스 도구가 iptables예요.</p>
+<p>실습 환경은 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study">시리즈의 실습 기록</a>에 정리해 뒀어요. <a href="https://dding-shark.tistory.com/805">77편의 Secret 실습</a>과 별개로 이번에는 ch05 네임스페이스에 nginx를 띄워요. Mac에서 <code>kubectl wait -n ch05 pod/myweb1 --for=condition=Ready --timeout=120s</code>로 파드가 요청을 받을 준비를 마칠 때까지 기다리세요. <code>kubectl get po,svc -n ch05 -o wide</code>로 파드 IP와 ClusterIP를 확인하고 아래 예시의 주소를 실제 값으로 바꿔 주세요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; Service는 파드를 어떻게 찾고, 라벨이 어긋나면 어떻게 될까?<br>
+&middot; YAML 없이 kubectl run과 expose로 만들어도 똑같이 이어질까?<br>
+&middot; 파드 IP, ClusterIP, 노드 IP, externalIP는 어떻게 다르고 각각 어디서 닿을까?<br>
+&middot; externalIP는 왜 worker3 주소로만 닿았을까? 노드에 없는 주소를 적으면 어떻게 될까?<br>
+&middot; externalIPs는 왜 deprecated가 됐고 무엇으로 바꿀까?</p>
+
+<h2>1. 파드의 라벨을 바꿨더니 Service로만 접속이 끊겼어요</h2>
+
+<p>myweb1이라는 이름을 보고 요청을 넘기는 걸까요? 파드 이름과 라벨 값은 둘 다 myweb1이에요. Service에서 어떤 파드로 보낼지 정하는 칸은 <code>spec.selector</code>예요. 여기에 <code>app=myweb1</code>이라는 조건을 줬어요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: 라벨과 셀렉터</div>
+라벨은 객체의 metadata.labels에 붙이는 키와 값(app=myweb1)이고, 셀렉터는 "이 라벨이 붙은 객체"를 고르는 조건이에요. 60편에서 봤듯이 ReplicaSet은 셀렉터에 맞는 파드를 세서 정해 둔 수를 유지해요. 새 버전을 배포할 때 ReplicaSet을 교체하는 Deployment도 셀렉터로 관리할 파드를 정해요.</div>
+
+<p>셀렉터로 고를 수 있는 파드는 Service와 같은 네임스페이스에 있는 파드예요. 이번에는 <code>ch05</code> 안에서만 찾아요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/">EndpointSlice</a>라는 객체에는 조건에 맞는 파드의 IP와 포트가 기록돼요. 각 파드가 요청을 받을 준비를 마쳤는지도 여기서 확인할 수 있어요. Mac에서 <code>kubectl get endpointslice -n ch05 -l kubernetes.io/service-name=myweb-svc -o yaml</code>을 실행하면 볼 수 있어요. 아래는 파드와 Service의 설정을 함께 뽑아서 비교한 결과예요.</p>
+<div class="obsv-code">## Service 와 파드를 잇는 것: 셀렉터 → EndpointSlice
+  selector={"app":"myweb1"}  파드 labels={"app":"myweb1"}
+  EndpointSlice myweb-svc-hqcr8: 10.244.100.233: ready=true
+  ports: [{"name":"","port":80,"protocol":"TCP"}]</div>
+<p>&rarr; 셀렉터와 라벨이 <code>app=myweb1</code>으로 일치해서 파드 IP 10.244.100.233이 목록에 올랐어요. 그 옆에 <code>ready=true</code>라고 나오면 이 파드가 요청을 받을 준비를 마쳤다는 뜻이에요. 파드로 넘길 포트(targetPort) 80은 주소마다 따로 적지 않고 맨 아래 ports에 한 번만 나와요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: port와 targetPort</div>
+port는 Service가 ClusterIP로 온 요청을 받는 포트이고, targetPort는 그 요청을 넘겨받을 파드의 포트예요. myweb-svc는 8001번으로 받아서 파드의 80번으로 넘겨요. kube-proxy는 이 TCP 연결에서 목적지 IP와 포트가 모두 맞아야 패킷의 목적지를 바꿔요(28편). 마스터에서 ClusterIP의 8001번 대신 80번으로 접속하자 연결에 실패했어요. curl에 뜬 메시지는 <code style="font-family:Menlo,monospace;font-size:14px;">curl: (7) Failed to connect to 10.96.220.47 port 80</code>이었어요. targetPort를 숫자로 적으면 파드의 containerPort는 이 연결에 쓰이지 않아요(containerPort가 무엇인지는 61편).</div>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: EndpointSlice</div>
+컨트롤러 매니저 안에서 실행되는 EndpointSlice 컨트롤러가 셀렉터에 맞는 파드를 찾아 주소와 상태(ready, serving, terminating)를 갱신해요. 각 노드의 kube-proxy는 이 목록과 Service 설정을 보고 규칙을 만들어요. ClusterIP의 8001번으로 들어온 패킷의 목적지를 파드 IP의 80번으로 바꾸는 규칙이에요. 이렇게 목적지 주소를 바꾸는 걸 DNAT라고 불러요. 예전에는 파드 주소를 Endpoints 객체에 기록했어요(Endpoints API의 deprecation은 75편).</div>
+
+<p>파드는 그대로 두고 Mac에서 <code>kubectl label pod myweb1 -n ch05 app=other --overwrite</code>로 라벨만 바꿨어요. 3초 뒤에 EndpointSlice를 다시 조회하고 마스터에서 curl로 두 주소에 각각 요청을 보냈어요. 마지막엔 같은 명령에 <code>app=other</code> 대신 <code>app=myweb1</code>을 넣어 다시 실행했어요. 라벨을 되돌리고 5초 뒤에 마스터에서 ClusterIP로 다시 접속해 봤어요.</p>
+<div class="obsv-code">## 라벨을 바꾸면 (app=myweb1 → app=other)
+  EndpointSlice endpoints: null
+  master → ClusterIP 10.96.220.47:8001         → curl: (7) Failed to connect to 10.96.220.47 port 8001 after 0 ms: Couldn't connect to server
+  master → 파드 IP 10.244.100.233:80 (파드는 그대로) → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  라벨 되돌린 뒤 master → ClusterIP      → &lt;title&gt;Welcome to nginx!&lt;/title&gt;</div>
+<p>&rarr; 파드는 그대로 떠 있어서 파드 IP로는 응답이 왔어요. 그런데 EndpointSlice가 비는 바람에 ClusterIP로 보낸 요청은 0ms 만에 실패했고, 라벨을 되돌리니 다시 응답이 왔어요. 왜 곧바로 실패했을까요? kube-proxy 코드에서 단서를 찾았어요. v1.37.2의 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/iptables/proxier.go">proxier.go</a>를 보면 kube-proxy는 엔드포인트(Service 뒤에 있는 파드의 주소와 포트)가 하나도 없는 Service에는 주소를 바꾸는 규칙을 nat 표에 만들지 않아요. 대신 패킷을 거절하는 REJECT 규칙에 <code style="font-family:Menlo,monospace;font-size:14px;">"... has no endpoints"</code>라는 주석을 달아 filter 표에 넣어요. 코드로 확인한 내용이고, 이때 노드에 들어간 규칙까지 조회하지는 않았어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 466" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="실습에서 EndpointSlice 컨트롤러가 셀렉터와 라벨이 맞는 파드의 IP를 EndpointSlice에 넣으면 kube-proxy가 그 파드로 넘기는 규칙을 노드마다 깔고, 라벨이 바뀌어 목록이 비면 ClusterIP로 보낸 요청은 바로 실패하고 파드 IP로는 응답이 와요">
+<defs><marker id="k78-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M20 58 C 70 55, 130 59, 182 56 C 185 80, 184 108, 183 132 C 130 135, 70 131, 22 133 C 19 108, 20 82, 20 58 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="101" y="82" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">Pod myweb1</text>
+<g font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle"><text x="101" y="104">app=myweb1</text><text x="101" y="122">10.244.100.233</text></g>
+<path d="M250 30 C 320 27, 400 31, 450 28 C 453 52, 452 78, 451 102 C 400 105, 320 101, 252 103 C 249 78, 250 54, 250 30 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="350" y="54" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">Service myweb-svc</text>
+<g font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle"><text x="350" y="74">selector app=myweb1</text><text x="350" y="92">8001 → targetPort 80</text></g>
+<g class="fm-2">
+<path d="M186 110 C 214 140, 228 170, 247 196" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k78-arr1)"/>
+<path d="M350 106 C 352 124, 348 146, 350 163" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k78-arr1)"/>
+<g font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41"><text x="212" y="178" text-anchor="end">라벨이 맞는 파드의 IP</text><text x="360" y="140">셀렉터</text></g>
+</g>
+<g class="fm-4">
+<path d="M250 168 C 320 165, 400 169, 450 166 C 453 190, 452 216, 451 240 C 400 243, 320 239, 252 241 C 249 216, 250 192, 250 168 Z" fill="#f1f8f2" stroke="#5a9e6f" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="350" y="192" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">EndpointSlice</text>
+<g font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle"><text x="350" y="212">10.244.100.233 ready=true</text><text x="350" y="230">port 80</text></g>
+</g>
+<circle class="fm-mo k8s78a-ip" r="7" fill="#5a9e6f"/>
+<g class="fm-5">
+<path class="fm-flow" d="M454 200 C 486 190, 504 176, 528 177" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k78-arr1)"/>
+<text x="500" y="214" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272">kube-proxy가 읽어요</text>
+<path d="M518 98 C 570 95, 630 99, 682 96 C 685 120, 684 148, 683 172 C 630 175, 570 171, 520 173 C 517 148, 518 122, 518 98 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="600" y="122" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">kube-proxy (노드마다)</text>
+<g font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="middle"><text x="600" y="144">ClusterIP:8001</text><text x="600" y="162">→ 파드 IP:80 (DNAT)</text></g>
+<text x="350" y="270" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">EndpointSlice 컨트롤러가 파드 주소를 목록에 넣고 kube-proxy가 전달 규칙을 설정해요 (28편)</text>
+</g>
+<path d="M60 292 C 200 289, 500 293, 640 290" fill="none" stroke="#d8cfba" stroke-width="1.6" stroke-dasharray="8 8"/>
+<g class="fm-6">
+<text x="20" y="322" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f">파드의 라벨을 app=other로 바꾸면</text>
+<path d="M20 338 C 72 336, 128 340, 182 337 C 184 356, 185 376, 183 394 C 132 396, 72 393, 21 395 C 18 376, 21 356, 20 338 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linejoin="round"/>
+<text x="101" y="363" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">Pod myweb1</text>
+<text x="101" y="384" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">app=other</text>
+</g>
+<g class="fm-7">
+<path d="M188 366 C 206 364, 226 367, 245 365" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k78-arr1)"/>
+<path d="M250 338 C 322 335, 398 340, 451 337 C 453 356, 451 377, 452 394 C 398 397, 322 393, 251 395 C 248 376, 251 356, 250 338 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.4" stroke-dasharray="7 6" stroke-linejoin="round"/>
+<text x="350" y="363" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">EndpointSlice</text>
+<text x="350" y="384" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="middle">endpoints: null</text>
+</g>
+<g class="fm-8">
+<path d="M456 366 C 474 364, 494 367, 513 365" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k78-arr1)"/>
+<path d="M518 338 C 572 335, 628 340, 682 337 C 685 356, 682 377, 683 394 C 628 397, 572 393, 519 395 C 516 376, 519 356, 518 338 Z" fill="#fbeee7" stroke="#b3502f" stroke-width="2.6" stroke-linejoin="round"/>
+<g font-family="'Nanum Pen Script', cursive" font-size="21" text-anchor="middle"><text x="600" y="362" fill="#3d3a34">ClusterIP로는</text><text x="600" y="385" fill="#b3502f">바로 연결 실패</text></g>
+<text x="350" y="424" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="middle">파드는 그대로 떠 있어서 파드 IP로는 응답이 왔어요</text>
+</g>
+<text class="k8s78a-end" x="350" y="454" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">Service에는 파드의 이름도 IP도 없고 라벨 조건만 있어요</text>
+</svg>
+</div>
+<p class="obsv-figcap">그림 1. 라벨을 바꾸자 EndpointSlice에서 파드 IP가 빠졌어요. 파드 IP로 직접 보낸 요청에는 여전히 nginx가 응답했어요.</p>
+
+<p>그럼 EndpointSlice에 주소만 있으면 될까요? 주소가 남아 있어도 <code>ready=false</code>면 kube-proxy는 보통 그 파드로 요청을 넘기지 않아요. <code>ready=true</code>로 바뀐 뒤에도 요청을 보낸 노드에 새 규칙이 반영되기까지 시간이 걸릴 수 있어요.</p>
+<p>처음 파드와 Service를 함께 만들었을 때도 <code>kubectl wait</code>로 파드가 Ready가 될 때까지 기다렸어요. EndpointSlice에도 <code>ready=true</code>가 보였는데 마스터에서 ClusterIP로 보낸 첫 요청은 실패했어요. 실패할 때마다 0.2초씩 쉬었다가 다시 요청하도록 했는데 첫 응답을 받은 건 요청을 보내기 시작한 지 0.4초 뒤예요.</p>
+<p>한 번 잰 값이라 0.4초를 동기화 시간으로 볼 수는 없어요. 마스터의 kube-proxy가 아직 규칙을 갱신하지 않았을 가능성은 있지만 그때 노드의 규칙을 확인하지는 않았어요.</p>
+
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 파드는 Running인데 Service로만 안 닿으면 EndpointSlice부터 봐요</div>
+&bull; <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get endpointslice -n 네임스페이스 -l kubernetes.io/service-name=이름</code> 명령을 실행했는데 주소가 나오지 않으면, 파드가 Service와 같은 네임스페이스에 있는지, 셀렉터와 라벨이 맞는지 확인해요. 준비 검사에 실패한 파드는 주소가 남은 채 ready와 serving이 false로 바뀌니까(57편), 주소가 있으면 <code style="font-family:Menlo,monospace;font-size:14px;">-o yaml</code>로 ready도 봐요<br>
+&bull; 셀렉터는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get svc 이름 -n 네임스페이스 -o jsonpath='{.spec.selector}'</code>로, 라벨은 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pod -n 네임스페이스 --show-labels</code>로 뽑아서 나란히 놓고 비교해요<br>
+&bull; 엔드포인트가 없는 ClusterIP로 보낸 요청은 기다리는 시간 없이 바로 curl 7(연결 실패)로 끝났어요. 포트를 틀렸을 때도 똑같이 7이 나왔어요(56편). ClusterIP로 요청할 때는 Service의 <code>port</code>를 썼는지 보고, EndpointSlice에는 파드의 IP와 <code>targetPort</code>가 맞게 나오는지 확인해요</div>
+
+<h2>2. kubectl expose는 run이 붙인 라벨을 셀렉터로 써요</h2>
+
+<p>이번엔 직접 YAML을 쓰지 않고 같은 ch05 네임스페이스에서 파드와 Service를 만들어 봤어요. 아래 명령은 <code>--dry-run=client -o yaml</code>이 붙어서 만들 내용을 화면에만 보여 줘요. Mac에서 따라 할 때는 두 명령 모두 <code>-n ch05</code>를 붙이세요.</p>
+<p>먼저 run의 출력을 보고 미리 보기 옵션을 빼서 myweb2를 만들어요. 파드가 Ready가 되면 <a href="https://kubernetes.io/docs/reference/kubectl/generated/kubectl_expose/">kubectl expose</a>도 같은 순서로 실행해요. expose는 미리 볼 때도 기존 파드에서 라벨을 읽어 오기 때문에 run으로 파드부터 만들어 둬야 해요.</p>
+<div class="obsv-code">## kubectl run myweb2 --image=nginx:1.25.3-alpine --port=80 --dry-run=client -o yaml
+  metadata:
+    labels:
+      run: myweb2
+    name: myweb2
+  spec:
+    containers:
+    - image: nginx:1.25.3-alpine
+      name: myweb2
+      ports:
+      - containerPort: 80
+
+## kubectl expose pod myweb2 --name=myweb2-svc --port=8002 --target-port=80 --dry-run=client -o yaml
+  spec:
+    ports:
+    - port: 8002
+      protocol: TCP
+      targetPort: 80
+    selector:
+      run: myweb2</div>
+<p>&rarr; 라벨을 따로 주지 않았는데 kubectl run이 <code style="font-family:Menlo,monospace;font-size:14px;">run: myweb2</code>를 붙였고, <code style="font-family:Menlo,monospace;font-size:14px;">--port=80</code>은 containerPort 80으로 들어갔어요. kubectl expose는 이 파드의 라벨 <code style="font-family:Menlo,monospace;font-size:14px;">run: myweb2</code>를 그대로 가져다 Service의 셀렉터에 넣었어요. 명령형으로 만들어도 결국 1절과 같은 Pod와 Service 객체가 생기고, 둘을 이어 주는 것도 똑같이 라벨과 셀렉터예요. kubectl create deployment 같은 다른 명령이 어떤 라벨을 붙이고 매니페스트를 어디까지 채워 주는지는 59편에 모아 뒀어요.</p>
+
+<p>Mac에서 <code>kubectl get po,svc -n ch05 -o wide</code>로 myweb2의 IP와 myweb2-svc의 ClusterIP를 확인했어요. 네 노드에서 결과를 비교하기 전에 마스터에서 먼저 ClusterIP의 8002번 포트로 요청을 보냈어요. 실습 스크립트는 응답이 오면 바로 멈추고, 실패하면 0.2초씩 쉬어 가며 최대 25번까지 접속을 시도해요.</p>
+<p>그런 다음 마스터와 워커에 각각 들어가서 <code>curl -m 3 http://파드IP:80</code>과 <code>curl -m 3 http://ClusterIP:8002</code>를 실행했어요. 파드는 worker3에만 떠 있었지만 네 노드 어디서든 파드 IP와 ClusterIP 양쪽으로 요청을 보내면 nginx의 환영 페이지가 돌아왔어요.</p>
+<div class="obsv-code">## 노드마다 파드 IP:80 과 ClusterIP:8002 (파드 노드: k8s-worker3)
+  k8s-master   파드IP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;   ClusterIP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  k8s-worker1  파드IP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;   ClusterIP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  k8s-worker2  파드IP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;   ClusterIP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  k8s-worker3  파드IP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;   ClusterIP → &lt;title&gt;Welcome to nginx!&lt;/title&gt;</div>
+<p>&rarr; 다른 노드에서 파드 IP로 바로 닿는 건 Calico가 노드 사이에 경로를 깔아 둔 덕분이고(<a href="https://dding-shark.tistory.com/807">79편</a>), 어느 노드에서나 ClusterIP로 닿는 건 kube-proxy가 노드마다 같은 규칙을 넣어 둔 덕분이에요(28편).</p>
+
+<h2>3. Mac에서 경로를 조회하니 파드 IP와 ClusterIP는 en0, worker3의 주소는 bridge100으로 나왔어요</h2>
+
+<p>노드에서는 다 닿던 주소가 Mac에서는 왜 안 됐을까요? 네 노드에서 확인한 건 2절의 myweb2이고 Mac에서 파드 IP와 ClusterIP로 접속해 본 건 1절의 myweb1이에요. 마지막 줄의 <a href="https://kubernetes.io/docs/concepts/services-networking/service/#type-nodeport">NodePort</a>는 여러 노드에서 같은 포트 번호로 요청을 받는 방식이라 노드 IP와 함께 봐야 해요.</p>
+<p><a href="https://github.com/DDINGJOO/Platform-study/blob/main/labs/devops/k8s-study/out/78-externalip-anyaddr.sh">실습 스크립트</a>에서는 Service를 만들기 전후에 같은 외부 주소로 요청을 보냈어요. 응답이 오는지 비교하려고요. Mac에서 <code>kubectl create namespace blog-78</code>로 새 네임스페이스를 만들고 스크립트 첫 부분의 두 파드를 여기에 띄워요. nginx를 실행할 web과 요청을 보낼 client예요.</p>
+<p>두 파드가 모두 Ready가 되면 Mac에서 <code>kubectl exec client -n blog-78 -- curl -sS -m 3 http://203.0.113.10:8001</code>을 실행해요. 마스터에서도 <code>curl -sS -m 3 http://203.0.113.10:8001</code>을 실행해 두세요. 203.0.113.10은 문서 예시용으로 예약된 주소예요.</p>
+<p>이제 이 주소를 externalIPs에 적은 Service인 ext-demo를 blog-78에 만들어요. 실습 때는 3초 뒤에 client와 마스터에서 같은 요청을 다시 보냈어요. 전후 결과는 4절에서 비교할게요. 아래 표에는 그 뒤에 만든 NodePort Service인 np-demo의 결과도 함께 적었어요.</p>
+
+<div style="overflow-x:auto;margin:20px 0;"><table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.7;">
+<thead><tr style="background:#f1eadc;"><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">주소 또는 접속 방식</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">우리 클러스터의 값</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">누가 정하나</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">어디에 붙어 있나</th><th style="padding:9px;border:1px solid #d8cfba;text-align:left;">어디서 닿았나</th></tr></thead>
+<tbody>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">노드 IP</td><td style="padding:9px;border:1px solid #d8cfba;">eth0 192.168.104.x, lima1 192.168.64.x</td><td style="padding:9px;border:1px solid #d8cfba;">Lima가 만든 VM 네트워크</td><td style="padding:9px;border:1px solid #d8cfba;">노드의 인터페이스</td><td style="padding:9px;border:1px solid #d8cfba;">eth0 주소는 노드끼리, lima1 주소는 Mac에서(3편)</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">파드 IP</td><td style="padding:9px;border:1px solid #d8cfba;">10.244.0.0/16(Calico가 파드 IP를 나눠 주는 대역인 IPPool)을 /26 블록으로 잘라 노드에 배정</td><td style="padding:9px;border:1px solid #d8cfba;">파드가 노드에 만들어질 때 Calico의 IP 할당 기능(IPAM)이 골라 줌(34편)</td><td style="padding:9px;border:1px solid #d8cfba;">파드의 eth0(51편)</td><td style="padding:9px;border:1px solid #d8cfba;">네 노드에서 닿고 Mac에서는 실패</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">ClusterIP</td><td style="padding:9px;border:1px solid #d8cfba;">10.96.0.0/12(ClusterIP를 고르는 대역인 ServiceCIDR)</td><td style="padding:9px;border:1px solid #d8cfba;">API 서버의 할당기가 골라서 IPAddress 객체로 기록(42편)</td><td style="padding:9px;border:1px solid #d8cfba;">어느 인터페이스에도 없고 노드의 규칙에만 있음(28편)</td><td style="padding:9px;border:1px solid #d8cfba;">네 노드에서 Service의 port로만 닿고 Mac에서는 실패</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">externalIPs</td><td style="padding:9px;border:1px solid #d8cfba;">사용자가 적은 주소 그대로(192.168.64.5, 4절의 203.0.113.10)</td><td style="padding:9px;border:1px solid #d8cfba;">Service 작성자가 지정. 별도 IPAddress 할당 기록 없음</td><td style="padding:9px;border:1px solid #d8cfba;">쿠버네티스가 붙여 주지 않음. 규칙은 모든 노드에 있음</td><td style="padding:9px;border:1px solid #d8cfba;">192.168.64.5는 Mac에서, 203.0.113.10은 client 파드와 마스터·worker1에서 8001번으로 접속</td></tr>
+<tr><td style="padding:9px;border:1px solid #d8cfba;">NodePort</td><td style="padding:9px;border:1px solid #d8cfba;">네 노드의 lima1 주소에서 30720번 확인</td><td style="padding:9px;border:1px solid #d8cfba;">포트 번호를 API 서버가 할당</td><td style="padding:9px;border:1px solid #d8cfba;">노드 IP를 그대로 씀. 규칙은 모든 노드에 있음</td><td style="padding:9px;border:1px solid #d8cfba;">Mac에서 네 노드의 lima1 주소 모두</td></tr>
+</tbody></table></div>
+
+<p>이번에는 노드와 Mac에서만 파드 IP와 ClusterIP로 요청을 보내 봤어요. 클러스터 안의 다른 파드에서 보낸 결과는 56편에 있는데, client 파드에서 파드 IP와 ClusterIP로 보낸 요청에 모두 HTTP 200이 돌아왔어요.</p>
+<p>ext-demo와 np-demo는 모두 <code>app=web</code> 라벨이 붙은 web 파드로 요청을 넘겨요. 그중 ext-demo의 ClusterIP와 externalIP는 누가 할당했을까요?</p>
+<p>Mac에서 <code>kubectl get svc ext-demo -n blog-78 -o wide</code>로 두 주소를 확인하고 각각 <code>kubectl get ipaddress 주소 -o yaml</code>로 할당 기록을 찾아보세요. 실습 때는 Service에서 두 주소를 <code>jsonpath</code>로 읽었어요. 아래 표는 ClusterIP의 할당 기록에서 <code>custom-columns</code>로 필요한 열만 뽑은 결과예요. externalIP는 출력 옵션 없이 조회했더니 NotFound가 나왔어요.</p>
+<div class="obsv-code">  IPADDRESS      PARENT     NAMESPACE   NAME       MANAGED-BY
+  10.101.41.30   services   blog-78     ext-demo   ipallocator.k8s.io
+  kubectl get ipaddress 203.0.113.10 → Error from server (NotFound): ipaddresses.networking.k8s.io "203.0.113.10" not found
+  ServiceCIDR kubernetes: ["10.96.0.0/12"]
+  Calico IPPool: 10.244.0.0/16 ipipMode=Always blockSize=26</div>
+<p>&rarr; ClusterIP는 API 서버가 서비스 대역에서 하나를 골라 "이 주소는 이 Service 몫"이라고 적어 두는 주소예요. 그래서 두 Service가 같은 ClusterIP를 쓸 수 없어요. externalIP는 Service에 적힌 문자열일 뿐이라 이런 기록이 없어요. <a href="https://kubernetes.io/docs/concepts/services-networking/service/#external-ips">Service 문서</a>에도 externalIPs를 할당하는 일은 쿠버네티스가 관리하지 않고 클러스터 관리자가 책임진다고 나와요("Kubernetes does not manage allocation of <code style="font-family:Menlo,monospace;font-size:14px;">externalIPs</code>; these are the responsibility of the cluster administrator").</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: NodePort</div>
+모든 노드의 같은 포트로 들어온 요청을 Service의 파드로 넘기는 방식이에요. 포트 번호는 API 서버가 할당하는데 기본 범위는 30000-32767이고, 이번에는 30720을 받았어요. externalTrafficPolicy가 기본값인 Cluster면 파드가 없는 노드로 들어온 요청도 다른 노드에 있는 파드로 넘겨요.</div>
+
+<h3>Mac은 어느 인터페이스로 패킷을 보냈을까요?</h3>
+<p>1절에서는 Mac에서 myweb1에 접속을 시도했어요. 파드 IP로 요청을 보내니 3초를 기다려도 응답이 없었고 ClusterIP로는 26ms 만에 연결에 실패했어요. 같은 대역의 다른 주소로 경로를 확인해 봤어요. Mac에서 <code>route -n get 주소</code>를 실행해 패킷을 어느 인터페이스로 내보내는지 봤어요. 위에서부터 web 파드의 IP, ext-demo의 ClusterIP, worker3의 lima1 주소예요.</p>
+<div class="obsv-code">## 5. Mac 은 각 대역으로 가는 패킷을 어느 인터페이스로 보내나 (route -n get 의 interface 줄)
+  10.244.100.241   interface: en0
+  10.101.41.30     interface: en0
+  192.168.64.5     interface: bridge100</div>
+<p>&rarr; Mac에서 경로를 조회해 보니 worker3의 lima1 주소에는 VM 네트워크에 연결된 bridge100이, web의 IP와 ext-demo의 ClusterIP에는 en0이 나왔어요. 1절에서 접속에 실패한 두 주소로 보낸 패킷도 en0을 거쳤을 수 있어요. 다만 당시에는 두 주소로 가는 경로를 조회하지 않았어요.</p>
+<p>1절에서 라벨을 바꿨을 때는 마스터에서 요청을 보냈어요. Mac에서 26ms 만에 연결에 실패한 이유까지 마스터의 REJECT 규칙으로 설명하기는 어려워요. 파드 IP와 ClusterIP에서 실패하기까지 걸린 시간이 왜 달랐는지는 확인하지 못했어요.</p>
+<p>잠깐 확인할 때는 내 컴퓨터의 포트를 파드에 이어 주는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl port-forward</code>로도 접속할 수 있어요(9편). 클러스터 밖에서 계속 접속하게 하려면 보통 노드 IP처럼 밖에서도 닿는 주소에 포트를 열어요. 대표적인 방법은 NodePort와 LoadBalancer예요. externalIPs로도 접속할 수 있지만 지금은 쿠버네티스에서 사용을 권하지 않아요.</p>
+<p>np-demo에는 <code>type: NodePort</code>를 지정하고 port와 targetPort를 모두 80으로 뒀어요. Mac에서 <code>kubectl get svc np-demo -n blog-78</code>로 할당받은 포트를 확인할 수 있어요. 실습 때는 네 노드의 lima1 주소에 이 포트 번호를 붙여 curl로 요청을 보냈어요. web 파드는 worker3에만 있었는데 네 주소 모두 30720번에서 응답이 왔어요.</p>
+<div class="obsv-code">  np-demo nodePort=30720 clusterIP=10.96.193.82 externalTrafficPolicy=Cluster
+  Mac → 192.168.64.2:30720 (NodePort)        → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  Mac → 192.168.64.3:30720 (NodePort)        → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  Mac → 192.168.64.4:30720 (NodePort)        → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  Mac → 192.168.64.5:30720 (NodePort)        → &lt;title&gt;Welcome to nginx!&lt;/title&gt;</div>
+
+<div class="obsv-callout"><div class="obsv-ct">💡 한 주소가 여러 곳에 쓰이기도 해요</div>
+&bull; <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get ipaddress 주소</code> 명령으로 조회되면 API 서버가 할당한 ClusterIP예요. 어느 Service의 주소인지는 이 객체의 spec.parentRef에 적혀 있어요<br>
+&bull; <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get pod -A -o wide | grep 주소</code> 명령을 실행했을 때 파드가 나오고 그 주소가 Calico IPPool 대역 안에 있으면 파드 IP예요. calico-node나 kube-proxy처럼 노드의 네트워크를 그대로 쓰는(hostNetwork) 파드는 IP 칸에 노드 IP가 나와요<br>
+&bull; 노드에서 <code style="font-family:Menlo,monospace;font-size:14px;">ip -br addr</code>를 실행해 노드 IP인지 확인해요. 노드 IP여도 Mac에서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get svc -A -o wide</code>의 EXTERNAL-IP 칸을 함께 보세요. 해당 Service의 YAML에서 <code>spec.externalIPs</code>는 직접 지정한 주소이고 <code>status.loadBalancer.ingress</code>는 로드 밸런서가 요청을 받는 주소예요. 192.168.64.5는 worker3의 노드 IP이면서 myweb-svc의 externalIP였어요</div>
+
+<h2>4. 이번 externalIP 규칙은 목적지 IP와 포트가 맞는 TCP 요청을 파드로 넘겨요</h2>
+
+<p>Mac에서 worker3과 worker1의 8001번으로 접속했던 결과를 다시 볼게요. 두 요청에서 달라진 건 목적지 IP뿐이에요. 마스터에서 <code>sudo iptables-save | grep 192.168.64.5</code>로 어느 패킷을 파드로 넘기는지 찾아봤어요.</p>
+<div class="obsv-code">  Mac → externalIP 192.168.64.5:8001           → &lt;title&gt;Welcome to nginx!&lt;/title&gt;
+  Mac → worker1 192.168.64.3:8001 (외부 IP 아님) → curl: (7) Failed to connect to 192.168.64.3 port 8001 after 1002 ms: Couldn't connect to server
+
+## externalIP 규칙은 worker3 만이 아니라 모든 노드의 kube-proxy 가 만든다 (master 의 규칙)
+  kube-proxy mode: mode: iptables
+  master nft 줄 수: 1, iptables 줄 수: 1
+    -A KUBE-SERVICES -d 192.168.64.5/32 -p tcp -m comment --comment "ch05/myweb-svc external IP" -m tcp --dport 8001 -j KUBE-EXT-CMCRHR2OSFVE3IIS</div>
+<p>&rarr; 마지막 줄의 <code>-d 192.168.64.5/32</code>는 목적지 IP를, <code>--dport 8001</code>은 목적지 포트를 가려내요. Mac에서 worker3으로 보낸 TCP 요청은 목적지 IP와 포트가 모두 규칙과 일치했어요. worker1으로 보낸 요청은 포트가 같아도 목적지가 192.168.64.3이라 이 규칙을 거치지 않아요.</p>
+<p>worker1에서 따로 8001번을 열어 두지 않아서 요청을 받을 곳이 없었던 것 같아요. 당시 어떤 포트가 열려 있었는지, 연결에 실패하기까지 왜 1초가 걸렸는지는 확인하지 않았어요.</p>
+<p>그런데 192.168.64.5는 worker3의 주소인데 왜 마스터에서도 이 규칙이 보일까요? <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/iptables/proxier.go#L943-L965">v1.37.2의 kube-proxy 코드</a>를 보면 규칙을 만들 때 externalIP가 자기 노드의 주소인지 따지지 않아요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: externalIPs</div>
+Service의 spec.externalIPs에 적는 주소 목록이에요. 이번 실습에서 kube-proxy는 목적지 IP와 포트, 프로토콜이 Service 설정과 맞는 패킷을 파드로 보내도록 노드마다 규칙을 만들었어요. 하지만 그 주소를 노드에 붙여 주거나 밖에 알려 주지는 않아요. 그 주소로 가는 패킷이 노드까지 오게 하는 건 네트워크를 관리하는 사람이 할 일이에요.</div>
+
+<p>그럼 어느 노드의 주소도 아닌 값을 적으면 어떻게 될까요? 3절에서 본 ext-demo가 그런 Service예요. externalIPs에는 문서용으로 예약된 주소인 203.0.113.10을 적었어요. 응답할 web 파드는 worker3에, curl로 요청을 보낼 client 파드는 worker1에 떴어요. ext-demo를 만들기 전과 만든 뒤에 똑같이 203.0.113.10으로 요청을 보내서 비교해 봤어요.</p>
+
+<div class="obsv-fig"><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/78/01-externalip-anyaddr.png" alt="externalIPs에 문서용 주소 203.0.113.10을 적은 Service를 만들기 전에는 client 파드와 master 노드의 203.0.113.10:8001 요청이 3초 타임아웃, 만든 뒤에는 client 파드·master·worker1 모두 nginx가 응답하고 client 파드의 80번 요청은 타임아웃, 네 노드에 규칙 1줄씩, 그 주소가 붙은 인터페이스 0개인 실행 화면" style="max-width:100%;height:auto;border-radius:10px;" loading="lazy"></div>
+<p class="obsv-figcap">그림 2. Service를 만들기 전에는 203.0.113.10:8001로 보낸 요청이 타임아웃으로 끝났는데, 만든 뒤에는 nginx가 응답했어요.</p>
+
+<p>ext-demo를 만들기 전에는 client 파드와 마스터에서 203.0.113.10:8001로 보낸 요청이 둘 다 3초 뒤에 타임아웃으로 끝났어요. Service를 만든 뒤에는 같은 요청에 nginx가 응답했어요. 이때는 worker1에서도 응답을 받았어요.</p>
+<p>포트까지 맞아야 하는지도 확인했어요. Service를 만든 뒤 client 파드에서 203.0.113.10의 80번으로 보내 봤더니 타임아웃이 났어요. 네 노드에서 <code>ip -br addr</code>로 찾아보니 이 IP가 붙은 인터페이스는 없었어요. 그런데 노드마다 <code>sudo iptables-save</code> 출력에서 이 IP가 들어간 줄을 세어 보니 1줄씩 나왔어요. 마스터에서는 그 줄에 <code>--dport 8001</code>이 적혀 있었어요.</p>
+<p>마스터에서 확인한 규칙에는 목적지 IP와 포트 외에도 <code>-p tcp</code>와 <code>-m tcp</code>가 있어요. 같은 주소의 8001번으로 보내도 UDP 패킷은 이 규칙에 걸리지 않아요. 출발지나 네임스페이스를 가리는 조건은 없으니 다른 네임스페이스에서 보낸 TCP 요청도 목적지 IP와 포트가 맞으면 이 규칙에 걸릴 거예요. 직접 요청을 보낸 client 파드는 Service와 같은 blog-78 네임스페이스에 있었고, 다른 네임스페이스에서는 시험해 보지 않았어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 394" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="실습의 externalIPs 규칙은 지정한 목적지 IP의 TCP 8001번 포트로 온 패킷을 Service의 파드로 넘겨서, 문서용으로 예약된 주소를 적었을 때는 클러스터 안에서, worker3의 주소를 적었을 때는 Mac에서도 nginx에 닿았어요">
+<defs><marker id="k78-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="24" y="32" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">① externalIPs: 203.0.113.10 (문서용으로 예약된 주소)</text>
+<path d="M24 52 C 80 49, 140 53, 190 50 C 193 70, 192 92, 191 112 C 140 115, 80 111, 26 113 C 23 92, 24 72, 24 52 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<g font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle"><text x="107" y="76">client 파드 (worker1)</text><text x="107" y="100">마스터·worker1 노드</text></g>
+<g class="fm-2">
+<path d="M194 82 C 212 79, 230 80, 246 82" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k78-arr2)"/>
+<path d="M250 52 C 320 49, 400 53, 462 50 C 465 70, 464 92, 463 112 C 400 115, 320 111, 252 113 C 249 92, 250 72, 250 52 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="356" y="74" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">노드별 규칙: -p tcp</text>
+<text x="356" y="98" font-family="Menlo, monospace" font-size="11.5" fill="#3d3a34" text-anchor="middle">-d 203.0.113.10 --dport 8001</text>
+</g>
+<g class="fm-3">
+<path d="M466 82 C 486 79, 504 80, 520 82" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k78-arr2)"/>
+<path d="M524 52 C 570 49, 630 53, 680 50 C 683 70, 682 92, 681 112 C 630 115, 570 111, 526 113 C 523 92, 524 72, 524 52 Z" fill="#f1f8f2" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<g font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle"><text x="602" y="76">web 파드</text><text x="602" y="100">(worker3)</text></g>
+<text x="602" y="138" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">nginx 응답</text>
+</g>
+<g class="fm-4" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle"><text x="107" y="138">client가 80번으로 보내면 타임아웃</text><text x="356" y="138">이 주소가 붙은 인터페이스: 0개</text></g>
+<circle class="fm-mo k8s78b-in1" r="7" fill="#4a7fb5"/><circle class="fm-mo k8s78b-out1" r="7" fill="#5a9e6f"/>
+<path d="M40 166 C 200 163, 500 167, 660 164" fill="none" stroke="#d8cfba" stroke-width="1.6" stroke-dasharray="8 8"/>
+<g class="fm-5">
+<text x="24" y="200" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34">② externalIPs: 192.168.64.5 (worker3의 lima1 주소)</text>
+<path d="M24 222 C 80 219, 140 223, 190 220 C 193 238, 192 256, 191 274 C 140 277, 80 273, 26 275 C 23 256, 24 240, 24 222 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="107" y="244" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">Mac</text>
+<text x="107" y="266" font-family="Menlo, monospace" font-size="11.5" fill="#3d3a34" text-anchor="middle">curl :8001</text>
+</g>
+<g class="fm-6">
+<path d="M194 246 C 212 243, 230 244, 246 246" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k78-arr2)"/>
+<path d="M250 222 C 320 219, 400 223, 462 220 C 465 238, 464 256, 463 274 C 400 277, 320 273, 252 275 C 249 256, 250 240, 250 222 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="356" y="242" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">worker3 규칙: -p tcp</text>
+<text x="356" y="264" font-family="Menlo, monospace" font-size="11.5" fill="#3d3a34" text-anchor="middle">-d 192.168.64.5 --dport 8001</text>
+</g>
+<g class="fm-7">
+<path d="M466 246 C 486 243, 504 244, 520 246" fill="none" stroke="#5a9e6f" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k78-arr2)"/>
+<path d="M524 222 C 570 219, 630 223, 680 220 C 683 238, 682 256, 681 274 C 630 277, 570 273, 526 275 C 523 256, 524 240, 524 222 Z" fill="#f1f8f2" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="602" y="244" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">myweb1 파드</text>
+<text x="602" y="266" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">nginx 응답</text>
+</g>
+<g class="fm-8">
+<path d="M150 278 C 170 300, 200 316, 246 320" fill="none" stroke="#e5533c" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#k78-arr2)"/>
+<path d="M250 300 C 320 297, 400 301, 462 298 C 465 312, 464 326, 463 340 C 400 343, 320 339, 252 341 C 249 326, 250 312, 250 300 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="356" y="325" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="middle">worker1 (192.168.64.3)</text>
+<g font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="middle"><text x="585" y="314">규칙에 안 맞음</text><text x="585" y="336">→ 연결 실패 (curl 7)</text></g>
+</g>
+<circle class="fm-mo k8s78b-in2" r="7" fill="#4a7fb5"/><circle class="fm-mo k8s78b-out2" r="7" fill="#5a9e6f"/><circle class="fm-mo k8s78b-miss" r="7" fill="#b3502f"/>
+<text class="k8s78b-end" x="350" y="378" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">노드를 지나는 패킷 중 목적지가 지정한 IP의 TCP 8001번 포트인 패킷만 파드로 보내요</text>
+</svg>
+</div>
+<p class="obsv-figcap">그림 3. ①은 어느 노드의 주소도 아니지만 클러스터 안에서는 닿았고, ②는 원래 노드의 주소라서 밖에서도 닿았어요.</p>
+
+<div class="obsv-callout"><div class="obsv-ct">⚠️ 이번 Service는 externalIPs에 적은 주소의 TCP 8001번으로 가는 요청을 가로채요</div>
+&bull; 이번 설정에서 주소만 실제 외부 서버의 IP로 바꾸면 클러스터의 파드와 노드가 그 서버의 TCP 8001번으로 보낸 요청도 이 Service의 파드로 가요. 이때는 실제 외부 서버 대신 문서용 주소를 썼어요<br>
+&bull; 밖에서도 닿게 하려면 그 주소로 가는 패킷이 노드로 오도록 경로나 ARP(같은 네트워크에서 IP의 MAC 주소를 묻고 답하는 프로토콜, 24편)를 따로 맞춰야 해요. 쿠버네티스가 해 주지 않는 일이에요<br>
+&bull; 클러스터의 Service를 조회할 권한이 있다면 쿠버네티스 변경 제안서(KEP-5707)에 나온 명령으로 externalIPs를 쓰는 Service를 찾아보세요.<br><code style="font-family:Menlo,monospace;font-size:14px;">kubectl get svc -A -o jsonpath='{range .items[?(@.spec.externalIPs)]}<wbr>{.metadata.namespace}<wbr>{"\t"}<wbr>{.metadata.name}<wbr>{"\t"}<wbr>{.spec.externalIPs}<wbr>{"\n"}<wbr>{end}'</code></div>
+
+<h2>5. externalIPs로 다른 서버에 갈 요청까지 가로챌 수 있어요</h2>
+
+<p>4절에서 본 것처럼 externalIPs에 다른 서버의 주소를 적으면 그 서버로 가는 요청까지 가로챌 수 있어요. 쿠버네티스가 externalIPs를 더 이상 쓰지 말라고 권하는 첫 번째 이유예요. 2020년 12월 4일에 등록된 <a href="https://github.com/kubernetes/kubernetes/issues/97076">이슈 #97076</a>에 이 동작이 CVE-2020-8554라는 번호의 보안 취약점으로 공개돼 있어요.</p>
+<div class="obsv-code">An attacker that is able to create a ClusterIP service and set the spec.externalIPs field can intercept traffic to that IP.
+...
+This issue is a design flaw that cannot be mitigated without user-facing changes.
+All Kubernetes versions are affected. Multi-tenant clusters that grant tenants the ability to create and update services and pods are most vulnerable.</div>
+<p>&rarr; ClusterIP Service를 만들면서 externalIPs를 지정할 수 있으면 그 주소로 가는 트래픽을 가로챌 수 있어요. 2020년 공개 당시에는 모든 버전이 영향을 받았고 심각도는 Medium이었어요. 특히 여러 사용자가 한 클러스터에서 각자 Service와 파드를 만들고 수정할 수 있을 때 위험하다고 봤어요. 사용자가 쓰던 방식까지 바꿔야 막을 수 있는 설계상의 문제였어요.</p>
+<p>당시에는 패치가 없어서 우선 externalIPs 사용을 제한하라는 안내가 나왔어요. 제한할 때 쓸 도구로는 externalip-webhook이라는 어드미션 웹훅과 OPA Gatekeeper가 나와요. 어드미션은 API 서버가 요청을 저장하기 전에 고치거나 막는 단계이고, 웹훅은 그 판단을 외부 HTTP 서버에 맡기는 방식이에요(33편). OPA Gatekeeper도 이런 웹훅인데, 미리 정해 둔 정책에 맞는지 검사해 줘요(<a href="https://open-policy-agent.github.io/gatekeeper/website/docs/">Gatekeeper 문서</a>). 같은 내용이 12월 8일에 <a href="https://groups.google.com/g/kubernetes-security-announce/c/iZWsF9nbKE8">kubernetes-security-announce</a>에도 공지됐어요.</p>
+
+<div class="obsv-term"><div class="obsv-tt">📖 용어: DenyServiceExternalIPs</div>
+API 서버에서 externalIPs에 새 주소를 넣으려는 요청을 거절하는 검증(validating) 어드미션 플러그인이에요. <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#denyserviceexternalips">문서</a>를 보면 이 플러그인을 켰을 때 externalIPs를 적은 Service를 새로 만들거나 기존 Service에 새 값을 더하는 요청이 거절돼요. 이미 있는 값은 그대로 두고, 지우는 건 허용해요. 기본으로는 꺼져 있어요("This admission controller is disabled by default.").</div>
+
+<p>KEP-2200에 따라 만든 이 플러그인은 취약점이 공개된 이듬해인 2021년에 나온 쿠버네티스 v1.21부터 쓸 수 있어요(<a href="https://github.com/kubernetes/kubernetes/pull/97395">PR #97395</a>). 릴리스 노트에서는 externalIPs가 필요 없는 클러스터라면 이 플러그인을 켜서 더 안전하게 쓰라고 권했는데, 우리 클러스터에는 켜져 있지 않아요. API 서버의 매니페스트에는 <code style="font-family:Menlo,monospace;font-size:14px;">--enable-admission-plugins=NodeRestriction</code>만 있고, 33편에서 확인한 v1.37.2의 기본 플러그인 25개에도 DenyServiceExternalIPs는 없어요. 그래서 글머리와 4절에서 Service를 만들 때 경고가 한 줄씩 떴지만 두 Service 모두 저장됐어요.</p>
+<p>그 뒤 <a href="https://github.com/kubernetes/enhancements/blob/master/keps/sig-network/5707-deprecate-service-externalips/README.md">KEP-5707</a>에서는 아예 필드를 deprecated로 바꾸기로 했어요. 요약을 보면 특별한 권한이 없는 사용자도 제대로 된 인가나 검증 없이 아무 IP 주소나 차지할 수 있다는 게 문제라고 해요("it allows non-privileged users to claim arbitrary IP addresses without proper authorization or validation"). KEP에서 꼽은 이유는 더 있어요. 사용자가 적은 주소가 실제로 쓸 수 있는 주소인지 쿠버네티스가 검사해 주지 않고, 그 주소로 가는 트래픽이 노드에 도착하도록 네트워크도 따로 설정해야 해요. LoadBalancer처럼 더 나은 방법도 이미 있고요. 커뮤니티는 이 문제를 이미 인정했고, KEP-2200에서 DenyServiceExternalIPs를 만든 게 그 증거라는 설명도 나와요. 이번에는 필드를 공식적으로 deprecated로 표시하고 구현까지 없애겠다고 해요("This KEP takes the next step by formally deprecating the field and removing the implementation"). 계획은 네 단계로 나뉘어 있어요.</p>
+<div class="obsv-code"># KEP-5707 의 단계 (원문 표현 그대로 "tentative")
+Phase 1  Tentative version: 1.36      필드 deprecated, 쓰면 경고. kube-proxy 에 AllowServiceExternalIPs 게이트(default: true)
+Phase 2  tentatively in Kubernetes 1.40  게이트를 false 로. 관리자가 켜면 되살릴 수 있다
+Phase 3  tentatively in Kubernetes 1.43  게이트를 false 로 고정, kube-proxy 의 관련 코드 제거
+         "Do not remove any code from kube-apiserver or its unit tests"
+Phase 4  "After 3 releases since phase 3"  AllowServiceExternalIPs 게이트와 DenyServiceExternalIPs 어드미션 제거</div>
+<p>&rarr; 맨 앞에서 본 경고는 1단계에서 들어간 거예요(<a href="https://github.com/kubernetes/kubernetes/pull/137293">PR #137293</a>). 같은 단계에서 kube-proxy에 AllowServiceExternalIPs라는 기능 게이트(기능을 켜고 끄는 스위치)도 들어갔는데, v1.37.2에서는 기본값이 true예요. 이걸 끄면 kube-proxy는 externalIPs가 비어 있는 것으로 보고 규칙을 만들지 않아요. 경고에는 이 필드가 더는 동작하지 않는 클러스터도 있을 수 있다는 말이 나오는데, 게이트를 끈 클러스터가 바로 그런 경우예요. 필드에 주소를 적어도 규칙이 생기지 않으니까요.</p>
+<p>2단계부터는 KEP에도 "tentatively"라고 적힌 계획이라 버전이 바뀔 수 있어요. 계획대로 1.40에서 게이트의 기본값이 false가 되면, externalIPs를 적은 Service는 그대로 남아 있는데 kube-proxy의 규칙만 없어져서 그 주소로 보낸 요청이 파드로 가지 않게 돼요. 이때는 관리자가 게이트를 다시 켜서 되살릴 수 있지만, 3단계에서는 게이트를 false로 고정하고 kube-proxy의 관련 코드까지 지워요.</p>
+<p>externalIPs라는 API 필드가 언제 없어지는지는 KEP에 나오지 않아요. 제안(Proposal)의 첫 문장에는 필드도 없앤다고 적혀 있는데("a phased deprecation and removal of the <code style="font-family:Menlo,monospace;font-size:14px;">Service.spec.externalIPs</code> field and its implementation"), 네 단계 어디에도 필드를 지우는 작업은 없어요. 3단계에는 오히려 kube-apiserver의 코드를 지우지 말라고 적혀 있고, 4단계에서 지우는 건 게이트와 DenyServiceExternalIPs 어드미션이에요.</p>
+
+<h3>노드 주소와 포트를 바꿀 수 있다면 NodePort로 옮길 수 있어요</h3>
+<p>KEP의 이관 안내에서는 대신 쓸 방법으로 LoadBalancer Service, Gateway API, Ingress 컨트롤러를 꼽고, 새로 배포할 때는 Gateway API를 권해요. 밖에서 온 HTTP 요청을 어느 Service로 보낼지 호스트 이름이나 경로로 적어 두는 객체가 <a href="https://kubernetes.io/docs/concepts/services-networking/ingress/">Ingress</a>이고, 그 규칙대로 요청을 넘겨주는 프로그램이 Ingress 컨트롤러예요. <a href="https://kubernetes.io/docs/concepts/services-networking/gateway/">Gateway API</a>도 이런 라우팅 규칙을 객체로 적는 API인데, 쿠버네티스 문서에서는 Ingress 대신 이쪽을 쓰라고 권해요.</p>
+<p>우리 클러스터 같은 온프레미스에서 LoadBalancer를 쓰려면 IP를 나눠 줄 도구와 그 IP를 밖에 알릴 방법을 따로 갖춰야 하고, 둘 다 없으면 EXTERNAL-IP가 계속 pending으로 남아요(24편). KEP의 안내에는 없지만 우리 클러스터에서 가장 단순한 방법은 3절에서 본 NodePort예요. 이번에는 네 노드의 lima1 주소에서 같은 포트로 접속할 수 있었고 externalIPs를 따로 적을 필요도 없었어요. 대신 포트 번호가 기본으로 30000-32767 범위에서 정해지니까, 8001번으로 접속하던 클라이언트는 접속할 포트를 바꿔야 해요.</p>
+
+<div class="obsv-callout"><div class="obsv-ct">💡 externalIPs를 쓰는 Service를 옮길 때</div>
+&bull; 4절의 명령으로 externalIPs를 쓰는 Service부터 찾아보세요. 1.36부터 생성하거나 수정할 때 나오는 경고만 기다리면 기존 Service를 놓칠 수 있어요. kube-proxy가 규칙을 만드는지도 별도로 확인해야 해요. 계획대로 1.40에서 기본값이 바뀌면 게이트를 따로 켜지 않는 한 연결이 끊기니 그 전에 옮겨 두세요.<br>
+&bull; 클라이언트에 노드 IP와 포트를 그대로 알려 줘도 괜찮으면 NodePort를 골라요. 고정된 주소 하나가 필요하면 LoadBalancer를 쓰면서 그 주소를 알릴 방법도 함께 준비해요(24편). HTTP 요청을 Gateway API나 Ingress로 나눠 보내려면 해당 규칙을 처리할 컨트롤러가 필요해요. 외부에서 그 진입점까지 요청이 닿는지도 따로 확인하세요.<br>
+&bull; 새로 externalIPs를 쓰는 것부터 막으려면 DenyServiceExternalIPs를 켜세요. 이미 쓰던 값은 남아 있어요. KEP-5707의 4단계에서는 이 플러그인도 없앨 계획이에요.</div>
+
+<p><b>출처와 실험 자료</b><br>
+&middot; CVE-2020-8554: <a href="https://github.com/kubernetes/kubernetes/issues/97076">kubernetes/kubernetes#97076</a>, <a href="https://groups.google.com/g/kubernetes-security-announce/c/iZWsF9nbKE8">보안 공지</a><br>
+&middot; DenyServiceExternalIPs: <a href="https://github.com/kubernetes/kubernetes/pull/97395">PR #97395</a>(2021년 1월 28일 머지), <a href="https://github.com/kubernetes/enhancements/blob/master/keps/sig-network/2200-externalips-admission/kep.yaml">KEP-2200</a>, <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#denyserviceexternalips">Admission Controllers</a><br>
+&middot; deprecation: <a href="https://github.com/kubernetes/enhancements/blob/master/keps/sig-network/5707-deprecate-service-externalips/README.md">KEP-5707</a>, <a href="https://github.com/kubernetes/kubernetes/pull/137293">PR #137293</a>(2026년 3월 17일 머지), <a href="https://kubernetes.io/docs/concepts/services-networking/service/#external-ips">Service 문서의 External IPs</a><br>
+&middot; 경고를 넣은 커밋 80c6507cce(2026-02-14)는 v1.36.0에는 들어 있고 v1.35.0에는 없어요. v1.37.2 소스를 보면 headless Service(clusterIP가 None인 Service)와 ExternalName Service(파드 대신 DNS 이름을 가리키는 Service)에는 이 경고가 붙지 않아요<br>
+&middot; v1.37.2 소스: <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/api/service/warnings.go">warnings.go</a>, <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/registry/core/service/strategy.go">strategy.go</a>, <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/features/kube_features.go">kube_features.go</a>, <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/serviceport.go">serviceport.go</a>, <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/iptables/proxier.go">proxier.go</a><br>
+&middot; 실험 스크립트와 출력은 이 시리즈 저장소의 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/out">실습 스크립트와 실행 기록 모음</a>에 있어요. 1절의 라벨과 EndpointSlice, Mac에서 보낸 요청, 4절의 마스터 규칙은 <code style="font-family:Menlo,monospace;font-size:14px;">78-label-service-ip</code>, 2절은 <code style="font-family:Menlo,monospace;font-size:14px;">78-imperative-run-expose</code>, 3절의 IPAddress·NodePort·Mac 경로와 4절의 203.0.113.10은 <code style="font-family:Menlo,monospace;font-size:14px;">78-externalip-anyaddr</code>, 노드의 iptables 버전은 <code style="font-family:Menlo,monospace;font-size:14px;">78-iptables-backend</code>에 있어요(.sh/.txt). 소스와 원문 발췌는 <code style="font-family:Menlo,monospace;font-size:14px;">78-k8s-v1.37.2-proxier-excerpts.txt</code>, <code style="font-family:Menlo,monospace;font-size:14px;">78-k8s-v1.37.2-externalips-warning.txt</code>, <code style="font-family:Menlo,monospace;font-size:14px;">78-externalips-background-excerpts.txt</code>에 있어요<br>
+&middot; 4절의 마스터 규칙 출력에 nft와 iptables가 1줄씩 나왔는데, 규칙이 두 개 있는 게 아니라 같은 규칙이 두 도구에서 모두 조회된 것 같아요. 네 노드의 iptables가 모두 nftables 위에서 도는 버전(<code style="font-family:Menlo,monospace;font-size:14px;">iptables v1.8.10 (nf_tables)</code>)이거든요</p>
+
+<div class="obsv-summary">
+<div class="obsv-st2">✍️ 오늘의 요약</div>
+<p>파드 IP로는 닿는데 Service로 접속이 안 되면 EndpointSlice에 그 IP가 있는지부터 보세요. myweb1의 라벨을 app=other로 바꾸자 목록에서 주소가 빠졌고 마스터에서 ClusterIP로 보낸 요청은 0ms 만에 실패했어요. YAML 없이 만들 때도 같은 조건으로 파드를 골라요. kubectl run이 붙인 run=myweb2 라벨을 expose가 셀렉터에 넣었어요.</p>
+<p>이 클러스터에서 파드 IP는 Calico IPAM이 10.244.0.0/16에서 골라 파드의 eth0에 붙였어요. ClusterIP는 API 서버가 10.96.0.0/12에서 골라 IPAddress에 기록했고 노드에서는 kube-proxy의 규칙으로 파드에 연결됐어요. 네 노드에서는 myweb2의 파드 IP와 Service의 ClusterIP로 모두 접속할 수 있었어요. Mac에서 경로를 따로 조회해 보니 web의 파드 IP와 ext-demo의 ClusterIP로는 en0을, worker3의 lima1 주소로는 bridge100을 썼어요.</p>
+<p style="margin-bottom:0;">Mac에서 worker3의 8001번으로 접속할 수 있었던 건 그 주소까지 가는 경로가 있었고 externalIPs에 적은 IP와 Service에 지정한 TCP 포트가 모두 맞았기 때문이에요. 반면 문서용 주소 203.0.113.10은 어느 노드에도 붙어 있지 않았는데 클러스터 안에서 그 주소의 8001번으로 보낸 요청에 nginx가 응답했어요.</p>
+<p>이렇게 다른 서버로 가는 요청까지 가로챌 수 있다는 취약점이 2020년에 CVE-2020-8554로 공개됐어요. 새로 주소를 추가하지 못하게 막는 DenyServiceExternalIPs는 기본으로 꺼져 있었고 1.36부터는 externalIPs를 쓰면 경고가 나왔어요. 계획대로라면 1.40부터 kube-proxy는 기본 설정에서 이 규칙을 만들지 않아요. 외부에서 접속할 주소가 필요하다면 노드 주소와 포트를 그대로 쓸 수 있는지부터 살펴보세요. 이번 실습에서는 NodePort로 네 노드에 모두 접속했고, 별도 주소가 필요하면 LoadBalancer를 검토할 수 있어요.</p>
+</div>
+</div>

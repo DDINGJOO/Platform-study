@@ -1,0 +1,559 @@
+<!-- ============================================================
+  k8s 스터디 38편: etcd는 데이터를 어떻게 쌓고 왜 지워도 파일이 줄지 않을까
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: etcd 3.7.0에서 쓰는 공간은 2.7MB인데 파일은 왜 34.7MB나 될까요? 파드를 지운 뒤에도 파일에 남는 빈자리가 어디서 생기는지, 조각 모음을 하면 얼마나 줄어드는지 살펴봤어요. -->
+<!-- tags: etcd MVCC, bbolt, B+트리, etcd 컴팩션, etcd defrag, required revision has been compacted, dbSizeInUse -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 그림 2: 점이 색인에서 찾은 리비전을 들고 디스크로 내려간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s38a-dot { animation: k8s38a-dot var(--fm-t) linear infinite; }
+}
+@keyframes k8s38a-dot { 0%, 18% { transform: translate(453px, 133px); opacity: 0; } 19% { transform: translate(453px, 133px); opacity: 1; } 24% { transform: translate(469px, 192px); opacity: 1; } 26% { transform: translate(466px, 222px); opacity: 1; } 29% { transform: translate(470px, 248px); opacity: 1; } 31%, 100% { transform: translate(470px, 248px); opacity: 0; } }
+/* 그림 6: 차례가 오면 지난 차례까지 지우고, 다음 차례까지 이력이 자란다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s38b-cut1 { animation: k8s38b-cut1 var(--fm-t) linear infinite; }
+  .k8s38b-was1 { animation: k8s38b-was1 var(--fm-t) linear infinite; }
+  .k8s38b-veil { transform-box: fill-box; transform-origin: right center; animation: k8s38b-veil var(--fm-t) linear infinite; }
+  .k8s38b-now { animation: k8s38b-now var(--fm-t) linear infinite; }
+  .k8s38b-cut2 { animation: k8s38b-cut2 var(--fm-t) linear infinite; }
+  .k8s38b-was2 { animation: k8s38b-was2 var(--fm-t) linear infinite; }
+}
+@keyframes k8s38b-cut1 { 0%, 6% { opacity: 0; } 8%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s38b-was1 { 0%, 8% { opacity: 1; } 12%, 97% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes k8s38b-veil { 0%, 18% { transform: scaleX(1); opacity: 1; } 31% { transform: scaleX(.048); opacity: 1; } 32% { transform: scaleX(0); opacity: 1; } 33%, 96% { transform: scaleX(0); opacity: 0; } 96.1% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(1); opacity: 1; } }
+@keyframes k8s38b-now { 0%, 16% { transform: translateX(0); opacity: 0; } 18% { transform: translateX(0); opacity: 1; } 31% { transform: translateX(160px); opacity: 1; } 34%, 100% { transform: translateX(160px); opacity: 0; } }
+@keyframes k8s38b-cut2 { 0%, 41% { opacity: 0; } 43%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s38b-was2 { 0%, 43% { opacity: 1; } 47%, 97% { opacity: 0; } 100% { opacity: 1; } }
+/* 그림 7: 리비전 순서로 쓰이고, 컴팩션 선이 놓이면 지워질 버전이 빈 동그라미가 된다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s38c-veil { opacity: .84; transform-box: fill-box; transform-origin: right center; animation: k8s38c-veil var(--fm-t) linear infinite; }
+  .k8s38c-cut1 { animation: k8s38c-cut1 var(--fm-t) linear infinite; }
+  .k8s38c-was1 { animation: k8s38c-was1 var(--fm-t) linear infinite; }
+  .k8s38c-cut2 { animation: k8s38c-cut2 var(--fm-t) linear infinite; }
+  .k8s38c-was2 { animation: k8s38c-was2 var(--fm-t) linear infinite; }
+  .k8s38c-tomb { animation: k8s38c-tomb var(--fm-t) linear infinite; }
+}
+@keyframes k8s38c-veil { 0% { transform: scaleX(1); opacity: .84; } 15% { transform: scaleX(0); opacity: .84; } 16%, 96% { transform: scaleX(0); opacity: 0; } 96.1% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(1); opacity: .84; } }
+@keyframes k8s38c-cut1 { 0%, 26% { opacity: 0; } 28%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s38c-was1 { 0%, 28% { opacity: 1; } 32%, 97% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes k8s38c-cut2 { 0%, 40% { opacity: 0; } 42%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes k8s38c-was2 { 0%, 42% { opacity: 1; } 46%, 97% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes k8s38c-tomb { 0%, 42% { opacity: 0; } 46%, 97% { opacity: 1; } 100% { opacity: 0; } }
+/* 그림 9: 쓰는 페이지 세 칸의 사본이 함께 새 파일로 내려간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s38d-p1 { animation: k8s38d-p1 var(--fm-t) linear infinite; }
+  .k8s38d-p2 { animation: k8s38d-p2 var(--fm-t) linear infinite; }
+  .k8s38d-p3 { animation: k8s38d-p3 var(--fm-t) linear infinite; }
+}
+@keyframes k8s38d-p1 { 0%, 25% { transform: translate(18.4px, -178px); opacity: 0; } 26% { transform: translate(18.4px, -178px); opacity: 1; } 37% { transform: translate(0, 0); opacity: 1; } 39%, 100% { transform: translate(0, 0); opacity: 0; } }
+@keyframes k8s38d-p2 { 0%, 25% { transform: translate(143.9px, -178px); opacity: 0; } 26% { transform: translate(143.9px, -178px); opacity: 1; } 37% { transform: translate(0, 0); opacity: 1; } 39%, 100% { transform: translate(0, 0); opacity: 0; } }
+@keyframes k8s38d-p3 { 0%, 25% { transform: translate(269.5px, -178px); opacity: 0; } 26% { transform: translate(269.5px, -178px); opacity: 1; } 37% { transform: translate(0, 0); opacity: 1; } 39%, 100% { transform: translate(0, 0); opacity: 0; } }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 38편</div>
+  33편. API 서버의 어드미션은 요청을 어떻게 고치고 거절할까<br>
+  34편. 파드 IP는 언제 반납되고 노드가 죽으면 왜 남을까<br>
+  35편. 쿠버네티스 구성 요소들은 누가 누구에게 어떤 프로토콜로 연결할까<br>
+  36편. API 서버는 왜 파드로 떠 있고 매니페스트 플래그는 각각 무엇을 정할까<br>
+  37편. 마스터 노드에도 일반 파드를 올릴 수 있을까, taint와 toleration<br>
+  <b>38편. etcd는 데이터를 어떻게 쌓고 왜 지워도 파일이 줄지 않을까</b> &larr; 지금 이 글
+</div>
+
+<p>쿠버네티스에서 파드를 지우면 그 파드의 정보를 저장하던 etcd 파일도 작아질까요? 19시 38분에 마스터에서 <code>/var/lib/etcd/member/snap/db</code>를 열어 보니 파일 크기는 34,672,640바이트(약 34.7MB)였어요. 그런데 etcd 관리 도구로 <code>etcdctl endpoint status</code>를 실행하니 데이터베이스 크기(dbSize)는 21.8MB, 실제로 쓰는 공간(dbSizeInUse)은 2.7MB라고 나와요. 파일을 같은 크기로 나눈 단위를 페이지라고 하는데, 21.8MB 가운데 88%가 빈 페이지였죠.</p>
+<p>20시 20분에도 파일은 34.7MB 그대로였어요. dbSize는 여전히 21.8MB였고 그중 2.9MB를 쓰고 있었는데, 남은 데이터를 새 파일에 옮겨 담는 조각 모음(<code>etcdctl defrag</code>)을 한 번 하니 약 21ms 만에 파일이 4.2MB로 줄었어요. dbSize도 2.7MB로 줄었고요.</p>
+<p>etcd에서는 여러 작업을 한꺼번에 처리하는 단위를 트랜잭션이라고 해요. 키와 값을 바꾸는 트랜잭션이 끝날 때마다 번호가 1씩 올라가요. 이 번호를 리비전이라고 하는데 조각 모음 전후 모두 138928이었어요. 키를 하나도 지우지 않고 어떻게 약 30MB를 줄였을까요? 빈 페이지를 다 더해도 그만큼은 안 돼요.</p>
+<p><a href="https://dding-shark.tistory.com/761">37편</a>에서 마스터에 일반 파드를 올릴 수 있는지 살펴봤어요. 이번에는 마스터에서 쿠버네티스의 상태를 키와 값으로 저장하는 etcd를 열어 볼게요. 22편에서는 etcd의 키 이름과 저장 형식을 살펴보고 비밀번호 같은 민감한 정보를 담는 Secret이 어떻게 저장됐는지도 확인했어요.</p>
+<p>쿠버네티스 구성 요소를 하나씩 공부하던 날엔 이런 메모를 남겼어요. "etcd &gt; 비트리 구조래" 같은 키의 값을 여러 번 바꾸면 그 트리에 뭐가 남는지부터 볼게요.</p>
+<p>실습에는 Lima 가상 머신 4대에 kubeadm v1.37.2로 만든 클러스터를 썼어요(21편). 마스터에 etcd 3.7.0이 하나만 떠 있어요. 이렇게 클러스터에 참여하는 etcd 하나를 멤버라고 해요. <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study/out">실습 스크립트와 출력 기록</a>에서 파일 이름이 38로 시작하는 자료를 보면 돼요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; etcd는 디스크와 메모리에 데이터를 어떤 모양으로 둘까?<br>
+&middot; 값을 바꾸면 덮어쓸까? 파드 하나를 만들고 지우는 동안 그 파드의 키에는 값이 몇 번이나 새로 적힐까?<br>
+&middot; 옛 값은 언제까지 읽을 수 있고, 누가 지울까?<br>
+&middot; 지운 자리는 어디에 남고, 파일은 언제 줄어들까?<br>
+&middot; 클러스터를 관리하는 구성 요소(컨트롤 플레인) 중에서 디스크에 상태를 남기는 건 정말 etcd뿐일까?</p>
+
+<h2>1. 메모리의 B트리 색인에서 리비전을 찾고 디스크의 B+트리에서 값을 꺼내요</h2>
+
+<p>파일 크기와 etcd가 쓰는 공간을 따로 재 볼게요. 마스터에서 <code>sudo stat -c '%s' /var/lib/etcd/member/snap/db</code>로 파일 크기를 바이트 단위로 읽어요. 쿠버네티스에서는 파드 같은 리소스를 네임스페이스라는 단위로 나눠 관리해요. 이 클러스터에서는 <code>kube-system</code> 네임스페이스의 <code>etcd-k8s-master</code> 파드에서 <code>etcdctl endpoint status -w json</code>을 실행하고 출력의 <code>Status</code> 아래에서 <code>dbSize</code>와 <code>dbSizeInUse</code>를 찾아요.</p>
+<p>실습할 때는 Mac에서 <code>./lab</code>이 있는 실습 저장소 루트를 기준으로 마스터에 접속하거나 <code>kubectl exec</code>로 파드 안에서 명령을 실행했어요. 여기서 쓰는 <code>etcdctl</code> 명령에는 실습 스크립트의 <code>E</code> 배열처럼 접속 주소(<code>https://127.0.0.1:2379</code>)와 인증서 옵션(<code>--cacert</code>, <code>--cert</code>, <code>--key</code>)을 붙여야 해요. 파드 안에서 이 인증서와 키를 읽을 권한도 필요해요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/38/01-etcd-files.png" alt="38-etcd-btree.sh 실행 화면 앞부분. 2026-11-14 19:38:28 마스터의 /var/lib/etcd/member/snap/db 파일은 -rw------- root 34672640바이트, member/wal에는 0000000000000000-0000000000000000.wal, 0000000000000001-00000000000139eb.wal, 0000000000000002-0000000000021843.wal로 WAL 파일 3개. endpoint status는 revision 134255, raftIndex 185113, dbSize 21.8MB, dbSizeInUse 2.7MB, 빈 페이지 88%" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 1. 데이터는 member/snap/db 파일 하나에 들어 있고 WAL 파일은 세 개가 따로 있었어요. dbSize 21.8MB 가운데 실제로 쓰는 공간은 2.7MB였어요.</div>
+
+<p>세 개의 <code>member/wal/*.wal</code> 파일에는 최근 변경 내역이 들어 있어요. 여러 멤버는 Raft(48편)라는 알고리즘으로 변경 순서에 합의해요. 변경 내용을 데이터베이스에 반영하기 전에 이 로그에 먼저 적어 두기 때문에 WAL(write-ahead log)이라고 불러요. 변경을 적용한 결과는 <code>member/snap/db</code>에 저장해요. <a href="https://etcd.io/docs/v3.7/learning/persistent-storage-files/">etcd의 저장 파일 설명</a>을 보면 이 db 파일 안에서 데이터를 어떻게 정리하는지 알 수 있어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: bbolt</div>
+  Go로 만든 키·값 저장 라이브러리인데, etcd는 이걸로 데이터를 파일에 저장해요. 따로 서버로 뜨지 않고 etcd 프로세스 안에서 돌면서 데이터베이스 하나를 파일 하나에 담아요. 파일 안은 페이지로 나눠서 B+트리로 정리해요. etcd 3.7.0에 들어 있는 버전은 v1.5.0이에요(etcd 저장소의 server/go.mod).
+</div>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: B트리와 B+트리</div>
+  둘 다 키를 정렬해 두고, 노드 하나에 키를 여러 개 담아서 몇 단계만 내려가면 원하는 키를 찾을 수 있게 만든 트리예요. 그중 B+트리는 값을 맨 아래 잎(leaf) 노드에만 두고, 위쪽 노드에는 내려갈 곳을 고르는 데 쓰는 키만 둬요. 그래서 키를 범위로 읽기에 좋고, 디스크를 페이지 단위로 읽고 쓰는 저장소에서 많이 쓰여요.
+</div>
+<p>그런데 이 B+트리의 키는 <code style="font-family:Menlo,monospace;font-size:14px;">/registry/deployments/default/myweb</code> 같은 이름이 아니에요. etcd는 데이터를 B+트리("persistent b+tree")에 키·값 쌍으로 저장하면서 (major, sub, type) 세 칸짜리 리비전을 키로 써요(etcd 문서의 <a href="https://etcd.io/docs/v3.7/learning/data_model/">데이터 모델</a>). 앞에서 본 138928이 major예요. 한 트랜잭션에서 키를 여러 개 바꿔도 major는 한 번만 올라가고, 각 키의 변경 기록은 sub로 구분해요. type은 기록의 종류를 나타내려고 리비전 끝에 붙이는 표시예요. 키를 지운 기록에는 t를 붙여요. v3.7.0 소스 <a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/revision.go">revision.go</a>에서는 major를 main이라고 부르는데, 그림 2에서도 이 이름을 따라 리비전을 main.sub로 적었어요.</p>
+<p>bbolt 파일은 다시 버킷으로 나뉘는데, key라는 버킷에는 리비전을 키로 해서 KeyValue가 하나씩 들어 있어요(저장 파일 설명의 버킷 표). KeyValue는 키 이름과 실제 값에 버전 정보까지 묶은 기록이에요. 버전 정보로 들어가는 create_revision, mod_revision, version은 2절에서 하나씩 볼게요.</p>
+<p>그렇다면 키 이름만 아는 상태에서 어떻게 값을 찾을까요? etcd는 메모리에 B트리 색인("secondary in-memory btree index")을 두고 키 이름마다 그 키를 고친 리비전을 순서대로 적어 둬요. 키 이름도 정렬해 두니 범위를 정해 여러 키를 한꺼번에 찾기 좋아요. 특정 시점의 값을 읽으려면 그때 해당 키가 있었는지 확인하고, 요청한 번호를 넘지 않는 마지막 리비전을 골라요(<a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/key_index.go">key_index.go</a>). 그 번호로 디스크의 B+트리를 찾아가면 당시의 값을 읽을 수 있어요.</p>
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 450" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="키 이름으로 메모리의 B트리 색인에서 리비전을 먼저 찾고, 그 리비전을 키로 써서 디스크의 B+트리에서 값을 꺼내는 순서">
+<defs><marker id="k38aarr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="350" y="28" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34" text-anchor="middle">etcd가 키 하나를 읽는 길: 이름 → 리비전 → 값</text>
+<text x="350" y="52" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">리비전은 main.sub로 적었어요 (sub는 한 트랜잭션 안에서 키별 변경 기록을 구분해요)</text>
+<path d="M28 66 C 241 64.6, 453 65.6, 672 66.8 C 671.0 106, 672.1 147, 670.6 188 C 453 188.1, 241 190.2, 28.9 188.5 C 29.2 147, 29.5 106, 28 66 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M28 256 C 241 254.2, 453 255.9, 672 256.6 C 671.9 302, 673.9 348, 672.1 396 C 453 396.8, 241 395.3, 28.0 394.9 C 30.4 348, 28.2 302, 28 256 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<g class="fm-1">
+<path d="M43.0 109.0 C 129.8 109.2, 219.2 108.9, 306.0 109.4 C 305.3 116.3, 306.3 123.7, 305.8 131.0 C 219.2 131.2, 129.8 130.5, 42.8 130.7 C 42.7 123.7, 43.4 116.3, 43.0 109.0 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="456" y="211" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5" text-anchor="end">① 이름으로 리비전을 찾고</text>
+</g>
+<g class="fm-3">
+<path d="M418.0 109.0 C 440.8 109.0, 464.2 109.7, 487.0 109.1 C 486.6 116.3, 487.2 123.7, 487.0 131.0 C 464.2 130.4, 440.8 131.0, 417.4 130.8 C 418.1 123.7, 418.3 116.3, 418.0 109.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="488" y="223" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">최신 값의 리비전은 134309.0이에요</text>
+</g>
+<g class="fm-4">
+<path d="M470 192 C 465 210, 465 232, 470 250" fill="none" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" marker-end="url(#k38aarr1)"/>
+</g>
+<g class="fm-5">
+<path d="M43.0 321.0 C 210.0 321.7, 382.0 321.2, 549.0 320.2 C 549.0 328.3, 548.6 335.7, 549.3 343.0 C 382.0 343.6, 210.0 342.3, 43.3 342.8 C 42.5 335.7, 42.9 328.3, 43.0 321.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="456" y="234" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="end">② 그 리비전으로 값을 꺼내요</text>
+</g>
+<circle class="fm-mo k8s38a-dot" r="7" fill="#b3502f"/>
+<text x="48" y="94" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#4a7fb5" text-anchor="start">메모리: 키 색인 (B트리)</text>
+<text x="652" y="94" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="end">키 이름 순서로 정렬 · 값은 리비전 목록</text>
+<text x="48" y="124" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">/registry/deployments/default/myweb</text>
+<text x="316" y="124" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">→</text>
+<text x="336" y="124" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">… 134283.0,</text>
+<text x="424" y="124" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">134309.0</text>
+<text x="48" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">/registry/pods/default/nginx</text>
+<text x="316" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">→</text>
+<text x="336" y="148" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">141902.0 … 141930.0, 141931.0t</text>
+<text x="48" y="172" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">/registry/…</text>
+<text x="316" y="172" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">→</text>
+<text x="336" y="172" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="start">…</text>
+<text x="48" y="284" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="start">디스크: member/snap/db (bbolt B+트리)의 key 버킷</text>
+<text x="652" y="284" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="end">리비전 순서로 정렬 · 일부만 적었어요</text>
+<text x="48" y="313" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">134283.0</text>
+<text x="119" y="313" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">→</text>
+<text x="134" y="313" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">{key: …/deployments/default/myweb, version: 123, value 2156바이트}</text>
+<text x="48" y="336" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">134309.0</text>
+<text x="119" y="336" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">→</text>
+<text x="134" y="336" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">{key: …/deployments/default/myweb, version: 127, value …}</text>
+<text x="48" y="359" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">141902.0</text>
+<text x="119" y="359" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">→</text>
+<text x="134" y="359" font-family="Menlo, monospace" font-size="12" fill="#3d3a34" text-anchor="start">{key: …/pods/default/nginx, version: 1, value …}</text>
+<text x="48" y="382" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="start">141931.0t</text>
+<text x="119" y="382" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="start">→</text>
+<text x="134" y="382" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="start">{key: …/pods/default/nginx} 지운 표시</text>
+<g class="fm-7">
+<text x="350" y="430" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">디스크의 키는 이름이 아니라 리비전이라, 고칠 때마다 KeyValue가 한 줄씩 더 쌓여요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 메모리 색인에서 키 이름으로 리비전을 찾고, 디스크의 B+트리에서 그 리비전을 키로 KeyValue를 찾아요. 그림에 나온 리비전은 2절 실습에서 확인한 번호예요. 19시 38분에 확인한 myweb 기록과 20시 49분에 확인한 nginx 기록을 한 그림에 모았어요. etcd에서 오래된 변경 이력을 정리하는 작업을 컴팩션이라고 해요(3절). nginx를 만들 때쯤에는 컴팩션으로 리비전 134283의 기록이 이미 지워졌을 거예요.</div>
+<p>그러니까 "비트리 구조"라는 메모는 디스크에도 메모리에도 맞는 말이었어요. 디스크의 db 파일은 bbolt의 B+트리이고, 메모리의 색인은 B트리예요(v3.7.0 소스 <a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/index.go">index.go</a>의 treeIndex가 btree.BTree를 써요). <span class="obsv-mark">디스크에서는 키 이름이 아니라 리비전이 키라서, 같은 키를 고쳐도 옛 값을 덮어쓰지 않고 새 KeyValue를 한 줄씩 더 쌓아요.</span></p>
+
+<h2>2. 파드 하나를 만들고 지웠는데 같은 키에 12줄이 쌓였어요</h2>
+
+<p>먼저 파드 수를 관리하는 Deployment인 myweb으로 이전 값이 남는지 확인했어요. 실습 클러스터의 default 네임스페이스에 myweb이 있고 원하는 파드 수(<code>replicas</code>)가 5인 상태에서 시작해요. <code>kubectl scale deploy myweb --replicas=6</code>으로 한 개를 늘렸다가 같은 명령에 <code>--replicas=5</code>를 줘서 되돌렸어요.</p>
+<p>파드 수를 바꾸기 전에 한 번, 그다음엔 바꿀 때마다 2초씩 기다렸다가 <code>etcdctl get /registry/deployments/default/myweb -w json</code>으로 키를 읽어요. 6개일 때 <code>kvs</code>에 나온 마지막 변경 번호(<code>mod_revision</code>)를 적어 두세요. 5개로 되돌린 다음 같은 조회 명령에 <code>--rev</code>로 이 번호를 주면 그때의 값을 다시 읽을 수 있어요. 현재 클러스터의 번호인 <code>header.revision</code>과 구분하세요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/38/02-mvcc-myweb.png" alt="38-etcd-btree.sh 실행 화면 3절. myweb Deployment 키는 create_revision 89896, mod_revision 121680, version 118, 클러스터 현재 revision 134257. kubectl scale deploy myweb --replicas=6 뒤 mod_revision 134283 version 123, revision 134286. --replicas=5 뒤 mod_revision 134309 version 127, revision 134312. 같은 키를 --rev=134283으로 읽으면 mod_revision 134283 version 123 값 길이 2156바이트. kubectl로 보면 지금 replicas=5" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 3. create_revision은 그대로인데 version은 118, 123, 127로 올랐어요. 6으로 바꾼 직후의 값도 그때의 리비전을 주면 읽혔어요.</div>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: version과 리비전, 지운 표시(tombstone)</div>
+  version은 그 키에 값을 몇 번 적었는지 센 숫자예요. 키를 고칠 때마다 1씩 오르고 키를 지우면 0으로 돌아가요(<a href="https://etcd.io/docs/v3.7/learning/api/">etcd API 문서</a>). 리비전은 etcd 전체가 함께 쓰는 번호 하나라서 다른 키가 바뀌어도 올라가고, 한 키의 리비전만 모아 보면 띄엄띄엄 이어져요. 키를 지우면 삭제 표시(tombstone)가 남고 그 키의 한 세대(generation)가 끝나요. 같은 이름으로 키를 다시 만들면 새 세대는 version 1부터 시작해요(데이터 모델 문서). create_revision은 그 세대가 시작된 리비전, mod_revision은 마지막으로 고친 리비전이에요.
+</div>
+<p>세 번 다 create_revision이 89896이니 처음 만든 키를 계속 고친 거예요. 처음에 1이던 version이 마지막에는 127이었으니 그동안 126번 바뀌었네요. 제가 파드 수를 바꾼 건 두 번인데 첫 번째 변경 전후로 118에서 123으로 다섯 번, 두 번째에는 127까지 네 번 올랐어요. 나머지는 Deployment 컨트롤러가 현재 상태(status)를 여러 번 갱신한 것으로 보여요. 22편에서 비교해 보니 이 키의 mod_revision과 kubectl로 본 객체의 버전 번호(resourceVersion)가 같았어요.</p>
+<p>그림 3에서 눈여겨볼 곳은 마지막 두 줄이에요. 지금 replicas는 5인데 <code style="font-family:Menlo,monospace;font-size:14px;">--rev=134283</code>을 주고 읽으니 6으로 바꾼 직후의 리비전에 저장된 2156바이트짜리 값이 나왔어요. kubectl get으로는 지금 값만 보이지만 etcd에는 그 앞의 값도 남아 있었어요. etcd는 값을 제자리에서 고치지 않고 늘 새로 만들거든요(데이터 모델 문서). 이렇게 옛 값도 한동안 남겨 두는 방식을 MVCC(다중 버전 동시성 제어)라고 해요(22편).</p>
+<p>같은 문서에는 리비전마다 이전 리비전과 달라진 것(delta)만 담긴다는 문장도 있는데, 객체에서 바뀐 필드만 저장한다는 얘기는 아니에요. 그 리비전에서 바뀐 키만 담되, 키마다 값 전체가 들어가요. v3.7.0 소스 <a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/kvstore_txn.go">kvstore_txn.go</a>의 put 함수를 보면 키 이름과 값, 버전 정보를 담은 KeyValue를 통째로 직렬화해서 새 리비전을 키로 저장해요. <span class="obsv-mark">replicas 한 칸만 바꿔도 Deployment 객체 전체(이번에는 약 2KB)가 한 줄 더 쌓여요.</span></p>
+<p>이번에는 파드 하나를 만들었다 지울 때까지 몇 번이나 값이 바뀌는지 세어 봤어요. default에 nginx라는 파드가 없는 상태에서 먼저 <code>etcdctl watch /registry/pods/default/nginx -w json</code>으로 이 키에 생기는 변경을 계속 받아요. 다른 터미널에서 <code>kubectl run nginx --image=nginx:1.25.1-alpine --restart=Never</code>로 파드를 만들어요. <code>kubectl wait --for=condition=Ready pod/nginx --timeout=60s</code>로 파드가 요청을 받을 준비를 마쳤는지 확인한 뒤 <code>kubectl get pod nginx -o yaml</code>에서 <code>metadata.resourceVersion</code>을 적어 둬요. 그다음 <code>kubectl delete pod nginx</code>로 파드를 지워요.</p>
+<p>그림 4처럼 변경 횟수를 세려면 <code>38-etcd-watch-registry.sh</code>에서 watch 출력을 읽는 부분을 보세요. JSON 한 줄에 이벤트가 여러 개 들어올 수 있어서 <code>Events</code> 배열의 항목을 하나씩 세요. <code>type</code>이 없거나 0이면 값을 쓴 기록(PUT), 1이면 지운 기록(DELETE)이에요. 문자열로 나오면 PUT과 DELETE를 그대로 읽으면 돼요. 스크립트는 25초가 지나면 watch를 끝내니 마지막 DELETE까지 받았는지 확인하세요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/38/03-pod-key-puts.png" alt="38-etcd-watch-registry.sh 실행 화면 1절. kubectl run nginx 뒤 Ready k8s-worker3 10.244.100.206 rv=141913, etcdctl get --keys-only로 /registry/pods/default/nginx 확인, kubectl delete pod nginx. etcd watch로 본 /registry/pods/default/nginx는 PUT mod_revision 141902 version 1, 141903 v2, 141905 v3, 141908 v4, 141910 v5, 141913 v6, 141919 v7, 141921 v8, 141922 v9, 141926 v10, 141930 v11로 PUT 11번, 그리고 DELETE mod_revision 141931" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 4. 파드 하나를 만들고 지우는 동안 같은 키에 PUT이 11번, DELETE가 1번 기록됐어요.</div>
+<p><code style="font-family:Menlo,monospace;font-size:14px;">/registry/pods/default/nginx</code> 키에 PUT이 11번, DELETE가 1번 들어왔고, 그사이 다른 키가 바뀐 횟수는 세지 않았어요. Ready를 확인한 뒤 파드를 조회했을 때 resourceVersion은 141913이었어요. 여섯 번째 PUT의 mod_revision과 같았고, 그 뒤로 PUT 다섯 번과 DELETE 한 번이 더 찍혔어요. 이 기록만으로는 어느 PUT에서 처음 Ready가 됐는지, 각 PUT을 누가 썼는지 알 수 없어요. 다만 파드를 만들 때, 노드를 정할 때(바인딩, 41편), kubelet이 상태를 갱신할 때, 삭제 표시(deletionTimestamp)를 달 때, 종료 상태를 적을 때 모두 이 키 하나에 값을 새로 적어요.</p>
+<p>그림 2의 아래 칸으로 치면 이 파드 하나 때문에 bbolt의 key 버킷에 12줄이 생겼어요. 11줄에는 그때그때의 파드 객체 전체가 KeyValue로 들어 있고, 마지막 한 줄은 지운 표시예요. 메모리 색인에는 141902부터 141931까지가 세대 하나로 묶여 있어요. 파드는 사라졌어도 이 줄들은 컴팩션(compaction)으로 옛 리비전을 지우기 전까지 그대로 남아요.</p>
+
+<h2>3. API 서버가 5분마다 컴팩션을 요청해도 최근 이력은 남아요</h2>
+
+<p>변경 기록을 이렇게 한 줄씩 쌓기만 하면 파일이 끝없이 커지니까 언젠가는 오래된 기록을 지워야 해요. 실제로 지워졌는지 보려고 22편 실험 때(15시 17분)의 리비전 103241로 myweb 키를 읽어 봤어요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/38/04-compacted.png" alt="38-etcd-btree.sh 실행 화면 4절. 22편 실험 때의 리비전 103241로 읽으면 etcd-client 경고 줄에 rpc error code = OutOfRange desc = etcdserver: mvcc: required revision has been compacted, 이어서 Error: etcdserver: mvcc: required revision has been compacted. 바로 직전 리비전 134283은 아직 읽혔다" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 5. 4시간 넘게 지난 리비전을 읽으려 하니 required revision has been compacted라는 오류가 났어요. 몇 초 전 리비전은 읽혔고요.</div>
+<p>19시 38분에 myweb 키를 조회해 보니 몇 초 전에 기록된 리비전 134283의 값은 읽을 수 있었어요. 15시 17분에 확인한 리비전 103241은 이미 컴팩션 범위에 들어가서 그때의 값을 읽을 수 없었어요. <a href="https://etcd.io/docs/v3.7/op-guide/maintenance/">유지보수 문서</a>에도 같은 오류가 나와요. 직접 비교할 때는 103241 대신 자기 클러스터에서 미리 기록해 둔 옛 리비전을 써야 해요.</p>
+<p>이 클러스터에서 컴팩션을 요청하는 쪽은 API 서버예요. etcd와 API 서버 파드의 실행 설정을 담은 파일(매니페스트)을 보면 그 이유를 알 수 있어요. etcd에도 스스로 컴팩션하게 하는 <code style="font-family:Menlo,monospace;font-size:14px;">--auto-compaction-retention</code> 플래그가 있지만, 기본값 0은 자동 컴팩션을 끈다는 뜻이고(<a href="https://etcd.io/docs/v3.7/op-guide/configuration/">etcd 설정 문서</a>) etcd 매니페스트에는 이 플래그가 따로 적혀 있지 않았어요. 대신 kube-apiserver가 <code style="font-family:Menlo,monospace;font-size:14px;">--etcd-compaction-interval</code>(기본 5m0s, 22편)로 정한 간격마다 컴팩션을 요청해요. 이 값도 API 서버 매니페스트에 따로 없으니 기본값인 5분이에요. v1.37.2 소스 <a href="https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/storage/etcd3/compact.go">compact.go</a>의 주석과 코드를 따라가 보면 순서는 이래요.</p>
+<p>&middot; API 서버는 5분마다 etcd에 트랜잭션을 하나 보내서 compact_rev_key라는 특별한 키의 version을 확인해요. 자기가 기억하는 값과 같으면 지난 차례에 봐 둔 리비전을 이 키에 적고, 그 리비전까지 컴팩션해요.<br>
+&middot; version이 다르면 다른 API 서버가 먼저 키를 갱신한 거예요. 이때는 새 version을 기억해 두고 5분 뒤에 다시 시도해요. 키가 바뀌었다는 사실만으로는 컴팩션이 끝났는지 알 수 없어요.<br>
+&middot; 이 설정대로 요청과 컴팩션이 정상적으로 이어지면 5분 전에 본 리비전까지만 정리해요. 그래서 최근 5분의 이력이 남고 다음 차례 직전에는 10분 가까이 쌓여요. 평소에는 5분 간격이지만 한 API 서버가 멈춰 다른 서버가 다음 차례를 맡으면 간격이 5분보다 길어져 10분 가까이 걸릴 수 있어요.</p>
+<p>우리 클러스터처럼 API 서버가 한 대일 때 이력이 얼마나 남는지 시간 순서로 그려 봤어요.</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 352" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="API 서버가 5분마다 지난 차례에 봐 둔 리비전까지만 컴팩션해서, 남는 이력이 5분치에서 10분 가까이까지 쌓였다가 다시 5분치로 줄어드는 모습">
+<defs></defs>
+<text x="350" y="28" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#3d3a34" text-anchor="middle">5분마다 도는 컴팩션과 etcd에 남는 이력</text>
+<path d="M176 72 C 336 71, 496 73, 656 72" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M176 67 C 176.6 70, 175.4 74, 176 77" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M336 67 C 336.6 70, 335.4 74, 336 77" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M496 67 C 496.6 70, 495.4 74, 496 77" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M656 67 C 656.6 70, 655.4 74, 656 77" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round"/>
+<text x="176" y="61" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">0분</text>
+<text x="336" y="61" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">5분</text>
+<text x="496" y="61" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">10분</text>
+<text x="656" y="61" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">15분</text>
+<text x="20" y="72" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="start">리비전을 쓴 때</text>
+<g class="fm-1">
+<text x="20" y="116" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">10분에 컴팩션</text>
+<path d="M177.5 94.0 C 229.3 93.9, 282.7 93.7, 334.5 93.6 C 334.4 104.6, 334.8 115.4, 334.1 126.0 C 282.7 125.8, 229.3 125.6, 177.8 125.7 C 177.9 115.4, 176.7 104.6, 177.5 94.0 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path d="M337.5 94.0 C 389.3 94.6, 442.7 93.9, 494.5 94.7 C 495.0 104.6, 495.0 115.4, 493.9 126.0 C 442.7 126.4, 389.3 126.0, 338.0 126.1 C 337.3 115.4, 338.1 104.6, 337.5 94.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="256.0" y="116" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">지운 이력</text>
+<g class="fm-mo k8s38b-was1">
+<path d="M177.5 94.0 C 229.3 94.8, 282.7 93.6, 334.5 93.4 C 334.4 104.6, 334.8 115.4, 334.1 126.0 C 282.7 126.1, 229.3 126.1, 177.9 125.6 C 176.9 115.4, 177.5 104.6, 177.5 94.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="416.0" y="116" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">최근 5분</text>
+</g>
+<g class="k8s38b-cut1">
+<path d="M336.0 86 C 336.8 102, 335.2 122, 336.0 134" fill="none" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="6 5"/>
+</g>
+<g class="fm-2">
+<text x="336" y="152" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#a86b12" text-anchor="middle">5분에 확인한 리비전까지 정리해요</text>
+</g>
+<g class="fm-3">
+<text x="20" y="194" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">15분 되기 직전</text>
+<path d="M177.5 172.0 C 229.3 172.4, 282.7 172.1, 334.5 172.4 C 334.1 182.6, 333.8 193.4, 334.7 204.0 C 282.7 204.2, 229.3 203.2, 177.0 204.2 C 177.8 193.4, 177.0 182.6, 177.5 172.0 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path d="M337.5 172.0 C 440.5 171.6, 546.7 171.9, 649.7 171.2 C 649.4 182.6, 649.3 193.4, 649.2 204.0 C 546.7 204.0, 440.5 204.7, 337.0 204.2 C 337.7 193.4, 337.2 182.6, 337.5 172.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="256.0" y="194" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">지운 이력</text>
+</g>
+<rect class="fm-mo k8s38b-veil" x="496" y="168" width="168" height="40" fill="#fdfaf3"/>
+<g class="fm-mo k8s38b-now">
+<path d="M496 163 C 496.8 178, 495.2 198, 496 213" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
+</g>
+<g class="fm-5">
+<text x="496" y="194" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">10분 가까이 쌓인 이력</text>
+</g>
+<g class="fm-6">
+<text x="20" y="256" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">15분에 컴팩션</text>
+<path d="M177.5 234.0 C 229.3 234.2, 282.7 234.4, 334.5 233.6 C 334.4 244.6, 334.7 255.4, 334.4 266.0 C 282.7 265.5, 229.3 265.8, 177.8 266.1 C 177.2 255.4, 177.1 244.6, 177.5 234.0 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path d="M337.5 234.0 C 389.3 233.5, 442.7 234.3, 494.5 234.4 C 494.1 244.6, 494.7 255.4, 494.0 266.0 C 442.7 265.5, 389.3 266.1, 337.3 265.9 C 336.8 255.4, 337.5 244.6, 337.5 234.0 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<path d="M497.5 234.0 C 549.3 234.0, 602.7 233.6, 654.5 234.2 C 654.1 244.6, 654.3 255.4, 654.0 266.0 C 602.7 266.6, 549.3 266.1, 498.0 265.8 C 497.9 255.4, 497.8 244.6, 497.5 234.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="256.0" y="256" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">지운 이력</text>
+<text x="416.0" y="256" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">지운 이력</text>
+<g class="fm-mo k8s38b-was2">
+<path d="M337.5 234.0 C 389.3 233.3, 442.7 234.7, 494.5 234.0 C 494.2 244.6, 494.3 255.4, 494.2 266.0 C 442.7 266.4, 389.3 265.9, 337.4 265.9 C 337.8 255.4, 337.6 244.6, 337.5 234.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="576.0" y="256" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">최근 5분</text>
+</g>
+<g class="k8s38b-cut2">
+<path d="M496.0 226 C 496.8 242, 495.2 262, 496.0 274" fill="none" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="6 5"/>
+</g>
+<g class="fm-7">
+<text x="496" y="292" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#a86b12" text-anchor="middle">10분에 확인한 리비전까지 정리해요</text>
+</g>
+<g class="fm-8">
+<text x="350" y="334" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">이력은 10분 가까이 쌓였다가 차례가 돌아오면 다시 5분치로 줄어요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 6. 차례마다 5분 전에 본 리비전까지만 지우니까 이력은 적어도 5분치가 남고, 다음 차례 직전에는 10분 가까이 쌓여요. 어느 한 차례를 0분으로 잡고 그렸어요.</div>
+<p>왜 5분일까요? compact.go 주석을 보면 변경을 받아 보는 쪽이 잠깐 늦어지거나 요청이 몰려도 그동안의 변경을 이어서 읽을 수 있게 최근 5분치를 남긴다고 해요("By default, we save the most recent 5 minutes data and compact versions &gt; 5minutes ago"). 이미 사라진 이력부터 다시 요청하면 쿠버네티스 API 서버에서 <a href="https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes">410 Gone 응답</a>을 받을 수 있어요. 이때 어떻게 다시 변경을 받아 오는지는 <a href="https://dding-shark.tistory.com/763">39편</a>에서 볼게요.</p>
+<p>컴팩션할 때 무엇이 지워지는지는 v3.7.0 소스 <a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/key_index.go">key_index.go</a>의 keyIndex 주석에 예시와 함께 나와 있어요. 색인에는 키마다 세대 목록이 있는데, 어디까지 컴팩션할지 번호(컴팩션 리비전)를 정하면 그 번호 이하에서는 가장 큰 리비전 하나만 남기고 나머지를 지워요. 삭제 표시까지 정리 범위에 들어오면 그 세대가 통째로 사라져요. 남은 세대가 없으면 키도 색인에서 빠져요. 이렇게 색인에서 빠진 리비전은 bbolt의 key 버킷에서도 같이 지우고요(<a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/kvstore_compaction.go">kvstore_compaction.go</a>의 scheduleCompaction).</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 410" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="nginx 파드 키 하나에 쌓인 리비전 12개 가운데 컴팩션 리비전 이하에서는 가장 큰 버전 하나만 남고, 지운 표시 뒤까지 컴팩션하면 모두 사라지는 모습">
+<defs></defs>
+<text x="350" y="30" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">nginx 파드 키 하나의 색인과 컴팩션 (/registry/pods/default/nginx)</text>
+<text x="20" y="98" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">쓴 기록</text>
+<path d="M205 92 C 344 92, 527 92, 667 92" fill="none" stroke="#d8cfba" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M238.4 92 C 237.6 89.0, 240.3 86.2, 244.4 86 C 248.3 85.9, 250.1 88.3, 250.4 92 C 250.2 95.7, 248.0 97.5, 244.4 98 C 240.8 97.9, 238.5 95.6, 238.4 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M251.6 92 C 251.3 89.2, 255.0 86.6, 257.6 86 C 261.4 86.2, 264.3 88.8, 263.6 92 C 264.3 95.5, 260.3 98.5, 257.6 98 C 253.6 98.0, 251.1 96.1, 251.6 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278.0 92 C 278.4 88.3, 281.2 85.9, 284.0 86 C 287.4 86.6, 289.6 88.6, 290.0 92 C 289.6 95.4, 287.5 97.6, 284.0 98 C 281.2 97.7, 277.9 95.9, 278.0 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M317.6 92 C 317.7 89.3, 320.6 86.2, 323.6 86 C 327.5 86.2, 330.4 89.5, 329.6 92 C 329.4 96.0, 327.5 98.2, 323.6 98 C 320.5 98.5, 318.1 95.0, 317.6 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M344.0 92 C 343.5 88.7, 346.4 85.5, 350.0 86 C 352.9 86.1, 356.5 88.2, 356.0 92 C 355.7 94.9, 352.6 98.0, 350.0 98 C 345.9 97.7, 344.2 95.8, 344.0 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M383.6 92 C 383.5 88.4, 386.3 86.5, 389.6 86 C 392.1 85.8, 395.4 88.4, 395.6 92 C 395.9 94.9, 392.9 98.1, 389.6 98 C 385.6 97.5, 384.1 95.8, 383.6 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M462.8 92 C 463.6 88.3, 465.4 86.2, 468.8 86 C 472.3 85.2, 474.1 89.4, 474.8 92 C 474.7 94.8, 472.6 97.9, 468.8 98 C 464.9 97.3, 462.8 95.5, 462.8 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M489.2 92 C 489.6 89.0, 492.3 86.1, 495.2 86 C 498.5 85.5, 501.0 88.0, 501.2 92 C 500.8 94.7, 498.7 97.5, 495.2 98 C 492.4 98.6, 488.6 95.8, 489.2 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M502.4 92 C 502.2 88.2, 505.1 86.3, 508.4 86 C 511.5 85.5, 514.0 88.9, 514.4 92 C 513.8 95.3, 511.0 97.5, 508.4 98 C 505.2 97.3, 502.1 94.7, 502.4 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M555.2 92 C 554.9 89.4, 557.9 86.0, 561.2 86 C 564.0 86.1, 566.4 89.3, 567.2 92 C 566.8 95.6, 564.2 97.4, 561.2 98 C 558.3 97.8, 555.4 95.5, 555.2 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M608.0 92 C 608.1 88.0, 610.5 85.5, 614.0 86 C 617.4 86.3, 620.6 89.4, 620.0 92 C 620.1 94.8, 617.6 97.5, 614.0 98 C 610.3 98.7, 608.4 96.0, 608.0 92 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M621 86 C 624 89, 630 95, 633 98" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M621 98 C 625 95, 630 90, 633 86" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<text x="244.4" y="78" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">v1</text>
+<text x="389.6" y="78" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">v6</text>
+<text x="614.0" y="78" font-family="Menlo, monospace" font-size="12" fill="#2e6b41" text-anchor="middle">v11</text>
+<text x="244.4" y="117" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">141902</text>
+<text x="389.6" y="117" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">141913</text>
+<text x="617.0" y="117" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="end">141930</text>
+<text x="627.0" y="117" font-family="Menlo, monospace" font-size="12" fill="#b3502f" text-anchor="start">141931t</text>
+<text x="389.6" y="136" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">Ready 확인 뒤 조회</text>
+<rect class="fm-mo k8s38c-veil" x="216" y="62" width="468" height="80" fill="#fdfaf3"/>
+<g class="fm-3">
+<text x="350" y="162" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">PUT 11번은 KeyValue 11줄, DELETE는 지운 표시 1줄이 되고 색인에서는 세대 하나로 묶여요</text>
+</g>
+<g class="fm-4">
+<text x="20" y="216" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18" text-anchor="start">예: 141913까지 컴팩션</text>
+<path d="M205 210 C 343 210, 528 211, 667 210" fill="none" stroke="#d8cfba" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M238.4 210 C 238.3 207.4, 240.7 204.4, 244.4 204 C 247.8 203.4, 250.3 206.1, 250.4 210 C 249.8 213.4, 247.8 216.6, 244.4 216 C 240.8 216.0, 239.1 212.7, 238.4 210 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M251.6 210 C 252.0 206.8, 254.6 204.6, 257.6 204 C 260.7 203.6, 263.3 207.4, 263.6 210 C 263.6 213.5, 261.4 215.3, 257.6 216 C 254.4 215.7, 251.9 213.8, 251.6 210 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278.0 210 C 277.8 207.3, 281.1 203.7, 284.0 204 C 287.4 203.9, 290.2 206.3, 290.0 210 C 290.4 212.7, 287.1 216.2, 284.0 216 C 281.3 216.6, 278.6 212.8, 278.0 210 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M317.6 210 C 317.5 207.5, 320.6 203.5, 323.6 204 C 327.0 204.7, 329.1 206.7, 329.6 210 C 329.9 212.8, 326.8 216.5, 323.6 216 C 319.8 215.6, 318.1 213.3, 317.6 210 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M344.0 210 C 343.2 207.0, 347.4 203.8, 350.0 204 C 353.4 203.3, 356.1 206.7, 356.0 210 C 356.7 214.0, 353.9 215.7, 350.0 216 C 346.1 216.7, 343.4 212.7, 344.0 210 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M383.6 210 C 382.9 207.4, 386.9 203.2, 389.6 204 C 393.6 203.5, 396.3 206.9, 395.6 210 C 395.7 213.9, 392.2 215.9, 389.6 216 C 386.1 215.8, 383.6 213.1, 383.6 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M462.8 210 C 463.5 207.4, 464.9 204.1, 468.8 204 C 472.8 203.4, 474.4 206.8, 474.8 210 C 475.5 212.9, 472.5 215.5, 468.8 216 C 465.2 216.5, 462.5 213.2, 462.8 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M489.2 210 C 489.3 206.2, 491.2 203.5, 495.2 204 C 498.4 204.8, 501.9 207.4, 501.2 210 C 501.0 212.6, 498.6 215.6, 495.2 216 C 491.2 215.7, 488.5 213.7, 489.2 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M502.4 210 C 502.9 207.0, 504.3 203.5, 508.4 204 C 512.0 204.5, 515.1 207.2, 514.4 210 C 514.9 212.6, 511.9 215.8, 508.4 216 C 505.7 216.0, 503.2 213.6, 502.4 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M555.2 210 C 555.3 207.3, 558.2 204.0, 561.2 204 C 565.1 203.6, 567.7 206.1, 567.2 210 C 567.0 212.8, 564.8 215.4, 561.2 216 C 557.1 215.8, 554.6 212.5, 555.2 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M608.0 210 C 608.4 206.1, 610.6 204.3, 614.0 204 C 617.2 204.6, 619.5 206.8, 620.0 210 C 619.9 213.6, 617.0 215.6, 614.0 216 C 610.0 216.6, 607.4 213.0, 608.0 210 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M621 204 C 624 208, 630 213, 633 216" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M621 216 C 624 212, 630 207, 633 204" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<g class="fm-mo k8s38c-was1">
+<path d="M238.0 210.0 C 237.8 206.5, 240.9 203.6, 244.4 203.6 C 247.9 203.9, 250.7 206.5, 250.8 210.0 C 251.1 213.5, 247.9 216.6, 244.4 216.4 C 240.9 216.4, 238.4 213.5, 238.0 210.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M251.2 210.0 C 251.0 206.5, 254.1 203.4, 257.6 203.6 C 261.1 203.5, 263.7 206.5, 264.0 210.0 C 263.7 213.5, 261.1 216.3, 257.6 216.4 C 254.1 216.4, 251.3 213.5, 251.2 210.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M277.6 210.0 C 277.9 206.5, 280.5 203.6, 284.0 203.6 C 287.5 203.6, 290.0 206.5, 290.4 210.0 C 290.0 213.5, 287.5 216.4, 284.0 216.4 C 280.5 216.3, 278.0 213.5, 277.6 210.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M317.2 210.0 C 317.5 206.5, 320.1 203.4, 323.6 203.6 C 327.1 203.3, 330.3 206.5, 330.0 210.0 C 330.4 213.5, 327.1 216.5, 323.6 216.4 C 320.1 216.1, 317.5 213.5, 317.2 210.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M343.6 210.0 C 343.7 206.5, 346.5 203.8, 350.0 203.6 C 353.5 203.7, 356.5 206.5, 356.4 210.0 C 356.7 213.5, 353.5 216.3, 350.0 216.4 C 346.5 216.2, 343.3 213.5, 343.6 210.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</g>
+<g class="k8s38c-cut1">
+<path d="M399 184 C 399 198, 399 218, 399 232" fill="none" stroke="#e5a33c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 5"/>
+</g>
+<g class="fm-5">
+<text x="350" y="254" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#a86b12" text-anchor="middle">141913 이하에서는 가장 큰 v6 하나만 남고 v1~v5는 색인과 bbolt에서 지워져요</text>
+</g>
+<g class="fm-6">
+<text x="20" y="312" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">이어서 141932까지</text>
+<path d="M205 306 C 343 307, 528 306, 667 306" fill="none" stroke="#d8cfba" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M238.4 306 C 237.9 302.0, 241.1 299.3, 244.4 300 C 248.4 300.6, 250.2 303.1, 250.4 306 C 250.6 309.3, 247.7 312.0, 244.4 312 C 240.4 311.5, 238.2 308.8, 238.4 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M251.6 306 C 252.3 303.3, 254.3 300.4, 257.6 300 C 260.4 300.3, 263.3 302.4, 263.6 306 C 263.9 308.5, 260.8 312.1, 257.6 312 C 253.8 311.7, 250.9 309.8, 251.6 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M278.0 306 C 278.7 302.2, 281.5 300.1, 284.0 300 C 286.9 300.4, 290.1 303.4, 290.0 306 C 290.4 308.8, 286.7 312.2, 284.0 312 C 280.2 311.9, 278.2 309.0, 278.0 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M317.6 306 C 317.7 302.1, 319.9 300.0, 323.6 300 C 327.1 300.7, 330.4 302.4, 329.6 306 C 329.3 308.8, 327.6 312.0, 323.6 312 C 320.3 312.4, 317.7 309.0, 317.6 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M344.0 306 C 343.4 302.0, 346.7 300.3, 350.0 300 C 353.8 300.1, 355.4 302.7, 356.0 306 C 355.5 309.7, 353.8 311.7, 350.0 312 C 346.3 312.2, 344.7 309.7, 344.0 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M383.6 306 C 383.4 303.3, 386.0 300.2, 389.6 300 C 392.5 299.8, 395.3 303.0, 395.6 306 C 395.4 309.2, 392.5 311.6, 389.6 312 C 386.0 312.2, 382.9 309.5, 383.6 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M462.8 306 C 462.5 303.4, 465.9 299.7, 468.8 300 C 472.7 300.5, 474.7 303.5, 474.8 306 C 474.3 310.1, 472.3 312.5, 468.8 312 C 465.8 312.6, 462.4 310.0, 462.8 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M489.2 306 C 488.9 301.9, 491.3 300.7, 495.2 300 C 498.3 300.7, 501.3 303.3, 501.2 306 C 501.2 310.0, 498.4 312.3, 495.2 312 C 492.3 312.7, 488.6 308.6, 489.2 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M502.4 306 C 502.6 302.8, 505.7 300.2, 508.4 300 C 511.1 299.5, 514.8 303.3, 514.4 306 C 514.4 309.5, 511.2 312.3, 508.4 312 C 504.7 312.0, 503.0 309.1, 502.4 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M555.2 306 C 555.4 302.0, 557.2 300.3, 561.2 300 C 564.0 300.6, 567.9 302.0, 567.2 306 C 567.5 309.4, 565.0 312.5, 561.2 312 C 558.4 311.8, 555.5 310.1, 555.2 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M608.0 306 C 607.3 302.0, 610.8 299.5, 614.0 300 C 617.7 299.3, 620.5 302.3, 620.0 306 C 619.4 309.7, 616.5 311.9, 614.0 312 C 610.6 312.5, 608.1 309.6, 608.0 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<g class="k8s38c-tomb">
+<path d="M621.2 306 C 620.7 303.0, 623.7 300.7, 627.2 300 C 631.0 299.5, 633.3 303.5, 633.2 306 C 633.7 308.6, 631.2 311.3, 627.2 312 C 623.8 312.2, 620.8 309.2, 621.2 306 Z" fill="#fffdf7" stroke="#c9c1ae" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s38c-was2">
+<path d="M383.2 306.0 C 383.1 302.5, 386.1 299.8, 389.6 299.6 C 393.1 299.8, 395.9 302.5, 396.0 306.0 C 395.8 309.5, 393.1 312.2, 389.6 312.4 C 386.1 312.3, 383.5 309.5, 383.2 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M462.4 306.0 C 462.0 302.5, 465.3 299.7, 468.8 299.6 C 472.3 299.9, 475.2 302.5, 475.2 306.0 C 475.4 309.5, 472.3 312.1, 468.8 312.4 C 465.3 312.4, 462.6 309.5, 462.4 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M488.8 306.0 C 488.5 302.5, 491.7 299.5, 495.2 299.6 C 498.7 299.6, 501.9 302.5, 501.6 306.0 C 501.7 309.5, 498.7 312.5, 495.2 312.4 C 491.7 312.4, 488.6 309.5, 488.8 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M502.0 306.0 C 502.4 302.5, 504.9 299.8, 508.4 299.6 C 511.9 299.3, 515.2 302.5, 514.8 306.0 C 515.0 309.5, 511.9 312.2, 508.4 312.4 C 504.9 312.6, 502.4 309.5, 502.0 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M554.8 306.0 C 554.7 302.5, 557.7 299.7, 561.2 299.6 C 564.7 299.4, 567.4 302.5, 567.6 306.0 C 567.4 309.5, 564.7 312.2, 561.2 312.4 C 557.7 312.3, 554.6 309.5, 554.8 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M607.6 306.0 C 607.7 302.5, 610.5 299.7, 614.0 299.6 C 617.5 299.9, 620.8 302.5, 620.4 306.0 C 620.0 309.5, 617.5 312.6, 614.0 312.4 C 610.5 312.3, 607.5 309.5, 607.6 306.0 Z" fill="#5a9e6f" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M621.0 300 C 624.2 303.4, 629.8 309, 633.0 312" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+<path d="M621.0 312 C 624.6 308.6, 630.2 303.6, 633.0 300" fill="none" stroke="#e5533c" stroke-width="3" stroke-linecap="round"/>
+</g>
+</g>
+<g class="k8s38c-cut2">
+<path d="M648 280 C 648 294, 649 314, 648 328" fill="none" stroke="#e5533c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 5"/>
+</g>
+<g class="fm-7">
+<text x="350" y="350" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="middle">지운 표시로 끝난 세대가 통째로 사라지고 색인에서 키도 빠져요</text>
+</g>
+<g class="fm-8">
+<text x="350" y="394" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">예정대로 컴팩션하면 파드를 지운 뒤 5~10분쯤 지나 이 키의 12줄이 모두 사라져요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 7. 141913까지 정리하면 v6과 그 뒤의 기록이 남아요. 141932까지 정리하면 141931의 삭제 표시까지 범위에 들어가서 이 세대가 통째로 사라져요. 각 변경 기록의 리비전은 그림 4에서 가져왔어요. 어디까지 정리하느냐에 따라 결과가 어떻게 달라지는지 보여 주려고 컴팩션 리비전으로 141913과 141932를 골랐어요.</div>
+<p>API 서버가 예정대로 컴팩션을 요청하면 nginx를 지운 뒤 5~10분쯤 지나서 이 키의 12줄이 정리돼요. 색인과 bbolt에서 실제로 언제 사라졌는지 재지는 않았어요. <span class="obsv-mark">최근 이력을 읽을 수 있는 시간이 이렇게 짧아서 옛 리비전만 믿고 백업을 생략하면 안 돼요.</span></p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: etcd의 옛 리비전으로 되돌릴 생각은 하지 마세요</div>
+  &bull; 이 클러스터의 기본 설정대로 컴팩션이 이어지면 최근 5~10분치 이력이 남아요. 객체를 잘못 지웠을 때 etcdctl get --rev로 꺼낼 수 있는 시간이 길지 않아요<br>
+  &bull; 클러스터를 이전 상태로 되돌릴 일에 대비해 etcd에 저장된 상태를 스냅숏 파일로 백업해 두세요(40편). 배포 설정은 Git에 매니페스트로 남겨 두세요. <a href="https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-back-a-deployment">kubectl rollout undo</a>로 Deployment를 되돌릴 때는 예전 파드 구성을 담고 있는 ReplicaSet을 써요.<br>
+  &bull; etcdctl로 키를 직접 쓰거나 지우면 쿠버네티스 API 서버에서 요청자가 누구인지, 권한이 있는지 확인할 기회가 없어요. 저장 전에 요청 내용을 검사하거나 바꾸는 <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/">어드미션</a> 단계도 건너뛰니 객체를 바꿀 때는 API 서버를 거치세요(2편, 22편).
+</div>
+
+<h2>4. 컴팩션으로 비운 자리는 다시 쓰고, 조각 모음을 해야 파일이 줄어요</h2>
+
+<p>5분마다 컴팩션으로 줄을 지우는데도 그림 1의 파일은 34.7MB였어요. 줄을 지워도 그 줄이 차지하던 공간은 파일 안에 빈 채로 남거든요. bbolt가 파일을 잘라 내지 못하는 건 빈 페이지가 파일 한가운데에도 생기기 때문이에요(그림 9의 위쪽 띠). 끝에 있는 페이지를 앞으로 당겨 오면 될 것 같지만, 그러려면 그 페이지를 번호로 가리키던 부모 페이지까지 모두 고쳐야 해요(bbolt <a href="https://github.com/etcd-io/bbolt/blob/v1.5.0/README.md">README</a>에 링크된 <a href="https://github.com/boltdb/bolt/issues/308">개발자 설명</a>). 그래서 bbolt는 파일을 자르는 대신 파일 안에 빈 페이지 목록(free list)을 두고, 다음 트랜잭션에서 그 페이지를 재사용해요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 빈 페이지 목록(free list)</div>
+  bbolt 파일 안에서 지금 쓰지 않는 페이지의 번호를 모아 둔 목록이에요. bbolt는 내용을 바꿀 때 페이지를 제자리에서 고치지 않고 새 페이지에 복사해서 고쳐요(저장 파일 설명). 옛 페이지는 그 페이지를 읽는 트랜잭션이 모두 끝나면 이 목록에 들어가고, 나중에 새 페이지가 필요해지면 여기서 꺼내 재사용해요.
+</div>
+<p>그래서 컴팩션으로 데이터베이스 안에 생긴 빈 공간은 etcd가 다시 쓸 수 있을 뿐, 호스트 파일 시스템으로 돌아가지는 않아요(유지보수 문서). 이번에도 19시 38분부터 20시 20분까지 리비전이 4,673 올랐는데 dbSize는 21.8MB 그대로였으니, 새로 쓴 줄은 빈 페이지에 들어간 것으로 보여요. 파일은 조각 모음을 할 때만 줄어들어요(저장 파일 설명, "The bbolt file never shrinks on its own").</p>
+<p>그럼 19시 38분에 본 세 숫자를 다시 비교해 볼게요. bbolt가 파일에서 페이지를 어디까지 할당했는지 바이트로 나타낸 값이 dbSize예요(<a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/backend/backend.go">backend.go</a>, <a href="https://github.com/etcd-io/bbolt/blob/v1.5.0/tx.go">tx.go</a>). 여기에는 다시 쓸 수 있는 빈 페이지도 들어가요. 21.8MB에서 이 빈자리를 빼면 실제로 쓰는 2.7MB(dbSizeInUse)가 남아요.</p>
+<p>그런데 빈 페이지까지 포함한 21.8MB보다 파일이 약 13MB 더 커요. bbolt가 파일을 늘릴 때 앞으로 쓸 자리도 미리 확보해 두거든요. 실습에 쓴 bbolt v1.5.0의 <a href="https://github.com/etcd-io/bbolt/blob/v1.5.0/db.go">db.go</a> 파일을 보면 여유 공간의 기본값(DefaultAllocSize)은 16MiB예요. 마지막으로 파일을 늘린 뒤에도 그 안에서 페이지를 더 할당할 수 있으니 지금의 dbSize에 16MiB를 더해서는 파일 크기 34.7MB가 나오지 않아요.</p>
+<p>이 클러스터에서는 API 서버가 5분마다 컴팩션을 요청하지만 빈 공간을 디스크에 돌려주려면 조각 모음을 따로 실행해야 해요. 그동안 해당 멤버에서 읽기와 쓰기가 막히니 중단해도 되는 실습 환경에서만 비교해 보세요. 조각 모음을 시작하면 etcd가 기존 파일을 그대로 둔 채 같은 디렉터리에 새 파일을 만들어요. 남은 데이터를 새 파일에 복사할 만큼 디스크에 여유 공간이 있는지 먼저 확인하세요. 1절처럼 파일 크기와 두 용량을 재고 <code>header.revision</code>도 적어 둬요. 같은 멤버에서 <code>etcdctl defrag</code>가 끝나면 다시 같은 항목을 비교하고 <code>kubectl get --raw /readyz</code>로 API 서버가 준비됐는지도 확인해요.</p>
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/38/05-defrag.png" alt="38-etcd-compaction-defrag.sh 실행 화면. kube-apiserver 매니페스트에 --etcd-compaction-interval 0개(기본값 5m0s). 20:20:44 defrag 전 revision 138928 dbSize 21.8MB inUse 2.9MB 빈 페이지 87% 파일 크기 34.7MB. Finished defragmenting etcd member https://127.0.0.1:2379 took 20.966905ms, kubectl exec 왕복 포함 약 0.1초. 20:20:45 defrag 뒤 revision 138928 dbSize 2.7MB inUse 2.7MB 빈 페이지 0% 파일 크기 4.2MB, API 서버 /readyz ok. db 파일 안의 myweb 문자열 수 85, etcd 플래그 중 저장 암호화 관련 0개" style="width:100%;max-width:760px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 8. 조각 모음을 한 번 하니 파일은 34.7MB에서 4.2MB로, dbSize는 21.8MB에서 2.7MB로 줄었는데 리비전은 그대로예요.</div>
+<p>조각 모음을 하기 직전인 20시 20분 44초에는 34.7MB짜리 파일에서 2.9MB만 쓰고 있었어요. 20시 20분 45초에 다시 확인하니 dbSize와 실제로 쓰는 공간은 모두 2.7MB였어요. 빈 페이지 비율은 0%였고 파일 크기는 4.2MB로 줄었어요. <code style="font-family:Menlo,monospace;font-size:14px;">etcdctl defrag</code> 자체는 약 21ms 만에 끝났고요. 사라진 약 30MB는 빈 페이지 약 19MB와 미리 늘려 둔 자리 약 13MB에서 나왔어요. 둘을 더한 것보다 조금 적게 줄어든 건 새 파일에도 여유가 1.5MB쯤 있기 때문이에요.</p>
+<p>조각 모음을 할 때 파일을 제자리에서 줄이지는 않아요. 같은 폴더에 db.tmp.로 시작하는 임시 파일을 만들고, 남아 있는 키·값을 버킷마다 모두 복사한 다음 원래 파일과 바꿔 끼워요(backend.go의 defrag 함수). 그러니 파일에서 빠지는 건 빈자리뿐이고, 리비전도 조각 모음 전이나 뒤나 138928로 같았어요. 임시 파일은 평소와 다른 설정으로 열기 때문에 이번처럼 옮길 데이터가 적으면 16MiB가 더 붙지 않아요. 쓰는 공간이 2.9MB에서 2.7MB로 조금 줄어든 이유는 확인하지 않았어요.</p>
+<p>defrag 함수는 쓰기 트랜잭션, 데이터베이스, 읽기 트랜잭션 순으로 잠금을 잡아요. <a href="https://etcd.io/docs/v3.7/op-guide/maintenance/#defragmentation">etcd 유지보수 문서</a>에도 데이터를 다시 구성하는 동안 해당 멤버에서 읽기와 쓰기가 막힌다고 나와요("defragmentation to a live member blocks the system from reading and writing data while rebuilding its states"). 이번에는 멤버가 하나라 그동안 다른 멤버로 요청을 보낼 수도 없었어요. 약 21ms는 etcdctl이 출력한 작업 시간이고, 실제로 읽기와 쓰기가 몇 ms 동안 막혔는지는 따로 재지 않았어요. 끝난 뒤 API 서버의 <code>/readyz</code> 응답은 <code>ok</code>였어요.</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 382" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="조각 모음 전 34.7MB 파일에서 쓰는 페이지만 새 파일로 복사해 바꿔 끼우니 파일이 4.2MB로 줄어드는 모습">
+<defs><marker id="k38carr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="350" y="30" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">etcd 데이터 파일 안의 페이지 (20:20:44 → 조각 모음 → 20:20:45)</text>
+<text x="40" y="64" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">조각 모음 전</text>
+<path d="M40.0 74 C 46 74.4, 52 73.5, 57.7 74.8 C 57.6 89, 57.8 103, 58.0 118 C 52 117.5, 46 117.3, 39.3 117.4 C 40.0 103, 39.4 89, 40.0 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M57.7 74 C 64 73.4, 69 73.8, 75.4 74.3 C 75.7 89, 74.8 103, 75.9 118 C 69 117.4, 64 117.5, 57.1 117.1 C 56.8 103, 56.8 89, 57.7 74 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M75.4 74 C 81 74.2, 87 74.0, 93.1 73.2 C 92.8 89, 92.4 103, 93.0 118 C 87 117.7, 81 117.3, 75.3 118.1 C 75.8 103, 75.3 89, 75.4 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M93.1 74 C 99 74.7, 105 74.3, 110.8 74.4 C 111.0 89, 111.1 103, 111.0 118 C 105 118.3, 99 118.0, 93.0 118.6 C 93.1 103, 94.1 89, 93.1 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M110.8 74 C 117 73.3, 122 74.7, 128.5 74.0 C 128.9 89, 128.7 103, 127.8 118 C 122 118.1, 117 118.0, 110.0 117.1 C 110.7 103, 110.2 89, 110.8 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128.5 74 C 134 73.2, 140 74.5, 146.2 74.1 C 145.7 89, 146.4 103, 147.0 118 C 140 117.2, 134 118.5, 127.8 117.7 C 127.9 103, 128.0 89, 128.5 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M146.2 74 C 152 74.5, 158 74.2, 163.9 74.7 C 164.3 89, 163.8 103, 164.8 118 C 158 118.9, 152 117.2, 145.6 117.6 C 145.6 103, 146.2 89, 146.2 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M163.9 74 C 170 73.8, 176 75.0, 181.6 74.7 C 180.7 89, 181.0 103, 182.2 118 C 176 118.5, 170 118.3, 164.0 119.0 C 163.1 103, 163.8 89, 163.9 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M181.6 74 C 187 73.2, 193 75.0, 199.3 73.4 C 198.4 89, 199.9 103, 199.1 118 C 193 118.6, 187 118.6, 181.6 118.7 C 182.6 103, 181.4 89, 181.6 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M199.3 74 C 205 74.3, 211 74.4, 217.0 74.1 C 216.4 89, 216.3 103, 216.8 118 C 211 117.9, 205 118.5, 199.9 117.7 C 199.8 103, 198.4 89, 199.3 74 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M217.1 74 C 223 74.5, 229 73.7, 234.8 74.0 C 235.4 89, 234.9 103, 234.9 118 C 229 119.0, 223 118.9, 217.2 117.3 C 217.2 103, 217.5 89, 217.1 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M234.8 74 C 241 75.0, 246 74.3, 252.5 73.9 C 253.5 89, 251.9 103, 252.9 118 C 246 117.5, 241 118.7, 235.5 118.2 C 235.2 103, 235.3 89, 234.8 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M252.5 74 C 258 73.1, 264 74.4, 270.2 73.5 C 270.4 89, 269.5 103, 271.0 118 C 264 117.5, 258 118.0, 252.2 118.2 C 251.7 103, 252.0 89, 252.5 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M270.2 74 C 276 74.9, 282 75.0, 287.9 74.0 C 288.7 89, 288.2 103, 287.1 118 C 282 118.9, 276 118.3, 270.4 118.8 C 270.3 103, 270.6 89, 270.2 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M287.9 74 C 294 74.9, 300 74.4, 305.6 73.6 C 305.8 89, 305.6 103, 304.6 118 C 300 118.0, 294 118.8, 288.1 117.4 C 288.0 103, 288.0 89, 287.9 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M305.6 74 C 311 74.6, 317 74.8, 323.3 73.7 C 323.9 89, 324.1 103, 323.0 118 C 317 117.8, 311 117.1, 305.8 117.3 C 305.4 103, 304.7 89, 305.6 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M323.3 74 C 329 74.1, 335 73.4, 341.0 73.1 C 341.8 89, 341.8 103, 341.1 118 C 335 117.3, 329 117.9, 322.9 118.6 C 323.3 103, 323.0 89, 323.3 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M341.0 74 C 347 73.3, 353 73.4, 358.7 74.5 C 359.0 89, 359.1 103, 359.3 118 C 353 117.5, 347 117.5, 341.0 118.5 C 340.2 103, 340.6 89, 341.0 74 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M358.7 74 C 365 73.5, 370 73.2, 376.4 73.3 C 375.5 89, 377.1 103, 377.2 118 C 370 117.8, 365 117.0, 359.6 118.5 C 358.7 103, 358.1 89, 358.7 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M376.4 74 C 382 74.2, 388 74.6, 394.1 73.4 C 393.8 89, 393.1 103, 394.9 118 C 388 117.1, 382 117.6, 377.2 117.7 C 377.3 103, 376.8 89, 376.4 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M394.1 74 C 400 73.8, 406 73.4, 411.8 74.6 C 412.6 89, 412.3 103, 412.3 118 C 406 117.7, 400 117.3, 395.0 118.5 C 394.0 103, 394.8 89, 394.1 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M411.8 74 C 418 74.0, 423 74.7, 429.5 74.9 C 428.7 89, 429.5 103, 430.1 118 C 423 119.0, 418 118.5, 411.3 118.3 C 411.9 103, 411.8 89, 411.8 74 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M431.5 74 C 507 73.3, 582 73.9, 660.0 74.4 C 660.0 89, 660.3 103, 660.3 118 C 582 118.5, 507 118.3, 431.2 118.0 C 431.8 103, 431.1 89, 431.5 74 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<g transform="translate(0,-28)">
+<g class="fm-mo k8s38d-p1">
+<path d="M40.0 280.0 C 45.3 280.7, 50.9 279.5, 56.2 280.7 C 55.9 294.5, 56.9 309.5, 56.0 324.0 C 50.9 324.0, 45.3 323.2, 40.4 324.4 C 39.6 309.5, 40.4 294.5, 40.0 280.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s38d-p2">
+<path d="M56.1 280.0 C 61.4 280.5, 67.0 280.4, 72.3 279.4 C 73.0 294.5, 72.0 309.5, 71.9 324.0 C 67.0 323.3, 61.4 324.7, 55.9 323.6 C 56.7 309.5, 55.5 294.5, 56.1 280.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="fm-mo k8s38d-p3">
+<path d="M72.2 280.0 C 77.5 279.5, 83.1 280.1, 88.4 279.4 C 89.1 294.5, 87.7 309.5, 88.4 324.0 C 83.1 323.2, 77.5 324.1, 72.6 323.5 C 72.8 309.5, 72.7 294.5, 72.2 280.0 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</g>
+<g class="fm-1">
+<g transform="translate(120,-111)">
+<path d="M60 162 C 65 161.2, 71 162.1, 76 161.7 C 75.5 167, 76.3 173, 76.7 178 C 71 178.2, 65 178.5, 60.6 178.6 C 60.0 173, 60.1 167, 60 162 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="204" y="64" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">쓰는 페이지 (dbSizeInUse 2.9MB)</text>
+</g>
+<g class="fm-2">
+<g transform="translate(140,-111)">
+<path d="M300 162 C 305 162.1, 311 162.8, 316 161.5 C 316.8 167, 316.3 173, 315.7 178 C 311 177.7, 305 178.2, 300.2 177.7 C 300.2 173, 299.4 167, 300 162 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="464" y="64" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18" text-anchor="start">빈 페이지 (free list, 약 19MB)</text>
+<path d="M40 128 C 157 129, 312 129, 430 128" fill="none" stroke="#4a7fb5" stroke-width="1.8" stroke-linecap="round"/>
+<text x="234.8" y="149" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#4a7fb5" text-anchor="middle">dbSize 21.8MB: 지금까지 쓴 페이지의 끝</text>
+</g>
+<g class="fm-3">
+<path d="M434 128 C 501 129, 592 128, 660 128" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="4 4"/>
+<text x="546" y="149" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">파일 34.7MB까지: 미리 늘려 둔 약 13MB</text>
+</g>
+<g transform="translate(0,-28)">
+<g class="fm-4">
+<path d="M150 192 C 146 210, 146 235, 150 252" fill="none" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" marker-end="url(#k38carr1)"/>
+<text x="172" y="218" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="start">etcdctl defrag 약 21ms (읽기·쓰기 중단 시간은 따로 재지 않았어요)</text>
+<text x="172" y="241" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">남은 키·값만 새 파일(db.tmp.*)로 복사한 뒤 원래 파일과 바꿔 끼워요</text>
+</g>
+<g class="fm-6">
+<text x="40" y="272" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="start">조각 모음 뒤</text>
+<path d="M40.0 280 C 45 280.4, 51 279.9, 56.1 279.6 C 56.5 295, 56.5 309, 55.3 324 C 51 323.3, 45 324.7, 39.5 324.2 C 39.5 309, 40.3 295, 40.0 280 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M56.1 280 C 61 280.4, 67 280.9, 72.2 280.4 C 72.3 295, 71.3 309, 71.4 324 C 67 323.3, 61 323.3, 56.1 324.8 C 56.9 309, 56.0 295, 56.1 280 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M72.2 280 C 78 280.8, 83 279.6, 88.3 280.5 C 89.1 295, 89.1 309, 87.8 324 C 83 323.7, 78 324.8, 71.9 323.0 C 73.1 309, 72.0 295, 72.2 280 Z" fill="#e3f1e6" stroke="#5a9e6f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M90.2 280 C 98 279.3, 107 279.6, 115.0 280.3 C 115.0 295, 115.3 309, 115.0 324 C 107 323.4, 98 323.2, 90.8 324.3 C 89.5 309, 89.7 295, 90.2 280 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 4"/>
+</g>
+<g class="fm-7">
+<text x="140" y="300" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="start">파일 4.2MB · dbSize 2.7MB · dbSizeInUse 2.7MB · 빈 페이지 0%</text>
+<text x="140" y="322" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">리비전은 전이나 뒤나 138928 (바뀌거나 지워진 키 없음)</text>
+</g>
+<text x="350" y="358" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">칸 하나는 약 1MB이고, 쓰는 페이지의 위치는 설명하려고 골랐어요</text>
+<g class="fm-8">
+<text x="350" y="396" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">컴팩션은 페이지를 비우기만 하고, 파일은 조각 모음을 해야 줄어들어요</text>
+</g>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 9. 컴팩션은 페이지를 비우기만 해요. 남은 키와 값을 새 파일에 옮겨 담아야 파일이 줄어요.</div>
+<p>결국 etcd는 쿠버네티스가 쓰는 키·값 데이터베이스예요. 값을 덮어쓰지 않고 버전을 쌓는 MVCC, 옛 버전을 치우는 컴팩션, 빈 페이지를 파일에서 빼는 조각 모음도 모두 데이터베이스에서 쓰는 말이에요. etcd를 이렇게 하나하나 뜯어본 날 제가 남긴 말도 "디비 관점에서 보니까 뭔 말인지 알았음"이었어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: etcd 용량은 두 숫자를 같이 보고, 조각 모음은 드물게 해요</div>
+  &bull; <code style="font-family:Menlo,monospace;font-size:14px;">etcdctl endpoint status -w table</code>에서 DB SIZE와 IN USE를 같이 봐요. 용량 한도(QUOTA 2.1GB, 22편)에 얼마나 가까워졌는지 보려면 빈 페이지까지 포함한 DB SIZE를 확인해요(v3.7.0 소스 <a href="https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/quota.go">quota.go</a>). 메트릭으로는 etcd_mvcc_db_total_size_in_bytes(빈 페이지 포함)와 etcd_mvcc_db_total_size_in_use_in_bytes(실제 사용)를 보면 돼요<br>
+  &bull; DB SIZE가 한도에 가까운데 IN USE가 작으면 조각 모음으로 줄일 수 있어요. 두 값이 모두 크고 차이가 작으면 실제로 쓰는 공간이 많아서 조각 모음을 해도 용량이 별로 줄지 않아요. 한도까지 여유가 있으면 빈 페이지는 다시 쓰이니 그냥 둬도 돼요<br>
+  &bull; 한도에 닿으면 etcd는 경보(alarm)를 띄우고 읽기와 삭제만 받아요. 공간을 비우고 조각 모음을 한 뒤 etcdctl alarm disarm으로 경보까지 풀어야 다시 쓰기를 받아요(유지보수 문서)<br>
+  &bull; <a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/#cluster-defragmentation">쿠버네티스의 etcd 운영 문서</a>를 보면 조각 모음은 부담이 큰 작업이니 되도록 드물게 하고, 할 때는 etcd-defrag 같은 도구를 쓰라고 나와요<br>
+  &bull; 멤버가 여럿이어도 조각 모음은 요청을 받은 멤버에서만 돌고, 그동안 그 멤버에서는 읽기와 쓰기가 막혀요. 한 멤버씩 하려면 --endpoints에 그 멤버 주소 하나만 주고, 끝난 걸 확인한 뒤 다음으로 넘어가요. --cluster는 모든 멤버를 찾아 한 명령으로 돌리는 옵션이에요(유지보수 문서)
+</div>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: etcd는 데이터를 암호화하지 않아요</div>
+  &bull; 그림 8의 85는 <code>grep</code>으로 db 파일에서 myweb이 들어간 줄을 센 결과예요. 객체 이름을 그대로 읽을 수 있었어요. 매니페스트에 설정한 TLS는 통신할 때 주고받는 데이터를 암호화해요. 디스크에 쓴 데이터는 <a href="https://etcd.io/docs/v3.7/op-guide/security/">etcd 보안 문서</a>에 나온 대로 etcd 자체에서 암호화하지 않아요.<br>
+  &bull; Secret을 etcd에 암호문으로 저장하려면 API 서버의 <a href="https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/">저장 데이터 암호화(EncryptionConfiguration)</a>를 켜야 해요(22편). /var/lib/etcd와 백업 파일은 그 안에 든 Secret과 같은 수준으로 권한과 보관 위치를 관리하세요
+</div>
+
+<h2>5. 백업 대상을 확인해 보니 네 정적 파드 중 etcd만 클러스터 상태를 디스크에 남겨요</h2>
+
+<p>etcd를 "control plane의 유일한 Statefulset 구성 요소"라고 소개한 문장을 보고 제가 물었어요. "왜 스테이트풀셋이야?" 쿠버네티스에서는 파드마다 고정된 이름과 네트워크 식별자를 주고 전용 저장 공간도 연결할 수 있는 리소스를 <a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/">StatefulSet</a>이라고 해요. 그래서 etcd도 StatefulSet으로 띄웠다는 말로 들렸어요.</p>
+<p>누가 파드를 띄웠는지 직접 확인하려면 <code>kubectl -n kube-system get pod -l tier=control-plane -o yaml</code>에서 <code>metadata.ownerReferences</code>의 <code>kind</code>를 아래 OWNER 칸과 비교해 보세요. etcd-k8s-master를 포함해 네 파드 모두 Node였어요. 여기서 etcd는 노드의 kubelet이 매니페스트를 읽어 직접 띄우는 정적 파드예요(5편). 앞의 표현에서 맞는 부분은 etcd가 상태를 저장한다는 점이에요.</p>
+<div class="obsv-code"># 38-control-plane.txt 발췌 (19:34)
+NAME                                 NODE         IMAGE                                             OWNER
+etcd-k8s-master                      k8s-master   registry.k8s.io/etcd:3.7.0-0                      Node
+kube-apiserver-k8s-master            k8s-master   registry.k8s.io/kube-apiserver:v1.37.2            Node
+kube-controller-manager-k8s-master   k8s-master   registry.k8s.io/kube-controller-manager:v1.37.2   Node
+kube-scheduler-k8s-master            k8s-master   registry.k8s.io/kube-scheduler:v1.37.2            Node</div>
+<p>클러스터 상태를 디스크 어디에 저장하는지도 확인해 봤어요. 마스터의 <code>/etc/kubernetes/manifests</code>에서 네 파드의 설정 파일을 열고, 컨테이너에 연결한 디렉터리 목록(<code>volumeMounts</code>)에서 읽기 전용(<code>readOnly: true</code>)인 항목을 뺐어요.</p>
+<div class="obsv-code"># 38-etcd-watch-registry.txt 2절 (정적 파드 매니페스트의 hostPath 볼륨 중 쓰기 가능한 것)
+  etcd.yaml                      쓰기 가능한 마운트: ['/var/lib/etcd', '/etc/kubernetes/pki/etcd']
+  kube-apiserver.yaml            쓰기 가능한 마운트: 없음
+  kube-controller-manager.yaml   쓰기 가능한 마운트: 없음
+  kube-scheduler.yaml            쓰기 가능한 마운트: 없음</div>
+<p>쓰기 가능한 디렉터리는 etcd의 데이터 폴더와 인증서 폴더 두 곳이었어요. 이 중 클러스터 상태를 담은 db 파일은 <code>/var/lib/etcd</code> 아래에 있어요. API 서버와 스케줄러, 컨트롤러 매니저는 다시 뜨면 etcd나 API 서버에서 필요한 정보를 새로 받아요(39편). <span class="obsv-mark">이 구성에서 클러스터 상태를 디스크에 남기는 건 etcd뿐이라 백업과 복원도 etcd를 중심으로 해요(40편).</span></p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>파드를 지우면 삭제 기록이 한 줄 더 생겨요. 나중에 컴팩션으로 옛 기록을 정리해도 빈자리는 파일 안에 남아요.</b><br><br>
+  etcd는 메모리의 B트리에서 키 이름으로 리비전을 찾고, 그 번호로 디스크의 bbolt B+트리에서 값을 읽어요. myweb의 replicas를 6으로 바꾸자 version이 118에서 123으로 올랐는데, 다시 5로 되돌린 뒤에도 앞서 적어 둔 리비전으로 6개일 때의 값을 읽을 수 있었어요. nginx 파드를 만들고 지울 때는 같은 키에 PUT이 11번, DELETE가 1번 찍혔어요.<br><br>
+  이 클러스터에서는 API 서버가 5분마다 컴팩션을 요청해요. 4시간 넘게 지난 리비전을 읽으니 <code>required revision has been compacted</code>라는 오류가 났어요. 그래도 파일이 34.7MB나 된 건 실제로 쓰던 2.7MB 외에 빈 페이지 약 19MB와 미리 확보한 공간 약 13MB가 남아 있어서예요. 조각 모음으로 남은 키와 값을 새 파일에 옮기니 약 21ms 만에 파일이 4.2MB로 줄었어요.<br><br>
+  운영할 때는 파일 크기보다 먼저 DB SIZE가 한도에 얼마나 가까운지 봐요. IN USE가 그보다 훨씬 작다면 읽기와 쓰기가 잠시 멈춰도 괜찮을 때 조각 모음을 검토해요. 이 클러스터에서 상태를 디스크에 남기는 건 etcd뿐이고 API 서버에서 저장 데이터를 암호화하지 않으면 Secret도 평문으로 남아요. 백업 파일도 Secret처럼 다뤄야 해요.
+</div>
+
+</div>

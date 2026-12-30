@@ -1,6 +1,6 @@
 # 메트릭 수집 실습-5: 지수가중이동평균이 잊어 가는 속도를 잰다
 
-글: `posts/CS/Observability/metrics-pipeline/11_실습-5 - 지수가중이동평균이 잊어 가는 속도를 잰다.html`
+글: `posts/cs/observability/metrics-pipeline/11_실습-5 - 지수가중이동평균이 잊어 가는 속도를 잰다.html`
 (개념: 같은 시리즈 6편 "1분, 5분, 15분은 어디서 왔나")
 
 드롭위저드 `Meter` 에 계단식 부하(0 → 초당 100건 → 0)를 넣고 m1/m5/m15 가 오르고 내려오는 곡선을

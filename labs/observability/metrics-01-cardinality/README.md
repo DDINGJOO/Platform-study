@@ -1,6 +1,6 @@
 # 메트릭 수집 실습-1: 태그 하나가 시계열을 몇 개로 늘리는지 세어 본다
 
-글: `posts/CS/Observability/metrics-pipeline/06_실습-1 - 태그 하나가 시계열을 몇 개로 늘리는지 세어 본다.html`
+글: `posts/cs/observability/metrics-pipeline/06_실습-1 - 태그 하나가 시계열을 몇 개로 늘리는지 세어 본다.html`
 
 스프링 부트 앱의 카운터·타이머에 `user_id` 태그를 붙였다 떼면서 Prometheus head 시계열 수
 (`prometheus_tsdb_head_series`), 스크레이프 크기, Prometheus 메모리를 잰다.

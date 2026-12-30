@@ -4,7 +4,7 @@
 
 감사자 `final_audit`는 네 작성자 및 네 퇴고자와 다른 에이전트다. 퇴고 승인 대신 최종 HTML, 서비스 코드, Collector 설정, 원시 실행 자료, 실제 화면을 직접 대조했다. 2026-10-23 13:22 UTC 이후 읽기 전용 재검증을 수행했으며, 파일 수정·실습 재실행·증거 덮어쓰기를 하지 않았다. 이 보고서는 감사자의 최종 보고를 루트 에이전트가 저장한 것이다.
 
-아래 경로는 `labs/observability/otel-practice/`를 기준으로 한다. 대상 글은 `posts/CS/Observability/otel-practice/`의 네 편이다.
+아래 경로는 `labs/observability/otel-practice/`를 기준으로 한다. 대상 글은 `posts/cs/observability/otel-practice/`의 네 편이다.
 
 | ID | 판정 | 주장과 직접 대조한 근거 |
 |---|---|---|

@@ -1,0 +1,674 @@
+<!-- ============================================================
+  k8s 스터디 8편: 쿠버네티스에서 관측성(옵저버빌리티)이 필요한 이유
+  tistory-sketch-post 스타일 · 단일 HTML
+  스타일 블록은 템플릿을 수정 없이 그대로 복사했다.
+============================================================ -->
+<!-- lead: Prometheus가 수집 대상 14개에서 모두 응답을 받았는데 왜 노드의 CPU와 메모리 수치는 없을까요? 쿠버네티스에서 수집이 빠진 곳을 찾고, 파드를 지운 뒤에도 원인을 알아보려면 어떤 기록이 필요한지 살펴봐요. -->
+<!-- tags: 옵저버빌리티, 관측성, 네 가지 황금 신호, 쿠버네티스 이벤트, Prometheus up -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+/* 그림 3: 증상 넷은 처음부터 보이고, 원인을 한 줄씩 찾아간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s08a-dot { animation: k8s08a-dot 16s linear infinite; }
+  .k8s08a-beat { transform-box: fill-box; transform-origin: center; animation: k8s08a-beat 16s ease-in-out infinite; }
+  .k8s08a-end { animation: k8s08-end 16s linear infinite; }
+}
+@keyframes k8s08a-dot { 0% { transform: translate(322px, 111px); opacity: 0; } 2% { transform: translate(322px, 111px); opacity: 1; } 8% { transform: translate(364px, 111px); opacity: 1; } 10% { transform: translate(364px, 111px); opacity: 0; } 10.1%, 13% { transform: translate(322px, 191px); opacity: 0; } 15%, 16% { transform: translate(322px, 191px); opacity: 1; } 22% { transform: translate(364px, 191px); opacity: 1; } 24% { transform: translate(364px, 191px); opacity: 0; } 24.1%, 27% { transform: translate(322px, 271px); opacity: 0; } 29%, 30% { transform: translate(322px, 271px); opacity: 1; } 36% { transform: translate(364px, 271px); opacity: 1; } 38% { transform: translate(364px, 271px); opacity: 0; } 38.1%, 41% { transform: translate(322px, 351px); opacity: 0; } 43%, 44% { transform: translate(322px, 351px); opacity: 1; } 50% { transform: translate(364px, 351px); opacity: 1; } 52%, 100% { transform: translate(364px, 351px); opacity: 0; } }
+@keyframes k8s08a-beat { 0%, 61% { transform: scale(1); } 64% { transform: scale(1.06); } 67% { transform: scale(1); } 70% { transform: scale(1.06); } 73%, 100% { transform: scale(1); } }
+@keyframes k8s08-end { 0%, 56% { opacity: .22; } 60%, 96% { opacity: 1; } 100% { opacity: .22; } }
+/* 그림 5: 시간선이 20:00 에서 21:13 까지 같은 빠르기로 지나간다. 켜지는 때는 시간축의 x 좌표로 셈했다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s08b-veil { transform-box: fill-box; transform-origin: right center; animation: k8s08b-veil 16s linear infinite; }
+  .k8s08b-head { animation: k8s08b-head 16s linear infinite; }
+  .k8s08b-t06 { animation: k8s08b-t06 16s linear infinite; }
+  .k8s08b-t14 { animation: k8s08b-t14 16s linear infinite; }
+  .k8s08b-t02 { animation: k8s08b-t02 16s linear infinite; }
+  .k8s08b-hour { animation: k8s08b-hour 16s linear infinite; }
+  .k8s08b-t08 { animation: k8s08b-t08 16s linear infinite; }
+  .k8s08b-end { animation: k8s08b-end 16s linear infinite; }
+}
+@keyframes k8s08b-veil { 0%, 3% { transform: scaleX(1); opacity: .84; } 58%, 97% { transform: scaleX(0); opacity: .84; } 97.1% { transform: scaleX(0); opacity: 0; } 97.2% { transform: scaleX(1); opacity: 0; } 100% { transform: scaleX(1); opacity: .84; } }
+@keyframes k8s08b-head { 0% { transform: translateX(0); opacity: 0; } 2%, 3% { transform: translateX(0); opacity: 1; } 58% { transform: translateX(620px); opacity: 1; } 60%, 100% { transform: translateX(620px); opacity: 0; } }
+@keyframes k8s08b-t06 { 0%, 7% { opacity: .22; } 9%, 97% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s08b-t14 { 0%, 13.2% { opacity: .22; } 15.2%, 97% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s08b-t02 { 0%, 49.5% { opacity: .22; } 51%, 97% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s08b-hour { 0%, 52.5% { opacity: .22; } 54%, 97% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s08b-t08 { 0%, 54.2% { opacity: .22; } 55.7%, 97% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes k8s08b-end { 0%, 59% { opacity: .22; } 62%, 97% { opacity: 1; } 100% { opacity: .22; } }
+/* 그림 6: 이번에 실제로 돌린 두 줄에서만 점이 나오는 곳에서 보는 곳까지 간다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s08c-dot { animation: k8s08c-dot 16s linear infinite; }
+  .k8s08c-end { animation: k8s08-end 16s linear infinite; }
+}
+@keyframes k8s08c-dot { 0% { transform: translate(245px, 73px); opacity: 0; } 2%, 6% { transform: translate(245px, 73px); opacity: 1; } 10%, 13% { transform: translate(425px, 73px); opacity: 1; } 17%, 19% { transform: translate(600px, 73px); opacity: 1; } 20.5% { transform: translate(600px, 73px); opacity: 0; } 20.6%, 21% { transform: translate(245px, 144px); opacity: 0; } 23%, 27% { transform: translate(245px, 144px); opacity: 1; } 31%, 34% { transform: translate(425px, 144px); opacity: 1; } 38%, 40% { transform: translate(600px, 144px); opacity: 1; } 42%, 100% { transform: translate(600px, 144px); opacity: 0; } }
+/* 그림 8: 점이 ①부터 ④까지 올라가며 한 칸씩 확인한다 */
+@media (prefers-reduced-motion: no-preference) {
+  .k8s08d-dot { offset-path: path("M38 356 C 40 280, 36 160, 38 58"); offset-rotate: 0deg; animation: k8s08d-dot 16s linear infinite; }
+  .k8s08d-end { animation: k8s08-end 16s linear infinite; }
+}
+@keyframes k8s08d-dot { 0% { offset-distance: 0%; opacity: 0; } 1% { offset-distance: 0%; opacity: 1; } 4%, 11% { offset-distance: 10.7%; opacity: 1; } 17%, 25% { offset-distance: 37.6%; opacity: 1; } 31%, 39% { offset-distance: 64.4%; opacity: 1; } 45%, 54% { offset-distance: 91.3%; opacity: 1; } 57%, 100% { offset-distance: 91.3%; opacity: 0; } }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">📚 k8s 스터디 · 8편</div>
+  3편. VM으로 실습 노드를 만들 때 네트워크를 두 개 붙이는 이유<br>
+  4편. kubeadm 설치 전에 swap을 꺼야 하는 이유<br>
+  5편. kubeadm init이 만드는 인증서와 kubeconfig, 정적 파드<br>
+  6편. kubeadm 다음에 CNI를 따로 설치해야 하는 이유<br>
+  7편. 노드를 재시작한 직후의 Ready를 믿으면 안 되는 이유<br>
+  <b>8편. 쿠버네티스에서 관측성(옵저버빌리티)이 필요한 이유</b> &larr; 지금 이 글
+</div>
+
+<p>Prometheus에서 수집 대상 14개가 전부 <code>up</code>으로 나왔어요. 마지막으로 수치를 모을 때 14곳 모두에서 값을 읽어 왔다는 얘기예요. 그런데 정작 제가 찾던 9100번 포트는 목록 어디에도 없었어요.</p>
+<p>쿠버네티스 클러스터를 구성하는 서버 한 대 한 대를 노드라고 해요. 노드마다 CPU와 메모리를 얼마나 쓰고 디스크는 얼마나 남았는지 보려고 수치를 모아 저장하는 Prometheus를 설치했어요. 이런 수치를 메트릭이라고 해요. 노드의 메트릭을 내주는 프로그램이 node-exporter인데 이 프로그램이 쓰는 포트가 9100이에요.</p>
+<p>쿠버네티스에서는 컨테이너를 파드라는 단위로 묶어 실행해요. 작업을 맡는 워커 노드 세 대에 node-exporter 파드가 하나씩 떠 있었고 상태도 Running이었어요. 그런데 왜 Prometheus는 이 파드에서 메트릭을 한 건도 못 가져왔을까요?</p>
+<p>파드로 요청을 연결해 주는 쿠버네티스의 Service를 살펴봤어요. 그런데 연결 목록을 보니 node-exporter 파드 세 개의 주소가 하나도 없었어요.</p>
+<p><b>예상하지 못한 문제가 생겼을 때 이미 남아 있는 정보로 원인을 얼마나 잘 알아낼 수 있는지를 관측성(옵저버빌리티)이라고 해요.</b> 그런데 조사를 시작할 때까지 그 정보가 남아 있을까요? 로그는 프로그램이 무슨 일을 했는지 적어 둔 기록이에요. 이번 실습에선 파드를 지우고 나니 쿠버네티스에서 그 로그를 다시 읽을 수 없었어요.</p>
+<p>실습 환경은 1~7편에서 만든 쿠버네티스 v1.37.2 클러스터예요. Mac에서 Lima로 리눅스 가상 머신(VM) 4대를 띄우고 kubeadm으로 클러스터를 구성했어요. 클러스터를 관리하는 마스터 1대에 워커 3대예요. <a href="https://dding-shark.tistory.com/713">7편에서는 재시작한 노드의 Ready 표시</a>를 살펴봤는데 8편부터는 이 노드들을 지켜볼 도구를 설치해요.</p>
+<p>맨 앞에 <code>mac$</code>가 붙은 명령은 Mac 터미널에서, <code>master$</code>가 붙은 명령은 마스터 VM 안에서 실행했어요. 두 곳 모두 쿠버네티스 명령줄 도구인 kubectl로 같은 클러스터를 조회할 수 있게 해 뒀어요. Mac에서는 curl로 HTTP 요청을 보내고 jq로 응답에서 필요한 값을 골라냈어요. HTTP는 웹에서 요청과 응답을 주고받을 때 쓰는 규약이에요. <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/devops/k8s-study">실습 저장소의 명령과 출력</a>을 보면서 따라갈 수 있어요.</p>
+<p>노드 4대에서 수치를 모으기 시작한 뒤에도 문제가 하나 더 남았어요. 수치를 그래프로 그려 주는 Grafana에서 대시보드를 열었더니 절반 가까이가 N/A나 No data로 비어 있었거든요. 강의에서 "옵저버빌리티가 중요하다", "옵저버빌리티가 비주얼라이제이션을 만나야 한다"고 했는데, 수집한 값을 화면에 그리는 시각화까지 왜 따로 살펴봐야 하는지 이 두 사례로 알아볼게요.</p>
+<p><b>이 글에서 다룰 것</b><br>
+&middot; 수집 대상이 전부 up이었는데 왜 node-exporter의 수치는 없었을까?<br>
+&middot; 모니터링과 관측성은 무엇이 다르고 각각 왜 필요할까?<br>
+&middot; 쿠버네티스에서는 왜 kubectl만으로 부족할까?<br>
+&middot; 무엇을 살펴봐야 할까? 강의에서 꼽은 도구 일곱 개로는 각각 뭘 확인할 수 있을까?<br>
+&middot; 수치를 왜 그래프로 그려 볼까? 대시보드만 보면 무엇을 오해하기 쉬울까?<br>
+&middot; Prometheus가 멈추거나 모아 둔 기록이 사라지는 건 어떻게 알아챌까?</p>
+
+<h2>1. 수집 대상 14개가 전부 up인데 node-exporter는 목록에 없었어요</h2>
+
+<p><a href="https://github.com/brayanlee/k8s-prometheus">강의 저장소</a>에 있는 쿠버네티스 설정 파일(매니페스트)로 Prometheus 3.16.0을 띄웠어요. Mac에서 Prometheus의 <code style="overflow-wrap:anywhere">/api/v1/targets?state=active</code>로 요청을 보내 <a href="https://prometheus.io/docs/prometheus/latest/querying/api/#targets">수집 대상 목록</a>을 받아 봤어요. 직접 확인할 때는 Prometheus 주소 뒤에 이 경로를 붙이고, 응답의 <code>data.activeTargets</code>에서 상태(<code>health</code>)와 주소(<code>scrapeUrl</code>)를 나란히 보세요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/11/prometheus-targets-before.png" alt="Prometheus 3.16.0의 활성 수집 대상 14개를 job, 상태, 주소로 나열한 터미널 화면. kube-state-metrics 1개, kubernetes-apiservers 1개, kubernetes-cadvisor 4개, kubernetes-nodes 4개, kubernetes-service-endpoints 4개가 모두 up이고 9100 포트 주소는 없다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 1. 수집 대상 14개가 모두 up인데 목록에서 포트 번호가 9100인 줄은 하나도 없었어요.</div>
+
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 수집 대상 (target)과 up</div>
+  Prometheus가 주기적으로 HTTP 요청을 보내 수치를 읽어 오는 일을 스크레이프(scrape)라고 해요. 요청을 보낼 주소가 수집 대상이고, 목적이 같은 대상을 묶어 job이라고 불러요. 수집할 때마다 성공하면 1, 실패하면 0을 <code>up</code>에 적어요. 이렇게 시간순으로 값을 기록한 게 시계열이에요.
+</div>
+<p>수집 대상 14개는 모두 up이었어요. job 이름별로 묶어 보니 다섯 그룹으로 나뉘었어요.<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-apiservers</code> 1개: kubectl 같은 도구의 요청을 받아 클러스터 정보를 읽고 쓰는 API 서버<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-nodes</code> 4개: 각 노드에서 파드의 컨테이너를 실행하고 상태를 확인하는 kubelet<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-cadvisor</code> 4개: 노드마다 컨테이너 수치를 내는 cAdvisor<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;">kube-state-metrics</code> 1개: 쿠버네티스가 관리하는 항목(오브젝트)의 상태를 숫자로 보여 주는 프로그램이에요. 예를 들어 파드 수를 지정한 대로 유지하는 Deployment에서 지금 준비된 파드가 몇 개인지 알 수 있어요.<br>
+&middot; <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes-service-endpoints</code> 4개: 클러스터 안에서 서비스 이름에 맞는 IP 주소를 찾아 주는 CoreDNS 두 개(9153), Grafana(3000), Prometheus 자신(9090)</p>
+<p>마스터와 워커 세 대에서 kubelet과 cAdvisor의 수치는 잘 들어오고 있었어요. 하지만 node-exporter의 수치를 받으려면 이번 설정에선 Prometheus가 각 node-exporter 파드의 IP 주소와 9100 포트로 따로 요청을 보내야 해요.</p>
+<p><a href="https://prometheus.io/docs/concepts/jobs_instances/">Prometheus의 up 설명</a>을 보면 이 값으로 수집 대상이 응답하는지 감시할 수 있어요. 그런데 한 번도 수집 대상에 오른 적이 없다면 어떨까요? 요청을 보내지 않았으니 실패했다는 0조차 남지 않아요.</p>
+<p>Prometheus가 직접 찾아가서 수치를 읽는 방식을 <a href="https://prometheus.io/docs/introduction/overview/">pull 방식</a>이라고 해요. 찾아갈 주소는 설정에 적어 둘 수도 있고, 쿠버네티스 API 서버에서 계속 받아 올 수도 있어요. 이렇게 대상을 자동으로 찾는 기능이 <a href="https://prometheus.io/docs/prometheus/latest/configuration/configuration/#kubernetes_sd_config">서비스 디스커버리</a>예요.</p>
+<p>이번에 쓴 <code style="overflow-wrap:anywhere">kubernetes-service-endpoints</code> 설정을 보니 대상을 고르는 조건이 두 가지였어요. 먼저 파드로 요청을 연결해 주는 Service가 파드를 골라야 해요. 그래야 연결할 주소가 Endpoints에 들어가거든요. 그다음 Prometheus는 각 Service에 붙은 <code>prometheus.io/scrape</code> 주석(annotation)을 확인해요. 이 값이 <code>true</code>인 Service의 주소만 남기도록 <code>keep</code> 규칙을 설정해 뒀어요.</p>
+<p>쿠버네티스에서는 네임스페이스로 리소스를 구분해요. node-exporter의 Service는 <code>kube-system</code> 안에서 파드를 찾는데 정작 파드는 <code>monitoring</code>에 있었어요. 연결할 주소가 없었고, Service에 수집하라는 주석도 빠져 있었어요. <span class="obsv-mark">그래서 9100으로 수집을 시도했다가 실패한 기록도 없었어요.</span> <a href="https://dding-shark.tistory.com/717">11편</a>에서는 Service를 파드와 같은 곳으로 옮기고 주석을 붙인 다음 마스터에도 파드를 띄워요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: 14개 중 14개가 up이면 빠진 대상은 어떻게 찾을까요?</div>
+  "N / N up"에서 분모는 Prometheus가 찾아낸 대상 수예요. 노드마다 node-exporter를 하나씩 띄우기로 했다면 노드 4대에 대상도 4개가 있어야 하죠. 노드별로 주소를 대조한 다음 각 주소의 수집 상태도 확인해 보세요. 수집에 실패한 대상도 분모에 들어가거든요. 이번에 설정을 고치고 다시 세어 보니 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes-service-endpoints</code>가 4개에서 8개로 늘었고 전체는 18개가 됐어요.
+</div>
+
+<p>수정한 뒤 Mac에서 curl로 Prometheus API에 <code style="overflow-wrap:anywhere">count(node_uname_info)</code>를 질의하니 4가 나왔어요. 이번 설정에선 노드마다 이 시계열이 하나씩 생겨요. 이제 Grafana 13.3.0에서 Prometheus를 데이터 소스로 연결하고 강의에서 소개한 공개 대시보드 6417을 열어 봤어요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/12/grafana-6417-original-top.png" alt="Grafana에 가져온 6417 Kubernetes Cluster (Prometheus) 대시보드 원본. Cluster Pod·CPU·Memory·Disk Usage 네 칸이 N/A, CPU·Mem·Disk Capacity 세 칸이 No data, Number Of Nodes는 4, Nodes Out of Disk는 초록 바탕의 N/A, Nodes Unavailable은 0" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 2. 노드 네 대에서 수치가 들어오는 걸 확인하고 대시보드 6417을 열었어요. 사용률 네 칸은 N/A, 용량 세 칸은 No data이고 Nodes Out of Disk 칸에는 초록 바탕에 N/A가 떠 있어요.</div>
+
+<p>맨 위 사용률 네 칸에는 N/A, 용량 그래프 세 칸에는 No data가 떴어요. 노드 수(4)와 Deployment 패널에는 숫자가 나왔으니 Grafana가 Prometheus에서 값을 받아 오긴 했어요. 그래서 값이 없는 칸마다 어떤 이름으로 메트릭을 찾는지 확인해 봤어요.</p>
+<p>아래 curl 명령으로는 대시보드의 버전과 수정일을 확인해요. 메트릭 이름 옆에 적은 시계열 개수는 Prometheus에서 따로 확인했어요. 메트릭 이름을 하나씩 조회해서 이름마다 시계열이 몇 개씩 나오는지 셌어요. 6절의 curl 명령에서 <code>query=</code> 뒤에 메트릭 이름을 넣고 <code style="overflow-wrap:anywhere">jq ".data.result | length"</code>로 결과 개수를 세면 돼요. 여기서 0은 그 이름으로 찾은 시계열이 없다는 표시예요.</p>
+<div class="obsv-code">mac$ curl -s https://grafana.com/api/dashboards/6417 | jq -r '"\(.id) \(.name) revision=\(.revision) updated=\(.updatedAt)"'
+6417 Kubernetes Cluster (Prometheus) revision=1 updated=2018-06-06T23:51:56.000Z
+
+# 6417 rev1 패널 수식이 쓰는 메트릭이 우리 Prometheus 에 몇 개의 시계열로 있는지 (0 = 없음)
+kube_node_status_allocatable_cpu_cores               0
+...
+kube_pod_container_resource_requests_cpu_cores       0
+...
+node_filesystem_free                                 0
+node_filesystem_size                                 0
+kube_job_status_succeeded                            0
+
+# 지금 이름
+kube_node_status_allocatable                         32
+kube_node_status_capacity                            32
+kube_pod_container_resource_requests                 13
+...
+node_filesystem_free_bytes                           16
+node_filesystem_size_bytes                           16</div>
+<p>&rarr; 대시보드가 찾는 이름으로는 시계열이 0개인데 지금 쓰는 이름으로는 13~32개가 있었어요. 수집은 되고 있었지만 대시보드가 다른 이름을 찾고 있었던 거예요. 다만 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_job_status_succeeded</code>는 이름이 바뀌어서 0개인 게 아니에요. 이 메트릭은 쿠버네티스 Job마다 성공한 파드 수를 나타내요. Job은 정해진 작업을 마칠 때까지 파드를 실행해요. 1절에서 수집 대상을 묶어 부른 job과는 뜻이 달라요. 왜 0개인지는 2절에서 볼게요.</p>
+<p>실습 당시 <a href="https://grafana.com/grafana/dashboards/6417-kubernetes-cluster-prometheus/">대시보드 6417</a>은 UTC 기준으로 2018-06-06에 갱신한 첫 버전(revision 1)이었어요. 그때 쓰던 이름을 그대로 찾으니 새 이름으로 수집해 둔 값이 있어도 결과가 비어요. <a href="https://dding-shark.tistory.com/718">12편</a>에서는 이 이름들을 고치고도 N/A가 남은 이유를 살펴봐요.</p>
+<p>Prometheus는 9100번 포트로 요청조차 보내지 않았어요. 반면 CPU 요청량은 이미 수집했는데도 Grafana에서 옛 메트릭 이름으로 조회한 탓에 화면에 나오지 않았어요. 두 곳 모두 빨간 에러 표시가 없어서 수집 목록과 패널 수식을 따로 봐야 했어요.</p>
+
+<h2>2. 미리 정한 경고가 없어도 남은 기록으로 원인을 찾을 수 있어요</h2>
+
+<p>디스크 사용률이 80%를 넘으면 알림이 오게 해 뒀다고 해 볼게요. 오늘 알림이 한 번도 안 왔다면 디스크에 여유가 있다고 봐도 될까요? 사용률을 아예 수집하지 못해도 알림이 안 올 수 있어요.</p>
+<p>경고 조건을 정하거나 대시보드를 만들 때는 무엇을 확인할지 먼저 생각해요. 이번 실습에선 이런 질문을 해 볼 수 있겠죠. “node-exporter를 띄우기로 한 노드마다 9100번 포트가 수집 대상에 하나씩 있나?” 이렇게 미리 정한 항목을 지켜보는 게 모니터링이에요.</p>
+<p>그럼 “파드는 떠 있는데 왜 수집 목록에 9100이 없지?”처럼 미리 정해 두지 않은 질문은 어떨까요? API 서버에 남아 있던 Service 설정과 파드 주소를 보니 이 질문에도 답할 수 있었어요. 이렇게 미처 예상하지 못한 문제까지 남아 있는 정보로 조사할 수 있으면 관측성이 좋다고 해요.</p>
+<p>문제의 원인을 조사할 때는 모니터링과 관측성이 겹쳐요. <a href="https://sre.google/sre-book/monitoring-distributed-systems/">Google SRE 책의 분산 시스템 모니터링 장</a>에서도 모니터링의 목적에 문제가 생긴 뒤 원인을 찾는 일까지 포함해요.</p>
+
+<h3>같은 N/A라도 고칠 곳은 달라요</h3>
+<p>1절에서 본 Prometheus 수집 목록과 Grafana 대시보드에서 각각 무엇이 빠졌는지 그림 3에 정리했어요. 같은 대시보드의 아래쪽에 있어서 그림 2에는 나오지 않은 CPU·메모리 요청 칸과 Jobs 칸도 함께 넣었어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 440" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="노드 수치, CPU·메모리 요청, 디스크 사용률, Job 칸이 똑같이 안 보였지만 원인은 Service 설정, kube-state-metrics 메트릭 이름, node-exporter 메트릭 이름, Job이 없음으로 서로 달랐고 마지막은 고장이 아니었다">
+<defs>
+<marker id="k8arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+</marker>
+</defs>
+<text x="350" y="30" font-family="'Nanum Pen Script', cursive" font-size="25" fill="#3d3a34" text-anchor="middle">똑같이 안 보여도 원인은 넷</text>
+<text x="170" y="64" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#4a7fb5" text-anchor="middle">증상: 무엇이 안 보였나</text>
+<text x="528" y="64" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">원인: 왜 안 보였나</text>
+
+<path d="M25 78 C 115 76, 225 80, 315 77 C 317 99, 314 122, 316 144 C 225 146, 115 142, 26 145 C 23 122, 26 99, 25 78 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="170" y="106" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">대상 14개가 전부 up</text>
+<text x="170" y="131" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">그런데 9100은 목록에 없음</text>
+<g class="fm-2">
+<path d="M319 111 C 335 109, 352 113, 369 111" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k8arr1)"/>
+<path d="M375 79 C 470 76, 590 80, 680 78 C 682 100, 679 122, 681 145 C 590 147, 470 143, 376 144 C 373 122, 376 100, 375 79 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="528" y="106" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">Service가 다른 네임스페이스에 있음</text>
+<text x="528" y="131" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">파드를 못 고르고 scrape 주석도 없음 · 11편</text>
+</g>
+
+<path d="M26 158 C 115 156, 225 160, 314 157 C 316 179, 314 202, 315 224 C 225 226, 115 222, 25 225 C 23 202, 26 179, 26 158 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="170" y="186" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">CPU·메모리 요청 칸 N/A</text>
+<text x="170" y="211" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">…_requests_cpu_cores 시계열 0개</text>
+<g class="fm-4">
+<path d="M319 191 C 335 193, 352 189, 369 191" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k8arr1)"/>
+<path d="M376 158 C 470 160, 590 156, 681 158 C 683 180, 680 202, 680 225 C 590 227, 470 223, 375 224 C 373 202, 376 180, 376 158 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="528" y="186" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">kube-state-metrics의 옛 메트릭명</text>
+<text x="528" y="211" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">…_resource_requests 시계열 13개</text>
+</g>
+
+<path d="M25 238 C 115 240, 225 236, 315 238 C 317 260, 314 282, 316 304 C 225 306, 115 302, 26 305 C 24 282, 26 260, 25 238 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="170" y="266" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">Disk Usage 칸 N/A</text>
+<text x="170" y="291" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">node_filesystem_free 시계열 0개</text>
+<g class="fm-6">
+<path d="M319 271 C 335 269, 352 273, 369 271" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k8arr1)"/>
+<path d="M375 239 C 470 236, 590 240, 680 238 C 682 260, 679 282, 681 305 C 590 307, 470 303, 376 304 C 374 282, 376 260, 375 239 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="528" y="266" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">node-exporter의 옛 메트릭명</text>
+<text x="528" y="291" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">node_filesystem_free_bytes 시계열 16개</text>
+</g>
+
+<path d="M26 318 C 115 316, 225 320, 314 318 C 316 340, 314 362, 315 384 C 225 386, 115 382, 25 385 C 23 362, 26 340, 26 318 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="170" y="346" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">Jobs 칸 N/A</text>
+<text x="170" y="371" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">kube_job_status_succeeded 시계열 0개</text>
+<g class="fm-8">
+<path d="M319 351 C 335 353, 352 349, 369 351" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k8arr1)"/>
+<path d="M376 318 C 470 320, 590 316, 681 318 C 683 340, 680 362, 680 385 C 590 387, 470 383, 375 384 C 373 362, 376 340, 376 318 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<g class="k8s08a-beat"><text x="528" y="346" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="middle">Job이 하나도 없음: 고장 아님 ✔</text></g>
+<text x="528" y="371" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">Job 하나가 완료되자 시계열 1개 · 12편</text>
+</g>
+
+<circle class="fm-mo k8s08a-dot" cx="0" cy="0" r="6" fill="#b3502f"/>
+<g class="k8s08a-end"><text x="350" y="422" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">= 네 곳이 빈 이유는 제각각이었어요. Jobs 칸은 Job이 없어서 비어 있었어요</text></g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 3. 증상은 하나같이 "안 보임"이었는데 원인은 넷으로 갈렸어요. 그중 Jobs 칸은 고장이 아니었어요.</div>
+
+<p>그림 3에서 Jobs 칸은 왜 비었을까요? 이때는 클러스터에 Job이 하나도 없었어요. N/A를 전부 0으로 바꿔 놓으면 이름이 달라서 값을 못 찾은 칸도 Job이 없어서 빈 칸과 똑같이 보이겠죠.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 증상과 원인 (symptom, cause)</div>
+  사용자가 겪거나 화면에 드러나는 문제가 증상이고 그 문제가 생긴 이유가 원인이에요. CPU·메모리 요청 칸에서는 N/A가 증상이고 대시보드가 kube-state-metrics의 옛 메트릭 이름으로 조회한 게 원인이었어요. Disk Usage 칸에서는 node-exporter의 옛 메트릭 이름을 쓰고 있었어요.
+</div>
+<p>대시보드와 kube-state-metrics에서 쓰는 이름은 왜 달랐을까요? 강의 저장소의 kube-state-metrics 이미지는 64비트 x86 CPU용(amd64)인데 실습 노드의 CPU는 64비트 ARM 계열(arm64)이었어요. 그래서 원래 이미지는 실행해 보지 않고 첫 배포 전에 공식 이미지 v2.20.0으로 바꿨어요. 이때 프로그램이 정상인지 확인하는 헬스체크에 쓸 경로와 접근 권한도 함께 바꿨어요(11편). 이 버전에서는 대시보드 6417이 찾는 옛 이름으로 메트릭을 내놓지 않아서 처음 열었을 때부터 CPU·메모리 요청 칸에 N/A가 떴어요.</p>
+
+<h3>사용자가 겪은 실패와 시스템 안에서 보이는 징후를 함께 봐요</h3>
+<p>앞에서 본 SRE 책에서는 질의 수나 에러 수, 처리 시간, 서버 수명처럼 숫자로 잴 수 있는 값을 실시간으로 모으고 가공하고 집계해서 보여 주는 일까지 모니터링에 포함해요. 화면에 어떻게 보여 주느냐가 중요한 이유는 5절에서 살펴볼게요.</p>
+<p>같은 장에서 꼽은 모니터링의 다섯 가지 목적을 이번 실습에 대입해 볼게요.<br>
+&middot; <b>장기 추세 분석</b>이라면 노드마다 디스크에 남은 공간이 얼마나 빨리 줄어드는지 보겠죠. 이번 실습에선 디스크에 남은 공간을 나타내는 메트릭이 들어오는지만 확인했어요.<br>
+&middot; 설정을 고치기 전후로 수집 목록을 <b>비교</b>해 보니 처음엔 없던 9100번 포트가 노드마다 하나씩 보였어요.<br>
+&middot; 수집이 끊겼을 때 바로 조치해야 한다면 언제 <b>경고</b>를 보낼까요? 수집에 실패했을 때뿐 아니라 목록에서 노드가 빠졌을 때도 알려야 해요.<br>
+&middot; <b>대시보드</b>를 만들 때는 CPU 요청량과 실제 사용량을 구분해 표시해 보세요. 5절에서 볼 것처럼 6417에서는 제목만 보면 둘을 헷갈리기 쉬워요.<br>
+&middot; <b>사후 분석</b>을 할 때는 어떤 기록이 남아 있을까요? 3절에서는 이미 지운 파드의 로그와 이벤트를 다시 조회해 봤어요.</p>
+<p>모니터링으로 “무엇이 고장 났나?”와 “왜 고장 났나?”에 모두 답할 수 있어야 한다고 해요. 책에 나온 예를 보면 HTTP 500이나 404가 돌아온 게 증상이고 데이터베이스 서버가 연결을 거부한 게 원인이에요. 그런데 데이터베이스 담당자라면 연결 거부가 바로 원인을 찾아야 할 증상이겠죠.</p>
+<p>사용자처럼 바깥에서 직접 요청을 보내 동작을 확인하면 블랙박스 모니터링이에요. 지금 사용자가 겪는 문제를 확인하기에 좋아요. 반대로 아직 요청은 잘 처리되는데 자원이 곧 바닥날 것 같다면 시스템 안에서 내보내는 지표나 로그를 살펴보는 게 도움이 돼요. 이런 방식을 화이트박스 모니터링이라고 해요. Prometheus가 각 구성 요소의 <code>/metrics</code>에서 수치를 읽어 오는 게 한 예예요.</p>
+<p>이 책에서는 지연, 트래픽, 에러, 포화도를 네 가지 황금 신호라고 불러요. 네 신호를 모두 측정하고 하나라도 문제가 생기면 담당자에게 알리도록 해 뒀다면 모니터링은 웬만큼 갖춘 셈이라고 해요. 다만 포화도를 기준으로 경고를 보낼 때는 자원이 부족해 서비스에 문제가 생기기 직전에 알리라고 해요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 네 가지 황금 신호 (four golden signals)</div>
+  요청 하나를 처리하는 데 걸린 시간을 지연(latency)이라고 해요. 트래픽(traffic)은 일이 얼마나 몰리는지를 나타내요. 웹 서버라면 1초에 HTTP 요청을 몇 건 받는지로 잴 수 있어요. 에러(errors)는 실패한 요청의 비율로 재요. 포화도(saturation)를 잴 때는 서비스에 필요한 자원 중 여유가 가장 적은 자원을 얼마나 쓰고 있는지 봐요. 메모리가 빠듯하면 메모리 사용량을 봐요. 데이터를 읽고 쓰는 데 여유가 없다면 입출력(I/O)을 살펴보고요.
+</div>
+<p>에러 중에는 응답 코드만 봐서는 잡히지 않는 것도 있어요. 책에서는 실패를 세 가지로 나눠요. HTTP 500처럼 겉으로 드러나는 명시적인 실패가 있고, HTTP 200으로 성공했다고 답했지만 내용이 틀린 암묵적인 실패가 있어요. 나머지 하나는 정책으로 정한 실패인데, "응답 시간 1초를 약속했다면 1초를 넘긴 요청은 모두 에러"로 치는 식이에요. 예전에 쓴 글 「<a href="https://dding-shark.tistory.com/460">모든 대시보드가 초록불인데, 주문은 실패하고 있었다</a>」에서 두 번째 유형을 자세히 다뤘어요. 주문 요청에는 HTTP 200으로 답했지만 대기열(큐)에 넣어 둔 주문을 처리하다가 실패한 사례예요.</p>
+<p>6417의 Cluster CPU·Memory·Disk Usage 칸은 클러스터가 얼마나 찼는지 보여 주려고 만든 거라, 제가 보기에는 네 신호 중 포화도에 가까워요. 이 칸이 실제로 무엇을 재는지는 5절에서 다시 볼게요. 지연·트래픽·에러는 요청을 받는 서비스에서 재는 값이라, 아직 앱을 올리지 않은 이 클러스터의 대시보드에는 없어요. 관측 도구를 깔았다고 네 신호가 저절로 생기지는 않아요.</p>
+
+<h3>처음 보는 문제도 이미 남긴 정보로 조사할 수 있어요</h3>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 관측성 (observability)</div>
+  강의에서 말한 "옵저버빌리티"와 같은 말로, 시스템이 밖으로 내놓는 출력만 보고 안의 상태를 얼마나 잘 알아낼 수 있는지를 나타내요. CNCF 백서에 나온 정의인데, 제어 이론에서 쓰던 걸 가져왔어요.
+</div>
+<p><a href="https://opentelemetry.io/docs/concepts/observability-primer/">OpenTelemetry의 관측성 입문 문서</a>에서는 시스템 내부를 속속들이 몰라도 바깥에서 질문을 던져 가며 동작을 이해할 수 있다고 설명해요. 2023년 10월에 나온 <a href="https://github.com/cncf/tag-observability/blob/whitepaper-v1.0.0/whitepaper.md">CNCF 관측성 백서 1.0</a>에서는 이 차이를 질문으로 풀어요. 무엇을 확인할지 미리 아는 문제(known unknowns)는 모니터링으로 지켜볼 수 있어요. 관측성이 좋으면 어떤 질문을 해야 할지조차 몰랐던 문제(unknown unknowns)도 조사할 수 있고요.</p>
+<p>디스크가 80% 넘게 찼는지는 미리 물어볼 수 있었지만 "node-exporter 파드가 Running인데 왜 수집 목록에 없지?"라는 질문에 답하려면 수집 목록만 봐서는 부족했어요. 먼저 모든 네임스페이스에서 node-exporter 파드를 찾아보니 세 개 다 <code>monitoring</code>에 있었어요. 그럼 <code>kube-system</code>에 있는 Service는 어느 파드를 골랐을까요?</p>
+<p>1절에서 Prometheus는 <code>role: endpoints</code> 설정에 따라 Endpoints를 읽었어요. 저는 같은 Service에 연결된 파드 주소를 <a href="https://kubernetes.io/docs/concepts/services-networking/service/">EndpointSlice</a>에서 찾아봤어요. 쿠버네티스 v1.33부터는 Endpoints 대신 이 API를 쓰도록 권장해요. 쿠버네티스는 두 목록을 채울 때 모두 Service와 같은 네임스페이스에서 파드를 찾아요. <code>ENDPOINTS</code>가 <code>&lt;unset&gt;</code>으로 비어 있었고 Service의 주석을 보니 수집 표시도 없었어요. 이 정보는 이미 API 서버에 있어서 문제를 조사하려고 새로 기록을 남길 필요가 없었어요. OpenTelemetry 문서에도 앱을 제대로 계측했는지 가늠하는 기준이 나와요. 문제가 생겼을 때 계측을 더 하지 않고도 그동안 모은 정보로 원인을 조사할 수 있어야 해요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 계측 (instrumentation)</div>
+  앱이나 구성 요소가 자기 상태를 수치나 로그로 남기도록 코드를 추가하거나 실행 환경(런타임)을 설정하는 일이에요. Prometheus가 긁어 가는 <code style="font-family:Menlo,monospace;font-size:14px;">/metrics</code>도 누군가 계측해 둔 결과예요. 계측이 없으면 아무리 좋은 수집 도구를 깔아도 모을 게 없어요.
+</div>
+<p>CNCF 백서에서는 언젠가 쓸지도 모른다는 이유로 데이터를 더 모으기 전에 어떤 질문에 답하려는지, 그러려면 시스템에서 어떤 값이 나와야 하는지부터 정하라고 해요. <span class="obsv-mark">저도 강의 자료의 폴더 세 곳에 있는 매니페스트를 적용해 몇 분 만에 관측 도구를 띄웠어요. 그래도 노드 수치가 어디서 들어오는지, 대시보드가 어떤 값을 조회하는지는 따로 확인해야 알 수 있었어요.</span></p>
+<p>예전에 쓴 글 「<a href="https://dding-shark.tistory.com/459">관찰 가능성은 로그를 쌓는 일이 아니다</a>」에서는 질문에 따라 어떤 신호를 살펴보면 좋을지 더 자세히 다뤘어요.</p>
+
+<h2>3. 파드를 지운 뒤 남아 있던 실패 기록도 다음 조회에선 사라졌어요</h2>
+
+<p>1~7편에서는 주로 <code>kubectl get</code>으로 상태를 보고 <code>kubectl describe</code>로 최근에 무슨 일이 있었는지 살펴봤어요. 컨테이너가 남긴 로그는 <code>kubectl logs</code>로 읽었고요. 그런데 파드를 지우고 나서 이 명령들을 실행해 보니 같은 파드의 기록이라도 언제 조회하느냐에 따라 결과가 달랐어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 이벤트 (Event)</div>
+  쿠버네티스가 파드를 노드에 배치하거나 이미지를 내려받거나 컨테이너 상태 검사에 실패했을 때 API 서버에 남기는 기록이에요. 이벤트는 <code>kubectl describe</code> 출력 아래쪽에 나와요. <code>kubectl get events</code>로도 볼 수 있어요. 2편에서 Deployment로 파드가 뜨는 과정을 따라가며 읽었던 일곱 줄도 이벤트였어요.
+</div>
+
+<h3>다른 노드에 다시 띄우면 새 파드가 돼요</h3>
+<p><a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">쿠버네티스의 파드 수명 주기 문서</a>에 따르면 파드는 수명이 짧을 수 있어요. 파드가 다른 노드로 "다시 스케줄"되는 일은 없고, 거의 똑같은 새 파드가 대신 떠요. 새 파드는 이름이 같을 수도 있지만 오브젝트마다 붙는 고유 번호인 UID는 달라요. 이전 파드와 같은 노드에 놓인다는 보장도 없고요. IP도 파드마다 따로 받고, 같은 Deployment라도 지금 떠 있는 파드와 잠시 뒤에 떠 있는 파드가 다를 수 있어요(<a href="https://kubernetes.io/docs/concepts/services-networking/service/">Kubernetes: Service</a>).</p>
+<p>이번 실습에서도 그랬어요. node-exporter는 노드마다 파드를 하나씩 띄우는 DaemonSet으로 배포했는데, 11편에서 마스터에도 파드가 뜨도록 고쳐 다시 적용했더니 워커에 있던 파드 세 개가 모두 사라지고 이름이 다른 파드 네 개가 떴어요. 수집 대상은 파드 IP와 포트로 적혀서 파드가 바뀌면 대상도 바뀌어요. 주소를 고정해 두면 이걸 따라갈 수 없으니까, Prometheus는 서비스 디스커버리로 API 서버에서 대상을 계속 새로 받아 와요. 다만 1절에서 본 대로 여기서 고르지 못한 대상은 목록에 없어요.</p>
+
+<h3>파드를 지워도 한동안 이벤트는 조회할 수 있어요</h3>
+<p>1·2편에서 본 대로 kubectl은 API 서버에 지금 적혀 있는 오브젝트를 읽어 와요. 그래서 지운 오브젝트는 목록에 없고 바뀌기 전의 값도 볼 수 없어요. 그 "지금 값"조차 재부팅 전에 적힌 값일 수 있다는 건 7편에서 봤어요.</p>
+<p>이번에는 지운 파드 하나를 따라가 봤어요. 클러스터 상태를 보여 주는 웹 화면인 Headlamp를 kube-system에서 전용 네임스페이스로 옮겼어요(10편). 쿠버네티스에 앱을 설치하고 관리할 때 쓰는 도구가 Helm이에요. 기존 Headlamp를 삭제하는 명령인 <code style="font-family:Menlo,monospace;font-size:14px;">helm uninstall</code>을 실행하자 원래 있던 파드도 함께 지워졌어요. 아래는 옮긴 직후에 Headlamp에 로그인해서 본 개요 화면이에요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/10/headlamp-admin-user-overview.png" alt="Headlamp 개요 화면. CPU 8 단위, 메모리 15.25 GB, 파드 16/16, 노드 4/4가 100%로 표시되고 아래 경고 이벤트 목록(16건)에 headlamp 네임스페이스의 headlamp-86c49cb4f4-9srjd가 24초 전, kube-system의 headlamp-86c49cb4f4-lpwl8이 8분 23초 전에 Readiness probe failed, connection refused로 Unhealthy를 남긴 기록이 보인다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 4. 위쪽 개요에는 지금 상태(파드 16/16, 노드 4/4)가, 아래 이벤트에는 최근 기록이 나와요. 이 화면을 찍었을 때는 두 번째 줄에 나온 파드가 이미 사라지고 없었어요.</div>
+
+<p>이벤트 목록의 두 번째 줄을 보면 kube-system의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">headlamp-86c49cb4f4-lpwl8</code>이 8분 23초 전에 readiness probe에 실패했다고 나와요. readiness probe는 컨테이너가 트래픽을 받을 준비가 됐는지 kubelet이 주기적으로 확인하는 검사예요. 이 파드는 화면을 찍기 직전에 지웠는데 이벤트는 그대로 남아 있었어요.</p>
+<p>맨 위 줄은 새로 띄운 Headlamp 파드의 기록이에요. 두 파드 모두 뜬 직후에 <code>connection refused</code>로 한 번씩 검사에 실패했어요. 앱이 포트를 열기 전에 kubelet이 먼저 검사를 시도한 걸로 보여요. 그런데 네임스페이스를 옮긴 직후 새 파드를 조회했을 때는 이미 READY가 1/1이었어요. 화면 위쪽에도 파드 16/16, 노드 4/4가 100%로 나와요. 지금 상태만 보면 직전에 검사가 실패했다는 걸 알 수 없어요.</p>
+<p>Mac에서 이미 지운 파드의 이벤트와 로그를 다시 조회해 봤어요. 따라 해 볼 때는 아래 get pod와 logs 명령에 나오는 파드 이름과 네임스페이스를 각자 클러스터에서 지운 파드에 맞게 바꿔 주세요. 먼저 Unhealthy 이벤트가 찍힌 파드를 골라야 두 시점의 결과를 비교할 수 있어요. LAST 열의 Z는 UTC를 가리키고, 터미널 시각은 한국 시간(KST)이에요.</p>
+<div class="obsv-code">mac$ date '+%H:%M:%S %Z'
+21:02:41 KST
+
+mac$ kubectl get events -A --field-selector reason=Unhealthy -o custom-columns=NS:.metadata.namespace,OBJ:.involvedObject.name,LAST:.lastTimestamp,COUNT:.count
+NS            OBJ                         LAST                   COUNT
+headlamp      headlamp-86c49cb4f4-9srjd   2026-11-09T11:14:10Z   1
+kube-system   headlamp-7c58fdf68b-9bdfk   2026-11-09T11:05:33Z   2
+kube-system   headlamp-86c49cb4f4-lpwl8   2026-11-09T11:06:11Z   1
+
+mac$ kubectl get events -A --sort-by=.lastTimestamp -o custom-columns=LAST:.lastTimestamp | sed -n 2p   # 가장 오래된 이벤트
+2026-11-09T11:05:01Z
+
+mac$ kubectl -n kube-system get pod headlamp-86c49cb4f4-lpwl8
+Error from server (NotFound): pods "headlamp-86c49cb4f4-lpwl8" not found
+
+mac$ kubectl -n kube-system logs headlamp-86c49cb4f4-lpwl8
+error: error from server (NotFound): pods "headlamp-86c49cb4f4-lpwl8" not found in namespace "kube-system"</div>
+<p>&rarr; 21시 2분에 파드와 로그를 조회하니 둘 다 NotFound가 나왔는데, 이벤트 목록에는 20:06:11(UTC 11:06:11)에 readiness probe에 실패한 기록이 남아 있었어요. 클러스터 전체에서 가장 오래된 이벤트도 20:05:01에 찍혔으니 조회할 때까지 1시간이 채 안 된 셈이에요.</p>
+
+<h3>이벤트 보관 기간은 기본 1시간이에요</h3>
+<p>이벤트를 언제까지 보관할지는 kube-apiserver의 <code style="font-family:Menlo,monospace;font-size:14px;">--event-ttl</code> 플래그로 정하는데 기본값이 <code style="font-family:Menlo,monospace;font-size:14px;">1h0m0s</code>예요(<a href="https://kubernetes.io/docs/reference/command-line-tools-reference/kube-apiserver/">Kubernetes: kube-apiserver</a>). 보관 기간이 정해져 있고 같은 이유(Reason)의 이벤트가 계속 기록된다는 보장도 없어요. 그래서 Event API 문서에서는 이벤트를 참고 자료로만 쓰라고 해요(<a href="https://kubernetes.io/docs/reference/kubernetes-api/core/event-v1/">Kubernetes: Event v1</a>).</p>
+<p>우리 클러스터도 기본값 그대로인지 확인하고, 이벤트가 기록된 지 1시간이 넘은 21시 8분에 같은 조회를 다시 해 봤어요.</p>
+<div class="obsv-code">master$ sudo grep -c -- '--event-ttl' /etc/kubernetes/manifests/kube-apiserver.yaml
+0
+
+mac$ date '+%H:%M:%S %Z'
+21:08:12 KST
+
+mac$ kubectl get events -A --field-selector reason=Unhealthy -o custom-columns=NS:.metadata.namespace,OBJ:.involvedObject.name,LAST:.lastTimestamp,COUNT:.count
+NS         OBJ                         LAST                   COUNT
+headlamp   headlamp-86c49cb4f4-9srjd   2026-11-09T11:14:10Z   1
+
+mac$ kubectl get events -A --sort-by=.lastTimestamp -o custom-columns=LAST:.lastTimestamp | sed -n 2p   # 가장 오래된 이벤트
+2026-11-09T11:14:09Z</div>
+<p>&rarr; kube-apiserver 정적 파드 매니페스트에 <code style="font-family:Menlo,monospace;font-size:14px;">--event-ttl</code>이 없으니 기본값 1시간이 적용돼요. 21시 8분에 보니 kube-system의 Unhealthy 이벤트 두 건은 목록에서 빠졌고, 20:14:10에 생긴 headlamp 네임스페이스의 한 건만 남아 있었어요.</p>
+<p>lpwl8의 실패 기록은 21시 8분에 다시 조회했을 때 이미 사라졌어요. 두 번 조회한 결과로는 정확히 언제 지워졌는지 알 수 없어요. Headlamp도 같은 API 서버에서 이벤트를 읽어 오니 화면을 다시 열어도 이 기록은 볼 수 없겠죠.</p>
+
+<h3>파드를 지우면 kubectl logs로 로그를 읽을 수 없어요</h3>
+<p>컨테이너 로그도 파드보다 오래 남는다는 보장이 없어요. 쿠버네티스 문서에 나온 기본 동작은 이래요(<a href="https://kubernetes.io/docs/concepts/cluster-administration/logging/">Kubernetes: Logging Architecture</a>).<br>
+&middot; 파드가 노드에서 축출(evict)되면 그 파드의 컨테이너와 로그도 함께 없어져요.<br>
+&middot; 컨테이너가 재시작하면 kubelet은 종료된 컨테이너 하나를 로그와 함께 남겨 둬요. 그래서 직전 컨테이너의 로그를 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubectl logs --previous</code>로 볼 수 있어요.<br>
+&middot; kubelet은 로그 파일이 정해 둔 크기(<code style="font-family:Menlo,monospace;font-size:14px;">containerLogMaxSize</code>, 기본 10Mi)에 이르면 새 파일에 로그를 써요. 보관할 파일 수는 <code style="font-family:Menlo,monospace;font-size:14px;">containerLogMaxFiles</code>(기본 5)로 제한해요. <code style="font-family:Menlo,monospace;font-size:14px;">kubectl logs</code>로는 가장 최근 파일만 볼 수 있어요. 문서에 나온 예를 보면, 10MiB마다 파일을 바꾸게 해 뒀을 때 파드가 로그를 40MiB 썼더라도 볼 수 있는 양은 많아야 10MiB예요.</p>
+<p>그래서 이 문서에서는 노드·파드·컨테이너가 사라져도 필요한 기간만큼 로그를 보관할 수 있도록 저장소를 따로 두라고 해요. 이런 방식을 클러스터 수준 로깅이라고 불러요. 쿠버네티스에는 이런 저장소가 기본으로 들어 있지 않아요.</p>
+<p>위에서 lpwl8의 로그를 조회했을 때도 NotFound가 나왔어요. 오류 문구대로 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl logs</code>는 그 이름의 파드부터 찾고, 파드 오브젝트가 없으면 거기서 멈춰요. 노드 디스크에 로그 파일이 남았는지는 확인하지 않았지만, 남았더라도 kubectl로는 볼 수 없었어요. 이 파드에서 무슨 일이 있었는지, 조회할 때마다 어떤 기록이 남아 있었는지 그림 5에 시간순으로 정리했어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 410" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="21:02에 삭제된 Headlamp 파드와 로그를 조회했을 때 둘 다 NotFound가 나왔고, 20:06에 기록된 probe 실패 이벤트는 21:02까지 남아 있다가 21:08 조회에는 없었다">
+<defs>
+<marker id="k8arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+</marker>
+</defs>
+<text x="350" y="30" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">kube-system의 Headlamp 파드 하나가 남긴 기록</text>
+
+<path d="M111 52 C 112 120, 110 200, 111 296" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-dasharray="4 6" stroke-linecap="round"/>
+<path d="M179 52 C 180 120, 178 200, 179 296" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-dasharray="4 6" stroke-linecap="round"/>
+<path d="M587 52 C 588 120, 586 200, 587 296" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-dasharray="4 6" stroke-linecap="round"/>
+<path d="M638 52 C 639 120, 637 200, 638 296" fill="none" stroke="#8a8272" stroke-width="1.4" stroke-dasharray="4 6" stroke-linecap="round"/>
+<path d="M111 88 C 130 87, 160 89, 179 88" fill="none" stroke="#4a7fb5" stroke-width="10" stroke-linecap="round"/>
+<path d="M190 88 C 330 89, 480 87, 670 88" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="1 7" stroke-linecap="round"/>
+<path d="M111 146 C 130 145, 160 147, 179 146" fill="none" stroke="#4a7fb5" stroke-width="10" stroke-linecap="round"/>
+<path d="M190 146 C 330 147, 480 145, 670 146" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="1 7" stroke-linecap="round"/>
+<path d="M111 206 C 250 205, 480 207, 621 206" fill="none" stroke="#e5a33c" stroke-width="10" stroke-linecap="round"/>
+
+<rect class="fm-mo k8s08b-veil" x="60" y="46" width="620" height="245" fill="#fdfaf3"/>
+
+<text x="190" y="76" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">파드 오브젝트 (kubectl get)</text>
+<text x="190" y="134" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">컨테이너 로그 (kubectl logs)</text>
+<text x="190" y="194" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#3d3a34" text-anchor="start">Unhealthy 이벤트 (readiness probe 실패)</text>
+
+<path d="M45 298 C 250 299, 450 297, 680 298" fill="none" stroke="#3d3a34" stroke-width="2" stroke-linecap="round" marker-end="url(#k8arr2)"/>
+<path d="M60 292 C 60 296, 61 300, 60 304" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M315 292 C 315 296, 316 300, 315 304" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M570 292 C 570 296, 571 300, 570 304" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+<text x="60" y="320" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">20:00</text>
+<text x="315" y="320" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">20:30</text>
+<text x="570" y="320" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">21:00</text>
+
+<g class="k8s08b-t06"><text x="104" y="344" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">20:06 probe 실패</text></g>
+<g class="k8s08b-t14">
+<text x="196" y="366" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">20:14 새 릴리스 설치</text>
+<text x="400" y="76" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">21:02 조회 때 NotFound</text>
+<text x="400" y="134" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">21:02 조회 때 NotFound</text>
+<text x="190" y="262" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">20:14:34 Headlamp 화면에 "8분 23초 전"으로 보임 (그림 4)</text>
+</g>
+<g class="k8s08b-t02"><text x="572" y="344" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">21:02 조회</text><text x="581" y="194" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="end">21:02 있음</text></g>
+<g class="k8s08b-hour"><text x="400" y="232" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#c07f18" text-anchor="middle">기본 보관 기간은 1시간이에요. 정확한 만료 시각은 몰라요</text></g>
+<g class="k8s08b-t08"><text x="640" y="366" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">21:08 조회</text><text x="643" y="194" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#b3502f" text-anchor="start">21:08 없음</text></g>
+<g class="fm-mo k8s08b-head"><path d="M60 48 C 61 130, 59 210, 60 304" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/></g>
+<g class="k8s08b-end"><text x="350" y="398" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= 21:02에 남아 있던 검사 실패 이벤트도 21:08에는 보이지 않았어요</text></g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 5. 이미 지운 파드와 그 파드의 로그를 21:02에 조회하니 둘 다 NotFound가 나왔어요. 그때까지 남아 있던 검사 실패 이벤트도 21:08에는 보이지 않았어요.</div>
+
+<h3>이 클러스터에선 Metrics API가 없어 kubectl top도 쓸 수 없었어요</h3>
+<p>그럼 CPU·메모리 사용량을 보여 주는 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl top</code>은 어떨까요? 우리 클러스터에서 쳐 보면 이렇게 끝나요.</p>
+<div class="obsv-code">master$ kubectl top nodes
+error: Metrics API not available
+
+master$ kubectl get apiservices | grep -i metrics || echo '(metrics.k8s.io 없음)'
+(metrics.k8s.io 없음)</div>
+<p>&rarr; 클러스터에 Metrics API를 내놓는 구성 요소가 없어서 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl top</code>이 쓸 데이터도 없어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: Metrics API와 metrics-server</div>
+  노드·파드의 CPU·메모리 사용량을 쿠버네티스 API로 조회할 수 있게 해 주는 게 Metrics API예요. 각 노드의 kubelet에서 그 수치를 가져와 Metrics API로 내놓는 일은 metrics-server가 해요(<a href="https://kubernetes.io/docs/tasks/debug/debug-cluster/resource-metrics-pipeline/">Kubernetes: Resource metrics pipeline</a>).
+</div>
+<p>CPU·메모리 사용량에 따라 파드 수를 조절하는 HorizontalPodAutoscaler와 <code>kubectl top</code>은 Metrics API를 써요. <a href="https://kubernetes.io/docs/concepts/cluster-administration/observability/">쿠버네티스 관측성 문서</a>를 보면 v1.37에서 Metrics API가 Stable이 됐어도 실제로 응답할 프로그램은 따로 필요해요. 저는 kubeadm으로 클러스터를 만들 때 metrics-server를 설치하지 않았어요. 이 API는 자동 확장이나 간단한 점검에 필요한 자원 사용량을 조회할 때 써요. 지난 추이까지 보려면 Prometheus처럼 값을 모아 저장할 도구가 필요해요.</p>
+
+<p><span class="obsv-mark">21시 2분에는 지운 파드가 검사에 실패한 시각까지 알 수 있었는데 21시 8분엔 그 단서도 사라졌어요.</span> 기본 보관 기간이 1시간이라고 해서 파드를 지운 뒤로 1시간이 더 주어지진 않아요. 그럼 이번에 설치한 Prometheus가 모은 수치는 얼마나 오래 남을까요? 6절에서 저장 설정을 확인해 볼게요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: 이벤트와 로그는 사라지기 전에 밖으로 보내요</div>
+  기본 보관 기간이 1시간이라 <code style="font-family:Menlo,monospace;font-size:14px;">kubectl get events</code>로 나중에 조회하면 필요한 기록이 빠져 있을 수 있어요. 나중에 Unhealthy 이벤트를 다시 읽으려면 사라지기 전에 Event 오브젝트 자체를 수집해 클러스터 밖에 저장해 두세요. 네임스페이스와 파드 이름으로 이벤트를 찾은 뒤에는 대상 파드의 UID와 이벤트가 발생한 시각도 확인하세요. 같은 이름으로 새 파드가 떴을 수도 있거든요. 리소스가 바뀔 때 알림만 받아서는 이벤트 원문을 다시 찾기 어려워요. 로그는 노드마다 수집 에이전트(예: Fluent Bit, Fluentd)를 돌려서 로그 파일을 읽고 중앙 로그 저장소로 보내요. 쿠버네티스 Observability 문서에 따르면 대부분의 클러스터가 이 방식을 써요. <code style="font-family:Menlo,monospace;font-size:14px;">--event-ttl</code> 값을 바꾸는 방법도 있지만 이번 실습에서는 바꿔 보지 않았어요.
+</div>
+
+<h2>4. 신호 다섯 종류와 도구 일곱 개, 이번엔 이벤트와 메트릭부터 봤어요</h2>
+
+<p>지운 파드가 언제 검사에 실패했는지는 이벤트에서 찾았어요. 반면 CPU 요청량이 얼마나 늘었는지 보려면 시간대별로 수치를 남겨 둬야 해요. CNCF 백서에서는 이렇게 시스템의 상태를 알아볼 수 있는 수치나 기록을 신호(signal)라고 불러요.</p>
+<p>요청 하나가 여러 서비스를 거쳐 간 경로를 기록한 게 트레이스예요. 흔히 메트릭·로그·트레이스를 "관측성의 세 기둥(three pillars)"이라고 하는데 백서에선 "주요 신호(primary signals)"라고 부르자고 해요. 비용을 고려해 메트릭과 로그부터 모으고 필요할 때 트레이스를 추가할 수도 있거든요. 코드가 자원을 어디에 쓰는지 보여 주는 프로파일이나 프로그램이 비정상 종료될 때 남기는 크래시 덤프도 단서가 돼요.</p>
+<p><b>메트릭</b>은 데이터를 숫자로 나타낸 거예요. 온도처럼 원래 숫자인 데이터도 있고, 웹 서버가 받은 HTTP 요청 수처럼 집계해서 숫자로 만든 데이터도 있어요. 메트릭은 이름과 라벨 묶음, 그리고 시점별 값으로 이뤄져요. 라벨은 <code style="font-family:Menlo,monospace;font-size:14px;">resource="cpu"</code>처럼 키와 값으로 된 표시인데, 이름과 라벨이 모두 같은 것끼리 모여 시계열 하나가 돼요. 1절에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_node_status_allocatable</code>이라는 이름 하나에 시계열이 32개 있었는데, 노드 4대와 자원 8종류의 조합마다 하나씩 생겨서 그래요.</p>
+<p><b>로그</b>를 읽으면 운영체제나 애플리케이션이 무슨 일을 했는지 알 수 있지만 형식이 제각각이라 필요한 내용을 추려 내기 어려울 때가 있어요. 로그가 빠짐없이 전달된다는 보장도 없어서 백서에서는 중요한 데이터를 로그에만 남기지 말라고 해요. OpenTelemetry 문서에서도 어디서 어떤 코드를 호출했는지 따라가려면 로그를 트레이스와 연결하는 게 좋다고 설명해요.</p>
+<p><b>트레이스</b>에서 HTTP 요청을 처리한 구간과 데이터베이스를 조회한 구간을 따로 볼 수 있어요. 이렇게 작업 하나를 실행한 기록을 스팬이라고 해요. 스팬을 따라가면 요청이 서비스와 큐, 데이터베이스를 거치는 동안 어디서 무슨 일이 있었는지 알 수 있어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 트레이스와 스팬 (trace, span)</div>
+  추적 ID가 같은 스팬을 모으면 트레이스가 돼요. 스팬 사이의 부모·자식 관계를 따라가면 어떤 작업에서 다음 작업을 호출했는지 알 수 있어요. 서비스끼리 요청을 주고받으면서 추적 정보도 함께 넘기는 일을 컨텍스트 전파라고 해요. 이때 쓰는 HTTP 헤더와 값의 형식은 <a href="https://www.w3.org/TR/trace-context/">W3C Trace Context 표준</a>에 나와 있어요.
+</div>
+<p><b>프로파일</b>을 보면 코드의 어느 부분이 CPU·메모리 같은 자원을 얼마나 쓰는지 알 수 있어요. 프로파일을 꾸준히 모아 두면 다른 도구로 성능 문제를 발견했을 때 그 원인까지 파고들 수 있어요. <b>덤프</b>는 프로세스가 죽은 순간의 메모리 이미지예요. 백서에서는 앱(예: 파드)이 죽으면 재시작하기 전에 코어 덤프 파일을 영구 볼륨에 남길 수 있게 해 둬야 한다고 해요. 3절에서 본 "증거가 먼저 사라진다"는 문제가 덤프에서도 똑같이 생겨요.</p>
+<p>쿠버네티스에서 메트릭이 어디서 나오는지는 쿠버네티스 Observability 문서에 구체적으로 나와 있어요. kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, kubelet 다섯 구성 요소가 <code style="font-family:Menlo,monospace;font-size:14px;">/metrics</code> 엔드포인트에서 Prometheus 형식으로 메트릭을 내놓아요. kubelet에는 <code style="font-family:Menlo,monospace;font-size:14px;">/metrics/cadvisor</code>, <code style="font-family:Menlo,monospace;font-size:14px;">/metrics/resource</code>, <code style="font-family:Menlo,monospace;font-size:14px;">/metrics/probes</code>도 있어요. 쿠버네티스 오브젝트의 상태는 kube-state-metrics 같은 애드온이 보태 줘요.</p>
+<p>이 목록을 1절의 수집 대상과 맞춰 보니 빠진 게 더 있었어요. 다섯 구성 요소 중 우리 목록에 있던 건 API 서버(<code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-apiservers</code>)와 kubelet(<code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-nodes</code>, <code style="font-family:Menlo,monospace;font-size:14px;">kubernetes-cadvisor</code>) 둘이에요. kube-scheduler, kube-controller-manager, kube-proxy는 강의 설정의 어느 job에도 걸리지 않아서 목록에 없었어요. 목록에 없는 구성 요소는 이번에도 빨간 줄로 보이지 않았어요.</p>
+<p>강의에서 대표적인 관측 도구로 꼽은 건 Kubernetes Dashboard, Prometheus, Grafana, ELK, Kubewatch, Jaeger, OpenTelemetry 일곱 개예요. 도구마다 어떤 신호를 맡는지 정리해 보면 그림 6이 돼요. 이번에 직접 확인한 건 위쪽 두 줄에 파란 실선으로 표시한 상태·이벤트와 메트릭이에요. 나머지는 공식 문서와 README를 참고했어요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 500" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="신호마다 나오는 곳, 모으고 저장하는 곳, 보여 주는 화면이 다르고, 이번 실습에서는 상태·이벤트와 메트릭 두 줄까지 다뤘다">
+<text x="350" y="30" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">신호마다 모으는 곳과 보는 곳이 따로 있어요</text>
+<text x="85" y="62" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">신호</text>
+<text x="245" y="62" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">어디서 나오나</text>
+<text x="425" y="62" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">모으고 저장</text>
+<text x="600" y="62" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">보여 주고 알리기</text>
+
+<g class="fm-1">
+<path d="M20 74 C 230 71, 470 76, 685 73 C 687 95, 684 115, 686 134 C 470 137, 230 132, 21 135 C 18 115, 21 95, 20 74 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="110" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#4a7fb5" text-anchor="middle">상태·이벤트</text>
+<text x="245" y="110" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">오브젝트·이벤트</text>
+</g>
+<g class="fm-2">
+<text x="425" y="110" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">API 서버(이벤트 기본 1시간)</text>
+</g>
+<g class="fm-3">
+<text x="600" y="99" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">Dashboard → Headlamp</text>
+<text x="600" y="122" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">Kubewatch → 웹훅 알림</text>
+</g>
+
+<g class="fm-4">
+<path d="M21 144 C 230 146, 470 141, 686 144 C 684 165, 686 185, 685 205 C 470 207, 230 203, 20 205 C 22 185, 19 165, 21 144 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="181" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#4a7fb5" text-anchor="middle">메트릭</text>
+<text x="245" y="170" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">/metrics 엔드포인트</text>
+<text x="245" y="192" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">API 서버·kubelet·exporter</text>
+</g>
+<g class="fm-5">
+<text x="425" y="181" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">Prometheus (pull로 수집)</text>
+</g>
+<g class="fm-6">
+<text x="600" y="181" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">Grafana</text>
+</g>
+
+<g class="fm-7">
+<path d="M20 215 C 230 212, 470 217, 685 214 C 687 235, 684 255, 686 275 C 470 278, 230 273, 21 276 C 18 255, 21 235, 20 215 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="8 8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="251" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">로그</text>
+<text x="245" y="251" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">stdout·stderr, /var/log</text>
+<text x="425" y="241" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">ELK: Elasticsearch</text>
+<text x="425" y="263" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">(색인·검색)</text>
+<text x="600" y="251" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">ELK: Kibana (화면)</text>
+<path d="M21 285 C 230 287, 470 282, 686 285 C 684 306, 686 326, 685 346 C 470 348, 230 344, 20 346 C 22 326, 19 306, 21 285 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.2" stroke-dasharray="8 8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="322" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="middle">트레이스</text>
+<text x="245" y="322" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">계측한 앱이 남긴 스팬</text>
+<text x="425" y="322" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">Jaeger (수집)</text>
+<text x="600" y="322" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">Jaeger (화면)</text>
+</g>
+
+<g class="fm-8">
+<path d="M20 356 C 230 353, 470 358, 685 355 C 687 374, 684 391, 686 408 C 470 411, 230 406, 21 409 C 18 391, 21 374, 20 356 Z" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-dasharray="1 7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="388" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272" text-anchor="middle">프로파일·덤프</text>
+<text x="245" y="388" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">런타임·프로세스</text>
+<text x="512" y="388" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">강의 도구 목록에는 없음</text>
+<path d="M160 420 C 330 418, 520 422, 686 419 C 688 430, 685 441, 687 452 C 520 454, 330 450, 161 453 C 158 441, 161 430, 160 420 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="85" y="433" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">메트릭·로그·</text><text x="85" y="453" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">트레이스 공통</text>
+<text x="423" y="442" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#2e6b41" text-anchor="middle">OpenTelemetry: 앱 계측 + Collector가 텔레메트리를 받아 처리해 내보냄</text>
+</g>
+
+<circle class="fm-mo k8s08c-dot" cx="0" cy="0" r="6" fill="#b3502f"/>
+<g class="k8s08c-end">
+<text x="350" y="485" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">= 이번 실습에서는 파란 테두리 안의 상태·이벤트와 메트릭을 확인했어요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 6. 신호마다 모으는 도구와 보는 화면이 따로 있어요. 이번 실습에서는 위의 두 줄, 상태·이벤트와 메트릭까지 다뤘어요.</div>
+
+<p>Kubernetes Dashboard는 <a href="https://github.com/kubernetes/dashboard">공식 저장소</a>가 아카이브돼서 9편에서는 Headlamp를 대신 썼어요. 둘 다 API 서버에 남아 있는 리소스 상태와 이벤트를 보여 줘요. 시간에 따른 변화를 그래프로 보려면 Prometheus에 저장한 메트릭을 Grafana에서 조회해 그릴 수 있어요.</p>
+<p>3절에서 지운 파드의 로그를 나중에 다시 읽으려면 삭제 전에 로그를 따로 저장해 둬야 해요. 로그를 모아 검색하는 <a href="https://www.elastic.co/elastic-stack">Elastic Stack</a>이 한 예예요. 강의에서 말한 ELK는 이 중 Elasticsearch, Logstash, Kibana의 머리글자를 딴 이름이에요. <a href="https://github.com/robusta-dev/kubewatch">Kubewatch</a>로 파드가 지워졌다는 알림을 받아도 그 파드가 남긴 로그까지 읽을 수 있는 건 아니에요.</p>
+<p>OpenTelemetry는 어느 한 신호만 맡는 도구가 아니에요. 애플리케이션 코드를 계측해서 시스템을 관측할 수 있게 만들 때 써요. 함께 쓰는 OpenTelemetry Collector는 트레이스를 포함한 텔레메트리, 그러니까 시스템이 내보내는 신호 데이터를 받아서 처리하고 내보내요. 쿠버네티스 1.37에서는 쿠버네티스 구성 요소의 스팬도 OTLP(OpenTelemetry 프로토콜)로 내보낼 수 있어요.</p>
+<p>HTTP 요청 하나가 유독 오래 걸렸다면 Jaeger에서 그 요청의 트레이스를 열어 보세요. 데이터베이스 조회가 별도 스팬으로 남아 있으면 그 조회에 얼마나 걸렸는지 알 수 있어요.</p>
+<p>무엇부터 모아야 할지 막막하다면 백서의 권고대로 지금 모으고 있는 신호부터 확인해 보세요. 클라우드 네이티브 환경에서는 대개 메트릭부터 제대로 모으고 차츰 다른 신호를 추가하면 비용을 아끼면서 효과도 빨리 볼 수 있다고 해요. 저도 Prometheus와 Grafana부터 띄우고 로그와 트레이스는 뒤로 미뤘어요. 이때 메트릭이 잘 들어오는지 확인하려면 1절에서처럼 노드별로 수집 주소부터 대조해야 해요.</p>
+<p>클러스터가 아니라 그 위에서 도는 서비스를 볼 때는 2절의 네 가지 황금 신호에서 시작하면 돼요. OpenTelemetry 문서에서는 여기에 사용자의 관점을 더해요. 서비스가 얼마나 잘 작동하는지 수치로 나타낸 지표를 SLI라고 해요. 사용자가 체감하는 품질을 보여 주는 지표가 좋아요. 이 클러스터에 사용자 요청을 받는 앱을 올리고 나면 웹 페이지가 뜨는 데 얼마나 걸리는지 재 볼 수 있어요. <span class="obsv-mark">어떤 도구를 쓸지보다 누구의 질문에 답할지를 먼저 생각하면 무엇을 살펴봐야 할지 정하기 쉬워요.</span></p>
+
+<h2>5. CPU Usage가 23.1%여도 실제로 그만큼 쓰고 있다는 뜻은 아니에요</h2>
+
+<p>강의에서 "옵저버빌리티가 비주얼라이제이션을 만나야 한다"고 했어요. 노드 4대에 파드를 더 배치할 여유가 있는지 보려면 모아 둔 수치를 어떻게 보여 주는 게 좋을까요?</p>
+<p>2절에서 본 SRE 책의 모니터링 정의에는 데이터를 모으고 집계해서 보여 주는 일(displaying)까지 들어가요. 서비스에 관한 기본적인 질문에 대시보드만 보고도 답할 수 있도록 보통 네 가지 황금 신호를 담는다고 해요. CNCF 백서에서도 사람이나 기계가 상태를 파악한 다음 그에 맞게 조치할 수 있어야 한다고 설명해요.</p>
+<p>12편에서 고친 대시보드 6417을 열어 보니 CPU Usage가 23.1%였어요. 같은 줄에 Pod Usage 5.23%, Memory Usage 1.58%, Disk Usage 21.9%도 나왔고요. 이 중 CPU는 어떻게 계산했을까요?</p>
+<p>노드가 파드에 할당할 수 있는 자원을 기록한 시계열 32개와 컨테이너가 요청한 자원을 기록한 시계열 13개에서 각각 <code>resource="cpu"</code>가 붙은 값만 더해 봤어요. 노드 4대가 내줄 수 있는 CPU는 8코어였고 컨테이너가 요청한 양은 1.85코어였어요. 1.85를 8로 나눠 백분율로 나타내면 화면에서 본 23.1%가 나와요.</p>
+<p>그런데 23.1%는 네 대를 합쳐서 계산한 값이에요. 새 파드 하나가 요청한 자원을 한 노드에서 다 할당할 수 있어야 해요. <a href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#how-pods-with-resource-requests-are-scheduled">파드를 배치할 때</a>는 노드마다 할당 가능한 CPU와 메모리에서 이미 배치된 파드의 요청량을 빼 보세요. 남은 CPU와 메모리는 각각 새 파드가 요청한 양만큼은 있어야 해요. 파드가 특정 라벨을 요구한다면 노드에 그 라벨도 붙어 있어야 해요. 노드에도 메트릭처럼 키와 값으로 라벨을 붙일 수 있거든요.</p>
+<p>이렇게 대시보드만 보고 판단하면 놓치기 쉬운 점이 네 가지 있었어요.</p>
+<p><b>첫째, 클러스터 전체의 요청 비율만 보면 어느 노드에 새 파드를 배치할 수 있는지 알 수 없어요.</b> CPU에 여유가 있는 노드와 메모리에 여유가 있는 노드가 서로 다를 수도 있거든요.</p>
+<p><b>둘째, 결과가 비어도 칸에 색이 칠해져요.</b> 그림 2의 Nodes Out of Disk 칸에는 초록 바탕에 N/A가 떠 있었어요. 이 칸에서는 선택한 노드 중 OutOfDisk 조건이 참인 노드가 몇 대인지 보려고 status="true"인 시계열의 값을 더해요. 그런데 Prometheus에서 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_node_status_condition{condition="OutOfDisk"}</code>로 조회해 보니 이 조건의 시계열이 아예 없었어요. 그래도 패널 바탕이 초록색이라 멀리서 보면 디스크가 꽉 찬 노드가 한 대도 없는 것처럼 보였어요.</p>
+<p><b>셋째, 제목과 수식이 서로 다를 수 있어요.</b> Mac에서 강의 저장소의 <code>grafana/</code>와 <code>prometheus/</code> 폴더가 있는 디렉터리로 이동해 주세요. 대시보드 6417의 설정은 항목 이름과 값을 짝지어 적는 JSON 형식으로 저장돼 있어요. 아래 jq 명령으로 원본 파일에서 패널 제목과 수식을 한 쌍씩 뽑아 볼게요. 6절에서 설정 파일을 읽을 때도 같은 디렉터리에서 실행하면 돼요.</p>
+<div class="obsv-code">mac$ jq -r '.. | objects | select(has("title") and has("targets")) | "\(.title)\t\([.targets[].expr] | join(" || "))"' grafana/kubernetes-cluster-prometheus_rev1.json | grep -E '^(Cluster CPU Usage|Nodes Unavailable|Jobs Succeeded)'
+Cluster CPU Usage	sum(kube_pod_container_resource_requests_cpu_cores{node=~"$node"}) / sum(kube_node_status_allocatable_cpu_cores{node=~"$node"})
+Nodes Unavailable	sum(kube_node_spec_unschedulable{node=~"$node"})
+Jobs Succeeded	sum(kube_job_status_succeeded{namespace=~"$namespace"})
+Jobs Succeeded	sum(kube_job_status_active{namespace=~"$namespace"})</div>
+<p>&rarr; 위에서부터 수식의 분자와 분모, 그리고 더하는 대상을 읽어 보세요. "CPU Usage"는 할당 가능한 CPU 중 컨테이너가 요청한 비율이고, "Nodes Unavailable"은 새 파드 배치를 막아 둔 노드 수예요. "Jobs Succeeded"는 두 칸인데 두 번째 수식은 <a href="https://github.com/kubernetes/kube-state-metrics/blob/v2.20.0/docs/metrics/workload/job-metrics.md">각 Job의 활성 파드 수</a>를 더해요.</p>
+<p>그러니 CPU Usage가 23.1%라고 해서 CPU를 실제로 23.1% 쓰고 있는 건 아니에요. 파드들이 요청해 둔 CPU가 할당 가능한 CPU의 23.1%인 거예요. 분자인 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_pod_container_resource_requests</code>는 컨테이너가 요청한 자원의 양이고(<a href="https://github.com/kubernetes/kube-state-metrics/blob/v2.20.0/docs/metrics/workload/pod-metrics.md">kube-state-metrics: Pod metrics</a>), 분모인 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_node_status_allocatable</code>은 노드에서 계속 실행되는 시스템 프로그램(데몬) 몫을 빼고 파드에 할당할 수 있는 자원의 양이에요(<a href="https://github.com/kubernetes/kube-state-metrics/blob/v2.20.0/docs/metrics/cluster/node-metrics.md">Node metrics</a>).</p>
+<p>그림 2에서 Nodes Unavailable 칸에 나온 0도 "NotReady 노드가 없다"가 아니라 "스케줄을 막아 둔 노드가 없다"로 읽어야 해요. 이 칸에서 쓰는 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_node_spec_unschedulable</code>은 노드 설정에서 새 파드 배치를 막아 뒀는지를 나타내요. 노드의 상태 조건은 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kube_node_status_condition</code>이라는 다른 메트릭에 있어서, 4편에서 본 NotReady는 이 메트릭의 Ready 조건을 따로 봐야 알 수 있어요. 두 번째 Jobs Succeeded는 제목이 잘못 붙은 거라서 12편에서 대시보드를 고칠 때 제목도 바로잡았어요.</p>
+<p><b>넷째, 빈칸을 0으로 덮고 싶어져요.</b> N/A가 보기 싫으면 질의 끝에 <code style="font-family:Menlo,monospace;font-size:14px;">or vector(0)</code>을 붙여 0을 띄울 수 있어요. 하지만 그러면 Job이 정말 0개일 때와 수집이 끊겨 시계열이 없을 때가 화면에서 똑같아져요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 주의: N/A와 0은 뜻이 달라요</div>
+  12편에서 Job이 하나도 없을 때 <code style="overflow-wrap:anywhere">kube_job_status_succeeded</code>를 조회해 보니 결과가 0개였어요. Job을 하나 만들고 완료될 때까지 기다렸다가 다시 조회하니 1개(<code>hello 1</code>)가 나왔어요. 작업이 끝난 뒤에도 그 Job의 시계열은 남아 있었어요. 실행 중인 파드도 실패한 파드도 없어서 Active와 Failed 두 칸에는 각각 0이 떴어요. 6절의 <code>absent()</code>로 시계열이 없는 경우를 따로 확인할 수 있어요. 왜 없는지 알려면 수집 상태도 함께 봐야 해요.
+</div>
+<p>대시보드는 질의 결과를 그릴 뿐이고, 그 질의가 무엇을 묻고 있는지는 보여 주지 않아요. 예전에 쓴 글 「<a href="https://dding-shark.tistory.com/460">모든 대시보드가 초록불인데, 주문은 실패하고 있었다</a>」에서도 같은 결론을 내렸어요. 그 글에서는 "대시보드는 보고 있는 곳에만 불이 켜진다"는 걸 애플리케이션 쪽에서 확인했는데, 이번에 본 클러스터 대시보드도 똑같았어요.</p>
+
+<h2>6. Prometheus가 멈췄는지는 클러스터 밖에서도 확인해요</h2>
+
+<p>Prometheus가 Grafana의 수치를 못 읽으면 수집에 실패했다고 기록해요. 그런데 Prometheus가 멈추면 수집에 실패했다는 기록조차 남길 수 없어요. 이번에 띄운 Prometheus, Grafana, node-exporter, kube-state-metrics도 모두 이 클러스터의 파드예요. 3절에서 지운 파드의 로그를 읽지 못했는데, Prometheus 파드를 새로 띄워도 그동안 모은 수치는 남을까요?</p>
+
+<h3>Prometheus 파드를 교체하면 emptyDir에 모은 수치도 사라져요</h3>
+<p>강의 매니페스트에서 Prometheus가 시계열을 어디에 쓰는지 찾아봤어요.</p>
+<div class="obsv-code">mac$ grep -n -E 'storage|emptyDir' prometheus/prometheus-Deployment.yaml
+21:            - "--storage.tsdb.path=/prometheus/"
+27:            - name: prometheus-storage-volume
+34:        - name: prometheus-storage-volume
+35:          emptyDir: {}</div>
+<p>&rarr; Prometheus는 시계열 데이터베이스(TSDB)를 <code style="font-family:Menlo,monospace;font-size:14px;">/prometheus/</code>에 쓰고, 그 경로에는 emptyDir 볼륨이 붙어 있어요.</p>
+<p><a href="https://kubernetes.io/docs/concepts/storage/volumes/#emptydir">emptyDir</a>은 파드가 노드에 배정될 때 만드는 빈 저장 공간이에요. 같은 파드 안에서 컨테이너가 재시작하면 파일이 그대로 남지만 파드가 노드에서 제거되면 그 파일도 지워져요. Prometheus가 쓰는 <a href="https://prometheus.io/docs/prometheus/latest/storage/">로컬 저장소</a>는 여러 노드에 데이터를 복제하지 않아서 디스크나 노드에 장애가 나도 기록을 잃을 수 있어요.</p>
+<p><a href="https://prometheus.io/docs/prometheus/latest/storage/">보관 기간과 용량</a>을 둘 다 지정하지 않으면 Prometheus는 기본적으로 데이터를 15일간 보관해요. 이번 Deployment도 기본값을 썼어요. 설정을 확인했을 뿐 실제로 15일 동안 기록이 남는지 지켜보진 않았어요.</p>
+<p>그 전에 Prometheus 파드를 교체하면 새 파드는 빈 저장 공간에서 수집을 시작해요. 그러면 지금 값은 다시 보이겠죠. 교체 전 기록도 남았는지 확인하려면 그때 값이 있었던 시계열을 골라 보세요. Grafana에서 보관 기간 안으로 조회 범위를 잡고 교체 시각 앞뒤로 그래프가 이어지는지 보면 돼요.</p>
+
+<h3>마지막 수집 시각과 성공 여부는 Prometheus에서 확인해요</h3>
+<p>그래도 수집이 제대로 됐는지는 Prometheus가 스스로 기록해 둬요. 아래는 node-exporter를 고친 뒤에 Prometheus 웹 화면의 Target health를 9100으로 걸러 본 모습이에요.</p>
+
+<div class="obsv-fig">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/11/prometheus-targets-node-exporter.png" alt="Prometheus Target health 화면을 9100으로 거른 모습. kubernetes-service-endpoints 풀이 8 / 8 up이고 node-exporter 엔드포인트 4개가 kubernetes_namespace monitoring 라벨과 함께 UP 상태이며 Last scrape가 각각 5.477초, 6.606초, 7.906초, 8.447초 전, 수집 시간은 12ms, 5ms, 6ms, 5ms다" style="width:100%;max-width:700px;border:2px solid #d8cfba;border-radius:10px;">
+</div>
+<div class="obsv-figcap">그림 7. 고친 뒤의 node-exporter 대상 4개예요. 마지막 수집이 몇 초 전이었는지를 보면 Prometheus가 실제로 긁어 갔다는 걸 알 수 있어요.</div>
+
+<p><code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">kubernetes-service-endpoints</code>가 8 / 8 up이고 그중에 9100 대상 4개가 보여요. Last scrape 칸에는 Prometheus가 마지막으로 수집한 뒤 몇 초가 지났는지 나와요. 네 대상의 표시값은 5.477초에서 8.447초 사이였어요. 수집에는 5ms에서 12ms가 걸렸고요. pull 방식에서는 수집하는 쪽이 결과를 기록하니까, 대상이 응답하지 않으면 그 사실도 Prometheus 쪽에 up 0으로 남아요. 1절의 수집 대상에는 Grafana(3000)와 Prometheus 자신(9090)도 들어 있었어요. 그래서 Grafana의 <code style="font-family:Menlo,monospace;font-size:14px;">/metrics</code>가 응답을 멈추면 Prometheus가 알아챌 수 있어요.</p>
+<p>하지만 이 방법으로 알아챌 수 없는 경우가 두 가지 있어요. 하나는 1절에서 본 것처럼 대상이 목록에 오르지 못한 경우인데, 이때는 up 0으로도 남지 않아요. 예전에 kind 클러스터에서 한 실험(<a href="https://dding-shark.tistory.com/595">앱이 죽으면 pull과 push는 다르게 조용해진다</a>)에서는 Deployment에서 유지할 파드 수(<code>replicas</code>)를 0으로 줄였어요. up이 0으로 바뀌는 단계 없이 수집 대상이 목록에서 빠져서 <code style="font-family:Menlo,monospace;font-size:14px;">up == 0</code> 경고는 울리지 않았어요. 다른 하나는 Prometheus 자신이 멈췄을 때인데, 그러면 멈췄다는 사실조차 기록할 수 없어요.</p>
+<p>1절에서 수집 대상을 조회하기 전에 Mac에서 curl로 Prometheus의 <code style="font-family:Menlo,monospace;font-size:14px;overflow-wrap:anywhere">/api/v1/status/buildinfo</code>에 버전을 물어봤어요. 3.16.0이라는 답을 받았으니 그때 API가 응답했다는 것까지는 알 수 있어요.</p>
+<p>그 뒤에도 계속 응답하는지 보려면 2절의 블랙박스 모니터링을 써 보세요. 클러스터 밖에서 주기적으로 요청을 보내고 응답이 끊기면 외부 점검 도구가 알림을 보내도록 설정해요. 알림이 오면 Prometheus 프로세스가 멈췄는지, 중간에 네트워크가 끊겼는지 따로 확인해야 해요.</p>
+
+<h3>absent()로는 전부 빠졌을 때만 알 수 있어요</h3>
+<p><a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#absent">Prometheus의 absent() 함수</a>에 메트릭 이름과 라벨 조건을 넘기면 조건에 맞는 시계열이 하나라도 있을 때는 결과가 비어요. 하나도 없을 때만 값이 1인 결과 하나가 나와요. node-exporter의 메트릭 수집 설정을 고친 뒤 Mac에서 아래 명령으로 조회했어요. 아래 <code>192.168.64.3:30003</code>은 실습 때 쓴 Prometheus 주소라 자기 환경에 맞게 바꿔 주세요. 각 명령을 실행하면 첫 줄에는 결과 개수가, 둘째 줄에는 첫 번째 결과의 값이 나와요. 결과가 비면 jq가 둘째 줄에 <code>null</code>을 출력해요.</p>
+<div class="obsv-code">mac$ curl -s http://192.168.64.3:30003/api/v1/query --data-urlencode 'query=count(node_uname_info)' | jq -r '.data.result | length, .[0].value[1]'
+1
+4
+
+mac$ curl -s http://192.168.64.3:30003/api/v1/query --data-urlencode 'query=absent(node_uname_info)' | jq -r '.data.result | length, .[0].value[1]'
+0
+null
+
+mac$ curl -s http://192.168.64.3:30003/api/v1/query --data-urlencode 'query=absent(kube_node_status_allocatable_cpu_cores)' | jq -r '.data.result | length, .[0].value[1]'
+1
+1</div>
+<p>&rarr; 첫 번째 명령의 결과값은 4예요. 노드 4대와 시계열 수가 맞죠. 어느 노드에서 들어왔는지는 수집 대상 주소와 함께 봐야 해요. 두 번째 명령의 <code>absent()</code>는 시계열이 하나만 남아도 지금처럼 결과가 비어요. 반면 6417에서 쓰던 옛 이름으로는 시계열이 하나도 없어서 세 번째 명령의 <code>absent()</code>가 1을 돌려줬어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실무에서는: 관측 도구에도 기댓값을 정해 둬요</div>
+  &bull; 대상 수: 이번처럼 노드마다 하나씩 수집하면 노드 4대에 <code style="overflow-wrap:anywhere">count(node_uname_info)</code>가 4로 나와야 해요. 개수와 함께 대상 주소도 노드별로 대조해 보세요.<br>
+  &bull; 메트릭 누락: 꼭 필요한 메트릭의 시계열이 하나도 없는지 <code style="font-family:Menlo,monospace;font-size:14px;">absent()</code>로 확인해요. 그러면 대상이 목록에서 전부 빠지거나 이름이 바뀐 경우처럼 <code style="font-family:Menlo,monospace;font-size:14px;">up == 0</code>만으로는 잡지 못하는 문제도 잡혀요. 대상이 일부만 빠졌을 때는 <code style="font-family:Menlo,monospace;font-size:14px;">absent()</code>도 빈 결과를 내니까 위의 대상 수로 확인해요.<br>
+  &bull; 바깥: Prometheus 자신은 클러스터 밖에서 한 번 더 확인해요. 멈춘 Prometheus는 자기 상태를 기록하지 못하니까요.<br>
+  &bull; 저장: 관측 데이터가 어느 볼륨에 쌓이고 얼마나 오래 남는지 확인해요. 이 실습의 Prometheus는 emptyDir에 저장해서, 파드가 노드에서 제거되면 데이터도 사라져요.<br>
+  이 네 가지는 문서에 정해진 규칙이 아니라 이번에 겪은 일에서 뽑은 점검 목록이에요.
+</div>
+
+<h3>빈칸이 보이면 수집 대상부터 패널 수식까지 차례로 확인해요</h3>
+<p>먼저 Prometheus 수집 목록에서 9100이 빠진 이유를 찾았고, 수집을 고친 뒤에는 Grafana 패널이 왜 비었는지 살펴봤어요. 아래에서부터 읽어 보세요.</p>
+
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 445" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="수집 목록, 긁은 결과, 질의 결과, 대시보드 패널을 아래에서 위로 차례로 확인한다. 고치기 전에는 ② 긁은 결과만 초록이었고, 넷이 모두 맞아야 보인다">
+<defs>
+<marker id="k8arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/>
+</marker>
+</defs>
+<text x="370" y="28" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#3d3a34" text-anchor="middle">대시보드가 비었을 때 확인할 네 가지</text>
+<text x="38" y="46" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="middle">화면 표시</text>
+<path d="M38 356 C 40 280, 36 160, 38 58" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#k8arr4)"/>
+<text x="40" y="380" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#3d3a34" text-anchor="middle">수집 대상</text>
+
+<g class="fm-7">
+<path d="M75 50 C 280 47, 480 52, 685 49 C 687 72, 684 96, 686 118 C 480 121, 280 116, 76 119 C 73 96, 76 72, 75 50 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90" y="80" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">④ 맞게 그리나</text>
+<text x="90" y="104" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">대시보드 패널</text>
+<text x="255" y="80" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">고치기 전: 초록 바탕의 N/A, 제목과 다른 수식</text>
+</g>
+<g class="fm-8"><text x="255" y="104" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">확인: N/A를 0으로 덮지 않고 수식을 읽어요</text></g>
+
+<g class="fm-5">
+<path d="M76 130 C 280 132, 480 127, 686 130 C 684 152, 686 176, 685 198 C 480 200, 280 196, 75 199 C 77 176, 74 152, 76 130 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90" y="160" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">③ 시계열이 있나</text>
+<text x="90" y="184" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">PromQL 질의</text>
+<text x="255" y="160" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">고치기 전: node_filesystem_free로 조회한 시계열은 0개</text>
+</g>
+<g class="fm-6"><text x="255" y="184" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">확인: count()로 개수를, absent()로 전체 누락 여부를 봐요</text></g>
+
+<g class="fm-3">
+<path d="M75 210 C 280 207, 480 212, 685 209 C 687 232, 684 256, 686 278 C 480 281, 280 276, 76 279 C 73 256, 76 232, 75 210 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90" y="240" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">② 수집에 성공했나</text>
+<text x="90" y="264" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">up · Last scrape</text>
+<text x="255" y="240" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">고치기 전: 목록에 오른 대상 14개는 전부 up ✔</text>
+</g>
+<g class="fm-4"><text x="255" y="264" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">확인: up 값과 마지막 수집 시각을 봐요</text></g>
+
+<g class="fm-1">
+<path d="M76 290 C 280 292, 480 287, 686 290 C 684 312, 686 336, 685 358 C 480 360, 280 356, 75 359 C 77 336, 74 312, 76 290 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90" y="320" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">① 목록에 있나</text>
+<text x="90" y="344" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="start">서비스 디스커버리</text>
+<text x="255" y="320" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="start">고치기 전: 9100이 목록에 없었어요</text>
+</g>
+<g class="fm-2"><text x="255" y="344" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#2e6b41" text-anchor="start">확인: 노드 4대에 node-exporter 대상이 하나씩 있나</text></g>
+
+<circle class="fm-mo k8s08d-dot" r="7" fill="#b3502f"/>
+<g class="k8s08d-end">
+<text x="370" y="410" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">= ②가 모두 up이어도 수집 대상이 빠지거나 패널 수식이 틀릴 수 있어요</text>
+<text x="370" y="434" font-family="'Nanum Pen Script', cursive" font-size="17" fill="#8a8272" text-anchor="middle">Prometheus 자신이 멈췄는지는 클러스터 밖에서 따로 확인해요</text>
+</g>
+</svg>
+</div>
+<div class="obsv-figcap">그림 8. 처음부터 정상이었던 건 목록에 올라온 대상의 수집 상태(②)뿐이었어요.</div>
+
+<p>①에서 빠진 node-exporter는 11편에서 수집 대상에 넣었고 ③에서 찾은 옛 메트릭 이름은 12편에서 고쳤어요. ④에서는 Out of Disk 칸의 수식과 제목을 바꿨어요. 이제는 디스크에 남은 공간이나 새로 만들 수 있는 파일 수가 부족해 DiskPressure 조건이 켜진 노드를 세요. Jobs 칸의 제목도 고쳤어요. 하지만 Cluster CPU Usage라는 제목은 그대로 남았어요. 지금도 이 칸은 CPU 요청량의 비율로 읽어야 해요.</p>
+<p>자기 클러스터에서 빈칸을 발견하면 먼저 패널 수식에서 메트릭 이름을 찾고 어느 프로그램이 그 값을 내주는지 확인해 보세요. 이 대시보드에서 디스크 사용량은 node-exporter가, CPU 요청량과 Jobs는 kube-state-metrics가 알려 줘요.</p>
+<p>① Prometheus 수집 목록에서 해당 프로그램의 주소를 찾아요. node-exporter라면 설치하기로 한 노드마다 파드 주소와 9100번 포트가 목록에 있는지 대조해요.<br>
+② 대상이 목록에 있으면 up 값과 마지막 수집 시각을 확인해요.<br>
+③ 패널이 찾는 메트릭 이름으로 Prometheus에 직접 질의해요. <code>count()</code>로 시계열이 몇 개인지 보고 결과가 비면 이름과 라벨 조건을 대조해요. Jobs 칸이라면 조회 범위에 실제로 Job이 있는지도 확인하세요.<br>
+④ 값이 나오면 패널 수식에서 뭘 더하고 무엇으로 나눴는지 살펴보세요. 제목만 보고 CPU 요청량을 사용량으로 읽기 쉬워요.</p>
+<p><span class="obsv-mark">CPU가 부족한지 확인하려고 대시보드를 열었다면 23.1%를 보고도 한 가지가 더 궁금할 거예요. 지금 CPU를 실제로 얼마나 쓰고 있을까요?</span> 노드별 CPU 사용량은 3절의 <code>kubectl top nodes</code>로 볼 수 있지만 이 클러스터에는 Metrics API가 없어 조회하지 못했어요. CPU를 얼마나 요청했는지만으로는 실제로 얼마나 쓰는지 알 수 없어요.</p>
+<p>이어지는 네 편에서는 이번 실습에서 도구를 설치하고 고친 과정을 차례로 따라가요.<br>
+&middot; <a href="https://dding-shark.tistory.com/715">9편</a>에서는 강의에서 쓴 Kubernetes Dashboard의 저장소가 아카이브된 걸 확인하고 Headlamp를 설치해 접속해요. 토큰을 입력한 뒤 로딩 표시만 계속 뜨던 문제도 다뤄요.<br>
+&middot; <a href="https://dding-shark.tistory.com/716">10편</a>에서는 Headlamp에 로그인할 ServiceAccount와 권한, 그리고 토큰 수명을 다뤄요.<br>
+&middot; <a href="https://dding-shark.tistory.com/717">11편</a>에서는 이 글의 1절에서 본 "14개 up, 9100 없음"의 원인을 찾아 고쳐요.<br>
+&middot; <a href="https://dding-shark.tistory.com/718">12편</a>에서는 Grafana 6417에 왜 N/A가 뜨는지 메트릭 이름을 하나씩 따라가며 찾고 대시보드를 고쳐요.<br>
+ELK, Kubewatch, Jaeger, OpenTelemetry는 아직 설치하지 않았어요.</p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>Prometheus가 찾아낸 14개는 전부 up이었지만 정작 찾던 9100은 목록에 없었어요. 수집 설정을 고친 뒤에도 Grafana에서 옛 메트릭 이름으로 조회한 칸은 비어 있었고요.</b><br><br>
+  “node-exporter를 띄우기로 한 노드마다 9100번 포트가 수집 대상에 하나씩 있나?”처럼 미리 정한 질문의 답을 계속 확인하는 게 모니터링이에요. 관측성이 좋으면 처음 보는 문제도 이미 남아 있는 정보로 조사할 수 있어요. 이번엔 Service 설정과 파드 주소를 대조해서 9100이 빠진 이유를 찾았어요.<br><br>
+  그런데 파드를 지운 뒤에는 kubectl로 로그를 읽을 수 없었어요. 21시 2분에 보이던 실패 이벤트도 21시 8분에는 사라졌죠. 나중에 같은 문제를 조사하려면 어떤 기록이 필요할까요? 그 기록을 어디에 얼마나 오래 보관할지, Prometheus가 멈추면 클러스터 밖에서 어떻게 알아챌지 미리 정해 두세요.
+</div>
+
+</div>

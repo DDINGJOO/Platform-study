@@ -1,6 +1,6 @@
 # 계측 라이브러리 실습-3: 게이지가 NaN이 되는 순간을 만든다
 
-글: `posts/CS/Observability/instrumentation/07_실습-3 - 게이지가 NaN이 되는 순간을 만든다.html`
+글: `posts/cs/observability/instrumentation/07_실습-3 - 게이지가 NaN이 되는 순간을 만든다.html`
 
 같은 값(42)을 내는 게이지 다섯 개를 기동 때 등록한다. 다른 점은 관측 대상 `AtomicInteger` 를 누가 쥐고 있느냐다.
 

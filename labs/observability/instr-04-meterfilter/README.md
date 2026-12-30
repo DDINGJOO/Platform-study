@@ -1,6 +1,6 @@
 # 계측 라이브러리 실습-4: MeterFilter로 태그 상한을 걸고 넘친 값을 쫓는다
 
-글: `posts/CS/Observability/instrumentation/08_실습-4 - MeterFilter로 태그 상한을 걸고 넘친 값을 쫓는다.html`
+글: `posts/cs/observability/instrumentation/08_실습-4 - MeterFilter로 태그 상한을 걸고 넘친 값을 쫓는다.html`
 
 `FilterConfig` 가 MeterFilter 빈 네 개를 `@Order` 순서로 건다.
 
