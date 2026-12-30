@@ -6,7 +6,7 @@
 
 **COMMENT: 낮은 중요도 2건.** 기술적 내용의 변경이나 분량 축소가 필요한 문제는 이 관점에서 발견하지 못했다. 두 건은 최신 쉬운 글 가이드의 비유 금지 규칙에 맞추는 국소적인 문구 수정이다.
 
-- 검토 파일: `posts/CS/Observability/otel/`의 01–08 HTML 전체.
+- 검토 파일: `posts/cs/observability/otel/`의 01–08 HTML 전체.
 - 범위: 본문, 제목, 용어 박스, 코드의 설명 주석, 목록, 표, 캡션, SVG의 라벨·설명, 마지막 요약.
 - 확인 기준: 해요체와 존댓말 유지, 시제, 수행한 일과 제안의 구별, 가정과 실제 관찰의 구별, 개념 표기와 목록 병렬성, 불필요한 설명 중복, 비유와 엠대시.
 - 상단 최근 세 편 표시와 캡처 제작·긴 SHA·문서 확인일 고지 정리는 root가 통합 중인 최신 편집 범위이므로 중복 지적하지 않았다. 파일은 검토 중에도 편집될 수 있으므로 아래 문구를 줄 번호와 함께 식별자로 사용한다.
@@ -16,7 +16,7 @@
 
 ### S1. 숫자에 이름표를 붙인다는 비유를 실제 처리명으로 바꾸기
 
-- 파일·줄: `posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:97`
+- 파일·줄: `posts/cs/observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html:97`
 - 현재 문구: “내보내기 직전 숫자에 이름표만 붙이는 처리가 아니에요.”
 - 근거: `.agents/skills/tistory-sketch-post/references/easy-read-guide.md`의 “비유는 쓰지 않는다”와 Codex 호환 규칙의 “개념 설명용 유추도 포함하여 비유를 쓰지 않는다”. 이 문장의 이름표는 실제 API·구조체·필드명이 아니라 temporality 정보를 덧붙이는 작업의 비유다. 바로 앞 문장이 저장소 선택을 설명하고 있어, 비유 없이도 대비를 보존할 수 있다.
 - 최소 수정안: “내보내기 직전에 temporality 정보만 덧붙이는 처리가 아니에요.”
@@ -25,7 +25,7 @@
 
 ### S2. 지원을 이름표로 표현하지 않고 선언과 구현 조건을 직접 대비하기
 
-- 파일·줄: `posts/CS/Observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html:73`
+- 파일·줄: `posts/cs/observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html:73`
 - 현재 문구: “여기서 얻는 중요한 정보는 지원이 선언적인 이름표만은 아니라는 점이에요.”
 - 근거: S1과 같은 명시적 비유 금지 규칙. 다음 문장은 실제 타입 구조와 메서드 모양을 검사한다고 이미 설명하므로, 지원 여부의 선언과 실행 조건을 직접 대비하면 된다.
 - 최소 수정안: “여기서 얻는 중요한 정보는 지원 여부를 선언하는 것과 실제로 계측할 대상을 고르는 조건이 구분된다는 점이에요.”
@@ -48,7 +48,7 @@
 
 - `labs/observability/otel-review-brief.md`, `otel-series-brief.md`와 두 집필 스킬의 전체 지침·가이드·템플릿을 읽었다.
 - `labs/observability/otel-runtime-probes/README.md`, `actual.txt`, `validation.json` 및 `labs/observability/otel-01-api-sdk/validation.json`을 읽어 “실행했다”는 표현이 가리키는 근거와 한계를 확인했다. 이 퇴고자가 실험을 다시 실행했다는 뜻은 아니다.
-- `python3 .agents/skills/tistory-sketch-post/scripts/validate_html.py posts/CS/Observability/otel/0*.html`: 8편 모두 명시적 HTML/SVG 구조 검사 통과.
+- `python3 .agents/skills/tistory-sketch-post/scripts/validate_html.py posts/cs/observability/otel/0*.html`: 8편 모두 명시적 HTML/SVG 구조 검사 통과.
 - 현재 도구 목록에 LSP 진단 도구가 없어 LSP 진단은 실행하지 못했다. 이 보고서는 실행 코드의 타입 안전성 승인이나 독립 기술 사실 감사가 아니며, 구조 검사도 문장 검토·사실 감사의 대체로 취급하지 않았다.
 
 ## 재검 조건

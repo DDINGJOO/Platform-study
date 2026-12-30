@@ -73,7 +73,7 @@ kubectl -n calico-blog-55 exec pod-client -- curl \\
 <div class="obsv-term"><div class="obsv-tt">📖 용어: 5-tuple</div>출발지 IP·포트, 목적지 IP·포트, 전송 프로토콜을 묶은 연결 식별 정보예요. NAT 전후에는 일부 값이 달라지므로 캡처를 비교할 때 TCP 시퀀스와 시각도 같이 확인했어요.</div>
 FIG1
 <p>수신기의 HTTP 응답과 서버 로그에도 일반 Pod 요청의 원격 포트는 7165로 남았어요. <a href="https://man7.org/linux/man-pages/man8/iptables-extensions.8.html">iptables 확장 매뉴얼</a>에서 <code>--random-fully</code>는 출발지 포트 매핑을 무작위화하는 옵션이에요. 7165는 이 규칙이 적용된 이번 연결의 관측값이며 다음 실행에서도 7165를 쓴다는 뜻은 아니에요. hostNetwork Pod 요청과 노드 요청은 각각 <code>192.168.104.3:45556</code>, <code>192.168.104.3:45557</code>로 보였어요.</p>
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-55/receiver.png" alt="수신기 원문 출력: 일반 Pod 요청의 원격 포트 7165, hostNetwork 45556, 노드 45557" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-55/receiver.png" alt="수신기 원문 출력: 일반 Pod 요청의 원격 포트 7165, hostNetwork 45556, 노드 45557" style="max-width:100%"></p>
 <p>위 화면은 세 요청의 저장된 응답 원문을 모아 렌더링한 캡처예요. 터미널을 직접 촬영한 화면은 아니며 실행 시각·명령·서버 로그는 별도 실습 자료에 보관했어요.</p>
 <p>52편의 다른 노드 Pod 통신과도 달라요. 목적지 192.168.104.4로의 호스트 경로는 eth0의 직접 경로였어요. IPIP Always라는 풀 설정이 모든 목적지의 패킷을 무조건 tunl0으로 보낸다는 뜻은 아니에요.</p>
 
@@ -89,7 +89,7 @@ node:        src_nat=false, 원래 포트 45557</div>
 <p>위는 원문 JSON의 주소·포트를 한 줄씩 정리한 결과예요. <b>reply는 NAT 전 original의 주소를 단순히 뒤집은 값이 아니에요.</b> 수신기에서 돌아오는 패킷의 목적지는 192.168.104.3:7165예요. 커널이 연결을 찾아 목적지를 10.244.194.92:45555로 되돌린 뒤 Pod 방향으로 전달해요. 실제 cali 캡처에서도 SYN-ACK의 목적지는 원래 Pod 주소·포트였어요.</p>
 FIG2
 <p>이번 노드에는 conntrack CLI와 <code>/proc/net/nf_conntrack</code>이 없었어요. 패키지를 설치하는 대신 Python 표준 라이브러리로 <a href="https://docs.kernel.org/netlink/specs/conntrack.html">커널의 nfnetlink conntrack 조회 인터페이스</a>에 읽기 전용 dump를 요청했어요. 다른 연결 내용은 저장하지 않고 목적지 포트 18555인 TCP 연결만 출력했어요. 설치된 환경에서는 <code>sudo conntrack -L -p tcp --dport 18555</code>로 같은 종류의 정보를 볼 수 있어요.</p>
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-55/conntrack.png" alt="읽기 전용 nfnetlink 조회 원문 중 일반 Pod 연결: original/reply 주소와 src_nat true" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-55/conntrack.png" alt="읽기 전용 nfnetlink 조회 원문 중 일반 Pod 연결: original/reply 주소와 src_nat true" style="max-width:100%"></p>
 <p>이 화면도 저장된 조회 JSON에서 일반 Pod 연결 부분을 골라 렌더링했어요. 응답을 받은 뒤 조회한 결과라 TCP 연결이 이미 종료 중인 표본일 수 있어요. 이 표본만으로 연결 유지 시간이나 모든 TCP 상태 전이를 추론하지 않아요.</p>
 
 <h2>5. 인터넷에서 보이는 주소와 Calico가 바꾼 주소를 구분한다</h2>

@@ -8,7 +8,7 @@ import urllib.parse
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
-IMAGES = ROOT.parents[3] / "posts/CS/Observability/otel-practice/images/lab-02"
+IMAGES = ROOT.parents[3] / "posts/cs/observability/otel-practice/images/lab-02"
 IMAGES.mkdir(parents=True, exist_ok=True)
 records = json.loads((ROOT / "out/requests.json").read_text())
 r = next(r for r in records if r["lab.mode"] == "tail" and r["lab.kind"] == "slow")

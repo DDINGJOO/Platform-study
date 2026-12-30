@@ -4,12 +4,12 @@
 
 | 편 | 본문 HTML | 실험·원문·재현 절차 |
 |---|---|---|
-| 51 | [파드의 eth0 반대편에는 무엇이 있을까, Calico의 netns와 veth 추적](../../../../posts/CS/DevOps/k8s-study/51_51편%20-%20파드의%20eth0%20반대편에는%20무엇이%20있을까,%20Calico의%20netns와%20veth%20추적.html) | [51/README.md](51/README.md) |
-| 52 | [다른 노드의 파드까지 패킷은 어떻게 갈까, Calico IPIP를 tcpdump로 보기](../../../../posts/CS/DevOps/k8s-study/52_52편%20-%20다른%20노드의%20파드까지%20패킷은%20어떻게%20갈까,%20Calico%20IPIP를%20tcpdump로%20보기.html) | [52/README.md](52/README.md) |
-| 53 | [작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD](../../../../posts/CS/DevOps/k8s-study/53_53편%20-%20작은%20요청은%20되는데%20큰%20요청은%20왜%20멈출까,%20Calico%20MTU와%20PMTUD.html) | [53/README.md](53/README.md) |
-| 54 | [NetworkPolicy를 적용했는데 왜 어떤 연결은 계속될까](../../../../posts/CS/DevOps/k8s-study/54_54편%20-%20NetworkPolicy를%20적용했는데%20왜%20어떤%20연결은%20계속될까.html) | [54/README.md](54/README.md) |
-| 55 | [파드가 밖으로 나갈 때 출발지 IP는 어디서 바뀔까, Calico NAT와 conntrack](../../../../posts/CS/DevOps/k8s-study/55_55편%20-%20파드가%20밖으로%20나갈%20때%20출발지%20IP는%20어디서%20바뀔까,%20Calico%20NAT와%20conntrack.html) | [55/README.md](55/README.md) |
-| 56 | [파드 통신 장애는 어디부터 볼까, Calico 장애를 구간별로 좁히기](../../../../posts/CS/DevOps/k8s-study/56_56편%20-%20파드%20통신%20장애는%20어디부터%20볼까,%20Calico%20장애를%20구간별로%20좁히기.html) | [56/README.md](56/README.md) |
+| 51 | [파드의 eth0 반대편에는 무엇이 있을까, Calico의 netns와 veth 추적](../../../../posts/cs/devops/k8s-study/51_51편%20-%20파드의%20eth0%20반대편에는%20무엇이%20있을까,%20Calico의%20netns와%20veth%20추적.html) | [51/README.md](51/README.md) |
+| 52 | [다른 노드의 파드까지 패킷은 어떻게 갈까, Calico IPIP를 tcpdump로 보기](../../../../posts/cs/devops/k8s-study/52_52편%20-%20다른%20노드의%20파드까지%20패킷은%20어떻게%20갈까,%20Calico%20IPIP를%20tcpdump로%20보기.html) | [52/README.md](52/README.md) |
+| 53 | [작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD](../../../../posts/cs/devops/k8s-study/53_53편%20-%20작은%20요청은%20되는데%20큰%20요청은%20왜%20멈출까,%20Calico%20MTU와%20PMTUD.html) | [53/README.md](53/README.md) |
+| 54 | [NetworkPolicy를 적용했는데 왜 어떤 연결은 계속될까](../../../../posts/cs/devops/k8s-study/54_54편%20-%20NetworkPolicy를%20적용했는데%20왜%20어떤%20연결은%20계속될까.html) | [54/README.md](54/README.md) |
+| 55 | [파드가 밖으로 나갈 때 출발지 IP는 어디서 바뀔까, Calico NAT와 conntrack](../../../../posts/cs/devops/k8s-study/55_55편%20-%20파드가%20밖으로%20나갈%20때%20출발지%20IP는%20어디서%20바뀔까,%20Calico%20NAT와%20conntrack.html) | [55/README.md](55/README.md) |
+| 56 | [파드 통신 장애는 어디부터 볼까, Calico 장애를 구간별로 좁히기](../../../../posts/cs/devops/k8s-study/56_56편%20-%20파드%20통신%20장애는%20어디부터%20볼까,%20Calico%20장애를%20구간별로%20좁히기.html) | [56/README.md](56/README.md) |
 
 ## 검증한 내용
 

@@ -4,7 +4,7 @@ from playwright.sync_api import sync_playwright
 ROOT=pathlib.Path(__file__).resolve().parent
 REPO=ROOT.parents[3]
 ASSETS=REPO/'.claude/skills/blog-post-pipeline/assets'
-IMAGES=REPO/'posts/CS/DevOps/deployment-experiments/images/lab-03'
+IMAGES=REPO/'posts/cs/devops/deployment-experiments/images/lab-03'
 spec=importlib.util.spec_from_file_location('termshot',ASSETS/'term-shot.py')
 termshot=importlib.util.module_from_spec(spec);spec.loader.exec_module(termshot)
 IMAGES.mkdir(parents=True,exist_ok=True)

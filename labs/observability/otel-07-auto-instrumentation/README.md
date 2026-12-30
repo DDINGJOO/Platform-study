@@ -4,7 +4,7 @@
 
 ## 산출물
 
-- 본문: `posts/CS/Observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html`
+- 본문: `posts/cs/observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html`
 - 원자료 캡처 목록: `source-manifest.json`
 - 본문 이미지 경로: `images/07/httpclient-matcher.png`, `images/07/httpclient-scope.png`
 - PNG는 manifest의 고정 원문을 바꾸지 않고 로컬 코드 뷰어에서 렌더링했다. 공통 캡처 단계에서 2개 생성 완료를 보고받았고 두 파일의 존재를 독립 확인했다. 공통 단계의 태그 전체 SHA, 파일 해시, 원문 텍스트 동일성 및 행 잘림 검사 PASS 보고와 브라우저의 실제 본문 시각 검수는 구분한다.

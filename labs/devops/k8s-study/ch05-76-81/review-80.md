@@ -1,6 +1,6 @@
 # 80편 감사 기록 (2026-11-21)
 
-대상: `posts/CS/DevOps/k8s-study/80_80편 - 롤링 업데이트 중에 요청이 왜 끊길까, preStop과 readiness는 각각 무엇을 막나.html`
+대상: `posts/cs/devops/k8s-study/80_80편 - 롤링 업데이트 중에 요청이 왜 끊길까, preStop과 readiness는 각각 무엇을 막나.html`
 대조한 원자료: out/80-* 전부, LAB shared/ch05-pod 28·32·32b·32c(.sh/.txt, out 사본과 바이트 단위로 같음), lecture-notes.md, out/29-addons.txt·39-dns-source.txt(Corefile), out/64-pid1-sigmask.txt(노드 커널 6.8.0-149-generic), 작성자 스크래치의 추적 원본(w80/tmp2/*.tcpd·.pod·.mon·.meta)과 원문 사본(w80/src).
 
 ## 지적 목록

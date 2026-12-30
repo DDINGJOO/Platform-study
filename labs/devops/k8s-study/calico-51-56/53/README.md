@@ -1,6 +1,6 @@
 # 53편: Calico MTU와 격리 PMTUD 실측
 
-2026-11-14 23:35 KST. Lima VM 4대의 개인 실습 클러스터에서 측정했다. 글: `posts/CS/DevOps/k8s-study/53_53편 - 작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD.html`.
+2026-11-14 23:35 KST. Lima VM 4대의 개인 실습 클러스터에서 측정했다. 글: `posts/cs/devops/k8s-study/53_53편 - 작은 요청은 되는데 큰 요청은 왜 멈출까, Calico MTU와 PMTUD.html`.
 
 ## 관측과 범위
 
@@ -41,7 +41,7 @@ python3 prepare-captures.py
 python3 /Users/dding/orca/Platform-study/.claude/skills/blog-post-pipeline/assets/mask-check.py capture-mtu.txt capture-pmtud.txt
 ```
 
-텍스트 마스킹 검사 통과 후 `term-shot.py --from`으로 이미지2장을 생성했다. 실제 터미널 창 촬영이 아니라 저장 출력 렌더링이다. 이미지 위치는 `posts/CS/DevOps/k8s-study/images/calico-53/`이며 원문 정보는 이미지 바닥글에 있다.
+텍스트 마스킹 검사 통과 후 `term-shot.py --from`으로 이미지2장을 생성했다. 실제 터미널 창 촬영이 아니라 저장 출력 렌더링이다. 이미지 위치는 `posts/cs/devops/k8s-study/images/calico-53/`이며 원문 정보는 이미지 바닥글에 있다.
 
 실험에서 나온 `10.244.126.40`은 개인 클러스터의 임시 Pod IP이고 `192.0.2.0/24`, `198.51.100.0/24`는 격리 실습에 사용한 문서용 주소다. 회사 주소·자격증명·Secret·kubeconfig를 수집하지 않았다. 마스킹 도구가 `192.0.2.*`를 사설IP로 탐지하므로 최종 캡처에서는 해당 주소가 나오는 명령 줄을 발췌 대상에서 제외했다. 원문은 그대로 보관했다.
 

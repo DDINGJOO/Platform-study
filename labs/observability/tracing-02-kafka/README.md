@@ -3,7 +3,7 @@
 주문(order) → Kafka `orders` 토픽 → 결제 컨슈머(payment). 앱에는 계측 코드가 없고 OTel 자바 에이전트만 붙인다.
 에이전트가 producer/consumer 스팬을 부모-자식으로 잇는지 span link로 잇는지, 컨슈머가 일을 다른 스레드로 넘기면 어디서 끊기는지 본다.
 
-글: `posts/CS/Observability/tracing-debugging/08_실습-2 - Kafka를 건너도 트레이스가 이어지는지 본다.html`
+글: `posts/cs/observability/tracing-debugging/08_실습-2 - Kafka를 건너도 트레이스가 이어지는지 본다.html`
 
 ## 돌리기
 

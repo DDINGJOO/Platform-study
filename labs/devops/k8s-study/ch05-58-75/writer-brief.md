@@ -10,7 +10,7 @@
 - BLOG/.claude/skills/blog-post-pipeline/SKILL.md ("글감은 독자가 검색할 문제에서 출발한다", "📸 실행 화면 캡처")
 - BLOG/.claude/skills/tistory-sketch-post/SKILL.md 와 references/svg-sketch-guide.md, references/easy-read-guide.md, assets/template.html
 - BLOG/labs/devops/k8s-study/ch05-58-75/plan.md (전체 계획), manifest.json (번호·제목·파일명 고정), series-boxes.html (편마다 시리즈 박스, 그대로 복사)
-- 스타일 앵커: BLOG/posts/CS/DevOps/k8s-study/50_50편 - 노드 장애 판단의 50초와 300초는 왜 그 값일까.html
+- 스타일 앵커: BLOG/posts/cs/devops/k8s-study/50_50편 - 노드 장애 판단의 50초와 300초는 왜 그 값일까.html
 - 담당 묶음 브리프에 적힌 원자료와 관련 기존 글
 
 ## 형식
@@ -33,9 +33,9 @@
 
 ## 캡처
 - 편마다 핵심 출력 1~2개를 term-shot 으로 찍는다:
-  `/Users/dding/.local/share/tistory-uploader/venv/bin/python3 BLOG/.claude/skills/blog-post-pipeline/assets/term-shot.py --from BLOG/labs/devops/k8s-study/out/NN-x.txt --cmd "<실제 명령>" --source labs/devops/k8s-study/out/NN-x.txt --lines A-B -o BLOG/posts/CS/DevOps/k8s-study/images/NN/01-이름.png`
+  `/Users/dding/.local/share/tistory-uploader/venv/bin/python3 BLOG/.claude/skills/blog-post-pipeline/assets/term-shot.py --from BLOG/labs/devops/k8s-study/out/NN-x.txt --cmd "<실제 명령>" --source labs/devops/k8s-study/out/NN-x.txt --lines A-B -o BLOG/posts/cs/devops/k8s-study/images/NN/01-이름.png`
   (cwd 는 BLOG). 마스킹에 걸리면 찍지 않고 보고한다.
-- 이미지는 `https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/NN/파일.png` 로 건다(50편 `<img>` 모양, alt 에 무엇을 실행한 화면인지와 핵심 숫자).
+- 이미지는 `https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/NN/파일.png` 로 건다(50편 `<img>` 모양, alt 에 무엇을 실행한 화면인지와 핵심 숫자).
 
 ## 검증 (각 편)
 - `python3 BLOG/.claude/skills/blog-post-pipeline/assets/mask-check.py <글.html>` 와 복사한 out/ 파일들. 실습 VM·파드 IP(192.168.104.x, 192.168.64.x, 10.244.x, 10.96~10.111.x), resourceVersion, uid 조각 같은 오탐은 `.mask-allow` 에 넣을 줄(값 + "# 사유")을 보고서에 적는다.

@@ -22,13 +22,15 @@ Python 3.9 이상을 사용한다. 브라우저 검사는 이미 설치된 Playw
 
 ## 검사 범위
 
-- 확정한 파일명·편 번호·제목, 현재 편을 포함한 최근 세 편만 표시하는 상단 안내와 현재 편 강조. 별도의 전체 목차는 제공하지 않는다.
+- 확정한 파일명·편 번호·제목, 현재 편과 직전 최대 다섯 편을 표시하는 상단 안내와 현재 편 강조. 별도의 전체 목차는 제공하지 않는다.
 - 원래 템플릿과 바이트 단위로 같은 style 본문, 태그 3~5개와 공통 태그 5~6개, lead 80~150자.
 - 기존 `validate_html.py`와 일반 `mask-check.py` 함수를 읽기 전용으로 호출한다. 마스킹 적중 값은
   보고서에 복사하지 않고 패턴 종류만 남긴다. 코드·로그의 원문 보존과 본문 엠대시 금지를 구분한다.
-- 상대 이미지 또는 이 시리즈의 고정 jsDelivr 주소를 로컬 PNG에 대응시켜 존재·alt와 source manifest의
+- 상대 이미지 또는 이 시리즈의 GitHub Raw와 jsDelivr 주소를 로컬 PNG에 대응시켜 존재·alt와 source manifest의
   전체 SHA·해시·연속 범위·원문 permalink, PNG 기본 정보를 검사한다. 허용하는 외부 접두어는
-  `https://cdn.jsdelivr.net/gh/DDINGJOO/Platform-study@main/posts/CS/Observability/otel/images/` 하나다.
+  `https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/observability/otel/images/`와
+  `https://cdn.jsdelivr.net/gh/DDINGJOO/Platform-study@main/posts/cs/observability/otel/images/`다.
+  GitHub Raw 주소의 `main` 자리에는 이미지를 올린 커밋의 40자리 SHA도 쓸 수 있다.
   그 뒤에는 `01`~`08` 디렉터리와 PNG 파일명만 허용하며 다른 저장소·브랜치·호스트·쿼리·프래그먼트는 거부한다.
   `--verify-sources`를 주면 고정 raw URL을 읽어 실제 파일/발췌 해시를 검증한다.
 - 업로더 모듈을 `runpy`로 읽되 main은 실행하지 않는다. HEAD 설정과 현재 설정을 같은 기존 글에

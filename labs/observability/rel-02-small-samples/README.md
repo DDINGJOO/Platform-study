@@ -1,6 +1,6 @@
 # rel-02-small-samples
 
-글: `posts/CS/Observability/reliability-design/07_실습-2 - 표본 수와 분포 모양이 경고를 몇 번 틀리게 하는지 센다.html`
+글: `posts/cs/observability/reliability-design/07_실습-2 - 표본 수와 분포 모양이 경고를 몇 번 틀리게 하는지 센다.html`
 개념 글: 같은 폴더의 2편(적은 표본), 3편(평균+3σ)
 
 같은 에러율에서 초당 요청 수만 바꿔 burn rate 경고가 몇 번 켜지고 꺼지는지 세고,

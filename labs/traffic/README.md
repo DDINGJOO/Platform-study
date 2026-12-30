@@ -1,6 +1,6 @@
 # 트래픽 관리 실습
 
-블로그 「트래픽 관리」 시리즈(개념 7편)에 붙는 실습 코드다. 글은 `posts/CS/Observability/traffic-management/` 의 `실습-N` 편.
+블로그 「트래픽 관리」 시리즈(개념 7편)에 붙는 실습 코드다. 글은 `posts/cs/observability/traffic-management/` 의 `실습-N` 편.
 실습마다 디렉터리 하나, 각 디렉터리의 `README.md` 에 돌리는 법·버전·함정·결과가 있다.
 
 | 실습 | 디렉터리 | 도구 | 잇는 개념 글 |

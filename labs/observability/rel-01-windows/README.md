@@ -1,6 +1,6 @@
 # rel-01-windows
 
-글: `posts/CS/Observability/reliability-design/06_실습-1 - 같은 장애 기록을 네 가지 창으로 판정한다.html`
+글: `posts/cs/observability/reliability-design/06_실습-1 - 같은 장애 기록을 네 가지 창으로 판정한다.html`
 개념 글: 같은 폴더의 1편(측정 창과 분모)
 
 하루를 24분으로 압축해 사용자·봇·헬스체크 트래픽을 같이 흘리고, 같은 장애를 새벽과 피크에 넣어

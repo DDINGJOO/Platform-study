@@ -1,6 +1,6 @@
 # 메트릭 수집 실습-2: 앱이 죽으면 pull과 push는 다르게 조용해진다
 
-글: `posts/CS/Observability/metrics-pipeline/07_실습-2 - 앱이 죽으면 pull과 push는 다르게 조용해진다.html`
+글: `posts/cs/observability/metrics-pipeline/07_실습-2 - 앱이 죽으면 pull과 push는 다르게 조용해진다.html`
 
 kind 클러스터에 같은 앱을 두 번 띄운다. pull-app 은 Prometheus 가 파드 서비스 디스커버리로 긁고,
 push-app 은 OTLP 로 OTel Collector 에 민다. Collector 는 Prometheus OTLP 수신 엔드포인트로 밀고(경로 1),

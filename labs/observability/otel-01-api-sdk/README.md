@@ -20,7 +20,7 @@ GitHub 인증 정보, 티스토리 세션을 사용하지 않는다.
 /Users/dding/.local/share/tistory-uploader/venv/bin/python \
   labs/observability/otel-01-api-sdk/capture.py \
   --manifest labs/observability/otel-02-context/source-manifest.json \
-  --output-dir posts/CS/Observability/otel/images/02
+  --output-dir posts/cs/observability/otel/images/02
 ```
 
 매니페스트는 `repository`, `tag`, 전체 `commit`, `captures`를 가진다. 각 캡처 항목은
@@ -41,7 +41,7 @@ GitHub 인증 정보, 티스토리 세션을 사용하지 않는다.
 브라우저/OS 글꼴 버전 차이로 PNG 바이트는 달라질 수 있으므로 소스 해시와 텍스트 검사를
 재현성의 기준으로 삼는다.
 
-출력은 `posts/CS/Observability/otel/images/01/`의 `api-noop.png`, `sdk-build.png`,
+출력은 `posts/cs/observability/otel/images/01/`의 `api-noop.png`, `sdk-build.png`,
 `sdk-trace-policy.png`, `sdk-no-processor.png`다. 글의 상대 경로 이미지는 로컬 미리보기용이다. 이 도구는 이미지를
 티스토리에 업로드하거나 공개 URL을 만들지 않는다.
 

@@ -9,7 +9,7 @@
 - 커밋: `b4b3a1b354425c3f1411173c0e48cb24a1cba224`
 - `source-manifest.json`에 전체 원문 SHA-256, 줄 범위, 불변 permalink를 기록했다.
 - 원문은 수정하지 않고 공통 `../otel-01-api-sdk/capture.py`로 렌더링한다. 생성은 통합 담당자가 실행한다.
-- 대상: `posts/CS/Observability/otel/images/08/{span-limits,metric-cardinality}.png`.
+- 대상: `posts/cs/observability/otel/images/08/{span-limits,metric-cardinality}.png`.
 
 ## 읽은 호출 경로
 

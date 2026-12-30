@@ -3,7 +3,7 @@
 실습-1 의 주문·재고·결제 서비스에 로그 몇 줄과 로그 패턴만 더했다. 로그는 stdout → Grafana Alloy(도커 소켓) → Loki,
 트레이스는 에이전트 → Collector → Tempo. Grafana 에서 로그 → 트레이스(derived field), 트레이스 → 로그(trace to logs)를 잇는다.
 
-글: `posts/CS/Observability/tracing-debugging/09_실습-3 - 로그의 trace_id에서 트레이스를 바로 연다.html`
+글: `posts/cs/observability/tracing-debugging/09_실습-3 - 로그의 trace_id에서 트레이스를 바로 연다.html`
 
 ## 돌리기
 

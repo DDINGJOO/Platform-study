@@ -42,14 +42,14 @@
 
 ## 캡처와 마스킹
 
-`posts/CS/DevOps/k8s-study/images/calico-55/receiver.png`는 세 응답 원문, `conntrack.png`는 `capture-tuples.txt` 1~18행의 일반 Pod 연결을 term-shot.py로 렌더링했다. 직접 터미널 창을 촬영한 사진은 아니다. 두 이미지 모두 열어 숫자·내용을 확인했다.
+`posts/cs/devops/k8s-study/images/calico-55/receiver.png`는 세 응답 원문, `conntrack.png`는 `capture-tuples.txt` 1~18행의 일반 Pod 연결을 term-shot.py로 렌더링했다. 직접 터미널 창을 촬영한 사진은 아니다. 두 이미지 모두 열어 숫자·내용을 확인했다.
 
 term-shot 원본은 별도 allowlist 옵션이 없으므로 `capture.py`에서 로컬 ROOT를 사용했다. `.mask-allow`의 각 IP는 개인 Lima 노드·Pod·풀 주소이고 345155042는 패킷의 임시 TCP ISN이다. 회사 정보·조직 ID·자격증명이 아니다. 이 값은 NAT 전후 대조에 필요한 실습 주소이므로 보존했다. HTML 마스킹 검사에 같은 실험 allowlist를 명시하면 깨끗함으로 통과한다. 공통 예외 목록은 수정하지 않았다.
 
 검사 명령:
 
 ```
-python3 .claude/skills/blog-post-pipeline/assets/mask-check.py 'posts/CS/DevOps/k8s-study/55_55편 - 파드가 밖으로 나갈 때 출발지 IP는 어디서 바뀔까, Calico NAT와 conntrack.html' --allow labs/devops/k8s-study/calico-51-56/55/.mask-allow
+python3 .claude/skills/blog-post-pipeline/assets/mask-check.py 'posts/cs/devops/k8s-study/55_55편 - 파드가 밖으로 나갈 때 출발지 IP는 어디서 바뀔까, Calico NAT와 conntrack.html' --allow labs/devops/k8s-study/calico-51-56/55/.mask-allow
 ```
 
 HTML 검증: h2 5개, 용어 4개, 곡선 SVG 3개, 캡처 이미지 2개. 태그·SVG XML·중복 ID·템플릿 CSS·시리즈 표기·이미지 파일·엠대시 검사 통과. 글 작성자의 자체 검증이며 독립 리뷰·감사를 대신하지 않는다.

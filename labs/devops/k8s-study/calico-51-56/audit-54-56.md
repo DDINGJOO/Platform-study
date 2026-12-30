@@ -17,7 +17,7 @@
 
 ## 감사 대상 고정
 
-대상 디렉터리: `posts/CS/DevOps/k8s-study/`.
+대상 디렉터리: `posts/cs/devops/k8s-study/`.
 
 | 파일 | SHA256 |
 |---|---|

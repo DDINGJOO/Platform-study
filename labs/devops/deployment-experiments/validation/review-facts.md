@@ -1,7 +1,7 @@
 # 사실관계 퇴고 · 1차 패스
 
 - 역할: 독립 code-reviewer, 사실관계 관점만 담당. 작성자·최종 감사자와 별개다.
-- 범위: `posts/CS/DevOps/deployment-experiments/02_2편 - A·B 테스트 사용자는 새로고침해도 같은 그룹이어야 한다.html` 및 `labs/devops/deployment-experiments/sticky-ab/`.
+- 범위: `posts/cs/devops/deployment-experiments/02_2편 - A·B 테스트 사용자는 새로고침해도 같은 그룹이어야 한다.html` 및 `labs/devops/deployment-experiments/sticky-ab/`.
 - 1편과 3편은 이번 패스 범위가 아니다.
 - 판정: **APPROVE · 확정 지적 0건**.
 - 저장 증거를 읽기 전용으로 재계산했다. 실험 재실행, 서비스 기동, 인증, Git 변경, 외부 쓰기는 하지 않았다. 이 보고서만 새로 작성했다.

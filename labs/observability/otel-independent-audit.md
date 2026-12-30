@@ -8,7 +8,7 @@
 - Collector 고정 소스: `v0.163.0`, `5177a6a85ca3783068077e25aec6cebbe1d50d1f`. tag ref가 가리키는 annotated tag `f810321641f1506c0ba8c5131af98ebcdaa6d2fd`를 한 단계 더 조회해 대상 commit을 확인했다. Java instrumentation은 `v2.32.0`, `1b8644f8eb11d90295b1c313391aa84edeeec6e2`이며 tag ref가 해당 commit을 직접 가리킨다.
 - 공식 웹 문서는 감사일의 응답을 직접 조회했다. Java 1.67.0 구현, 웹 사양 1.61.0, Micrometer 1.17.1, Micrometer Tracing 1.7.1, Reactor 3.8.7, Jaeger 2.22를 동일 버전으로 간주하지 않았다.
 - 추가 조회한 OTLP 사양은 1.11.1, Alloy latest는 표시상 v1.21, OBI 소개의 최신 하이라이트는 v0.12.1이었다. 이를 고정 Java/Collector/agent 릴리스의 동작 보장으로 소급하지 않았다.
-- 표의 글 위치는 `posts/CS/Observability/otel/` 아래의 편 번호와 HTML 원문 줄 번호다. 줄 번호는 감사 시점 기준이며 이후 편집으로 이동할 수 있다.
+- 표의 글 위치는 `posts/cs/observability/otel/` 아래의 편 번호와 HTML 원문 줄 번호다. 줄 번호는 감사 시점 기준이며 이후 편집으로 이동할 수 있다.
 - 판정 단위는 핵심 논증을 구성하는 중요한 주장 묶음이다. 단순 문장 수나 전체 문장에 대한 완전성 보증이 아니다. 각 항목의 신뢰도는 높음이다.
 - 확인: 원자료와 합치한다. 불일치: 원자료와 다르다. 확인 불가: 필요한 근거를 얻지 못했다. 과장: 관찰·계약보다 넓게 단정한다.
 

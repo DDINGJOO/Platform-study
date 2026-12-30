@@ -2,7 +2,7 @@
 
 블로그 원고의 공개 원자료와 확인 범위를 기록한다. 이 디렉터리는 실행 실험이나 성능 측정 결과를 담지 않는다. 시리즈의 Context/Trace runtime probe를 Metrics 검증 근거로 사용하지 않았다.
 
-- 원고: `posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html`
+- 원고: `posts/cs/observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html`
 - 저장소: `open-telemetry/opentelemetry-java`
 - 태그: `v1.67.0`
 - 커밋: `b4b3a1b354425c3f1411173c0e48cb24a1cba224`
@@ -18,7 +18,7 @@
 | metric-reader.png | [MetricReader.java 24~42행](https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/MetricReader.java#L24-L42) | `4dc9fc384ad642c74c486fef82f5fd36d6be6e9531cbdedbfdc3d731039f9c0d` |
 | periodic-reader.png | [PeriodicMetricReader.java 86~94행](https://github.com/open-telemetry/opentelemetry-java/blob/b4b3a1b354425c3f1411173c0e48cb24a1cba224/sdk/metrics/src/main/java/io/opentelemetry/sdk/metrics/export/PeriodicMetricReader.java#L86-L94) | `47197ab58920a1293a605d0e7d72b8b9d2b577fb69ce0cd751ff5e7fa5c0d237` |
 
-첫 캡처는 temporality/default-aggregation selector와 collection 등록, 두 번째 캡처는 exporter 정책 위임만 보여 준다. 상태 독립성, 전송 중복 제어, 누적 저장소 등은 이미지 밖의 별도 원문으로 확인했다. 원고에 캡션과 고정 permalink, alt, 텍스트 분석을 함께 둔다. PNG는 원문을 변경하지 않은 로컬 코드 뷰어 렌더링이며 GitHub UI의 화면 캡처가 아니다. 생성은 통합 담당자의 공통 도구가 `posts/CS/Observability/otel/images/05` 출력 디렉터리로 수행한다.
+첫 캡처는 temporality/default-aggregation selector와 collection 등록, 두 번째 캡처는 exporter 정책 위임만 보여 준다. 상태 독립성, 전송 중복 제어, 누적 저장소 등은 이미지 밖의 별도 원문으로 확인했다. 원고에 캡션과 고정 permalink, alt, 텍스트 분석을 함께 둔다. PNG는 원문을 변경하지 않은 로컬 코드 뷰어 렌더링이며 GitHub UI의 화면 캡처가 아니다. 생성은 통합 담당자의 공통 도구가 `posts/cs/observability/otel/images/05` 출력 디렉터리로 수행한다.
 
 ## 호출 경로와 본문 근거
 

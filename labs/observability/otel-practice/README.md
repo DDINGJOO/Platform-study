@@ -9,7 +9,7 @@
 | 3 | [Java agent와 Micrometer](dual-instrumentation/README.md) | 중복 계측, 부모 관계, 로그의 trace/span ID | [수치](dual-instrumentation/out/results.txt) |
 | 4 | [마스킹과 전파](sensitive-data/README.md) | 스팬·이벤트·로그 처리와 source console·HTTP baggage | [수치](sensitive-data/out/results.txt) |
 
-글과 실제 화면 캡처는 [OpenTelemetry 운영 실습](../../../posts/CS/Observability/otel-practice/ROADMAP.md)에 있다. 각 디렉터리의 `out/summary.json`과 원시 응답이 본문 숫자의 근거다. 화면은 실제 Grafana와 저장한 실행 출력에서 캡처했다.
+글과 실제 화면 캡처는 [OpenTelemetry 운영 실습](../../../posts/cs/observability/otel-practice/ROADMAP.md)에 있다. 각 디렉터리의 `out/summary.json`과 원시 응답이 본문 숫자의 근거다. 화면은 실제 Grafana와 저장한 실행 출력에서 캡처했다.
 
 ## 실행
 

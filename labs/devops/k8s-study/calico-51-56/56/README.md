@@ -31,7 +31,7 @@ curl 6/7/28과 blackhole route get exit 2는 의도한 비교 결과이므로 �
 - write_post.py: 템플릿 스타일을 유지해 담당 HTML만 만드는 생성기.
 - validation.json: 태그·SVG XML·고유 ID·스타일 일치·실측 수·청소 검증 결과.
 - mask-allow.json: 이 개인 실습에서 생성된 주소와 사람이 허용한 이유. 공통 .mask-allow는 수정하지 않았다.
-- 저장소의 posts/CS/DevOps/k8s-study/images/calico-56/matrix.png: term-shot.py --from으로 생성한 파생 표 이미지. 원문은 matrix.json이며 생성 후 육안 확인했다.
+- 저장소의 posts/cs/devops/k8s-study/images/calico-56/matrix.png: term-shot.py --from으로 생성한 파생 표 이미지. 원문은 matrix.json이며 생성 후 육안 확인했다.
 
 ## 마스킹 판단
 

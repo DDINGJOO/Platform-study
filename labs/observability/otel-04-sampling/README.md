@@ -8,7 +8,7 @@
 - 태그: `v1.67.0`
 - 커밋: `b4b3a1b354425c3f1411173c0e48cb24a1cba224`
 - 캡처와 원문 파일의 SHA-256: [source-manifest.json](source-manifest.json)
-- 출력: `posts/CS/Observability/otel/images/04/ratio-decision.png`, `parent-decision.png`
+- 출력: `posts/cs/observability/otel/images/04/ratio-decision.png`, `parent-decision.png`
 
 캡처는 고정 커밋의 원문을 수정 없이 로컬 코드 뷰어에서 렌더링한 이미지다. 본문에는 파일명·줄 번호·버전·원문 링크와 텍스트 풀이를 함께 제공한다. PNG 생성과 브라우저 확인은 시리즈 통합 단계에서 수행한다.
 

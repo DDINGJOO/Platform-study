@@ -2,7 +2,7 @@
 
 - 검토일: 2026-10-21
 - 역할: 작성자·최종 감사자와 분리된 사실관계 퇴고자
-- 대상: `posts/CS/Observability/otel/`의 01–08 HTML 본문 전체, 각 편의 source manifest, 관련 공개 upstream 원문과 공식 문서, 저장된 실험 코드·출력·검증 기록
+- 대상: `posts/cs/observability/otel/`의 01–08 HTML 본문 전체, 각 편의 source manifest, 관련 공개 upstream 원문과 공식 문서, 저장된 실험 코드·출력·검증 기록
 - 결과: **수정 필수 사실 오류 0건**. CRITICAL 0 / HIGH 0 / MEDIUM 0 / LOW 0.
 - 판단 범위: API·기본값·코드 경로·버전 구분·수치·실행 결과의 일치. 문체 취향이나 원고 분량을 오류로 세지 않았다.
 

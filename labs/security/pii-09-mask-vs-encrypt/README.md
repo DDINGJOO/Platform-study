@@ -1,6 +1,6 @@
 # 개인정보 실습-9: 마스킹, AES-GCM, HMAC 은 무엇을 되돌릴 수 있나
 
-블로그 「개인정보 암호화」 9편(`posts/Work/security/pii-encryption/09_9편 - 마스킹과 암호화는 무엇을 되돌릴 수 있느냐로 고른다.html`)의 실습이다.
+블로그 「개인정보 암호화」 9편(`posts/work/security/pii-encryption/09_9편 - 마스킹과 암호화는 무엇을 되돌릴 수 있느냐로 고른다.html`)의 실습이다.
 같은 입력 여섯 행(A B A C A B)에 세 방식을 적용해 한 화면에 찍는다.
 
 | 확인 | 무엇을 보나 |

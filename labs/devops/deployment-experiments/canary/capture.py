@@ -14,7 +14,7 @@ from urllib.request import urlopen
 
 ROOT = pathlib.Path(__file__).resolve().parent
 REPO = ROOT.parents[3]
-IMAGES = REPO / 'posts/CS/DevOps/deployment-experiments/images/lab-01'
+IMAGES = REPO / 'posts/cs/devops/deployment-experiments/images/lab-01'
 ASSETS = REPO / '.claude/skills/blog-post-pipeline/assets'
 
 

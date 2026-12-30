@@ -43,7 +43,7 @@ DNS               web.calico-blog-56.svc.cluster.local</div>
 <tr><td style="padding:8px;">목적지 수신 차단</td><td>0 / 200</td><td>28 / 000</td><td>28 / 000</td><td>28 / 000</td></tr>
 <tr><td style="padding:8px;">정책 제거 후</td><td>0 / 200</td><td>0 / 200</td><td>0 / 200</td><td>0 / 200</td></tr>
 </tbody></table>
-<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-56/matrix.png" alt="실제 curl 24회 중 주요 단계의 결과 비교. 포트 오류와 대상 부재는 모두 종료 코드 7, 정책 차단은 28이었다" style="max-width:100%;height:auto;">
+<img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-56/matrix.png" alt="실제 curl 24회 중 주요 단계의 결과 비교. 포트 오류와 대상 부재는 모두 종료 코드 7, 정책 차단은 28이었다" style="max-width:100%;height:auto;">
 <p class="obsv-figcap">실행 자료 1. 저장된 matrix.json의 주요 단계·종료 코드·HTTP 코드를 추려 터미널 형식으로 렌더링했어요. 현재 클러스터의 실시간 화면은 아니에요.</p>
 <p><a href="https://curl.se/libcurl/c/libcurl-errors.html">curl 공식 오류 목록</a>에서 6은 호스트 이름 해석 실패, 7은 연결 실패, 28은 지정한 제한 시간 도달이에요. <b>7을 봤다는 것만으로 connection refused나 특정 패킷의 RST를 확인했다고 말할 수는 없어요.</b> 그런 판단에는 상세 오류와 패킷 같은 추가 근거가 필요해요.</p>
 

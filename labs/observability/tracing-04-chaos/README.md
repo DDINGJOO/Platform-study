@@ -3,7 +3,7 @@
 order → inventory → **Toxiproxy** → Postgres, order → payment.
 재고 DB 경로에 지연을 넣어 트레이스에서 원인 스팬을 찾고, W3C baggage 의 `chaos` 깃발이 실린 요청만 결제에서 실패시킨다.
 
-글: `posts/CS/Observability/tracing-debugging/10_실습-4 - 지연을 주입하고 트레이스로 원인을 찾는다.html`
+글: `posts/cs/observability/tracing-debugging/10_실습-4 - 지연을 주입하고 트레이스로 원인을 찾는다.html`
 
 ## 돌리기
 

@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SERIES = ROOT / "posts/CS/Observability/otel"
+SERIES = ROOT / "posts/cs/observability/otel"
 LABS = ROOT / "labs/observability"
 TEMPLATE = ROOT / ".claude/skills/tistory-sketch-post/assets/template.html"
 HTML_CHECK = ROOT / ".codex/skills/tistory-sketch-post/scripts/validate_html.py"
@@ -35,8 +35,10 @@ TITLES = [
     "같은 요청을 같은 이름으로 기록하려면 무엇이 필요할까",
 ]
 SERIES_TITLE = "OpenTelemetry 구조와 설계 읽기"
-CDN_IMAGE_PREFIX = ("https://cdn.jsdelivr.net/gh/DDINGJOO/Platform-study@main/"
-                    "posts/CS/Observability/otel/images/")
+IMAGE_PREFIX = re.compile(
+    r"https://(?:raw\.githubusercontent\.com/DDINGJOO/Platform-study/(?:main|[a-f0-9]{40})/"
+    r"|cdn\.jsdelivr\.net/gh/DDINGJOO/Platform-study@main/)posts/cs/observability/otel/images/"
+)
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 
 
@@ -52,8 +54,9 @@ def resolve_image_path(post_path, src):
     """Map only local references or this series' exact public CDN URL to local PNGs."""
     if not src:
         raise ValueError("image src must not be empty")
-    if src.startswith(CDN_IMAGE_PREFIX):
-        suffix = src[len(CDN_IMAGE_PREFIX):]
+    prefix = IMAGE_PREFIX.match(src)
+    if prefix:
+        suffix = src[prefix.end():]
         if not re.fullmatch(r"0[1-8]/[A-Za-z0-9][A-Za-z0-9_.-]*\.png", suffix):
             raise ValueError("CDN image must use a canonical series PNG path without query or fragment")
         image = (SERIES / "images" / suffix).resolve()
@@ -232,9 +235,9 @@ def check_post(path, number, source_map, uploader, series_config, structure, mas
             errors.append("series title differs from approved title")
         lines = [line.replace("← 지금 이 글", "").strip() for line in lines]
         expected = [f"{index}편. {TITLES[index - 1]}"
-                    for index in range(max(1, number - 2), number + 1)]
+                    for index in range(max(1, number - uploader["SERIES_LIMIT"]), number + 1)]
         if lines != expected:
-            errors.append("series navigation must show only the current and up to two previous posts")
+            errors.append("series navigation differs from the uploader window")
         bold = [node.text().strip() for node in box.walk() if node.tag == "b"]
         if bold != [expected[-1]] or box.text().count("← 지금 이 글") != 1:
             errors.append("current series item must be the only bold item and have one current marker")

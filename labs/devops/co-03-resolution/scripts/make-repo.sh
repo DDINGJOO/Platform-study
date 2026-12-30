@@ -26,7 +26,9 @@ grep -v '^#' libs/libs.txt | while read -r name ver deps; do
     </dependency>"
     done
   fi
-  javac -nowarn --release 17 -d "$out/classes" -cp "${cp#:}" $(find "libs/$name-$ver" -name '*.java')
+  # 소스 폴더에만 하이픈을 쓰고 Maven 좌표와 JAR 이름에는 원래 버전을 쓴다.
+  src="libs/$name-${ver//./-}"
+  javac -nowarn --release 17 -d "$out/classes" -cp "${cp#:}" $(find "$src" -name '*.java')
   dir=repo/$GP/$name/$ver
   mkdir -p "$dir"
   # 같은 입력이면 같은 jar 가 나오게 타임스탬프를 고정한다

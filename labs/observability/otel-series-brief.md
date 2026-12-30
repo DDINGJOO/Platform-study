@@ -4,7 +4,7 @@
 
 ## 분류와 범위
 
-- 공부 글: `posts/CS/Observability/otel/`, 업로드 분류 `Observability/OpenTelemetry`.
+- 공부 글: `posts/cs/observability/otel/`, 업로드 분류 `Observability/OpenTelemetry`.
 - 기여 회고: `posts/open-source-contribute/`. PR 재현·수정·리뷰 과정은 이쪽에 따로 쓴다.
 - 설계자 입장에서 의도를 단정하지 않는다. 공식 문서가 밝힌 원칙, 특정 버전의 구현, 글쓴이의 해석을 구분한다.
 - 미공개 보안 제보·비공개 포크·조직 자료는 사용하지 않는다. 이번 원자료는 공개 공식 문서와 공개 소스다.

@@ -46,7 +46,7 @@ sudo nsenter -t "$PID" -n ping -4 -n -c 2 -W 1 -M do -s 1453 "$DEST"
 <p>첫 명령은 왕복에 성공했고, 두 번째의 <code>local error</code>는 출발지 커널이 패킷 크기를 허용하지 않았다는 뜻이에요. 상대 노드의 정책이나 BGP 상태부터 의심할 실패는 아니었어요.</p>
 <div class="obsv-term"><div class="obsv-tt">📖 용어: DF와 ping -M do</div>DF는 IPv4 패킷을 중간에서 조각내지 말라는 플래그예요. iputils의 <code>-M do</code>는 DF를 설정하면서 커널의 경로 MTU 검사도 받아요. 따라서 이미 알려진 한도를 넘기면 전송 전에 거절될 수 있어요. 세부 옵션은 <a href="https://man7.org/linux/man-pages/man8/ping.8.html">ping 매뉴얼</a>에서 확인할 수 있어요.</div>
 <p><code>-s</code>는 ICMP 데이터 크기예요. IPv4 옵션이 없을 때 1452 + ICMP 헤더 8 + IPv4 헤더 20 = 1480이에요. 성공 응답 줄의 <code>1460 bytes</code>는 ICMP 헤더와 데이터를 합한 크기예요. 화면의 세 숫자를 모두 MTU라고 읽으면 8바이트나 28바이트씩 계산이 어긋나요.</p>
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-53/mtu-boundary.png" alt="실제 Calico 파드에서 ping 데이터 1452는 두 번 응답하고 1453은 local message too long mtu 1480으로 실패한 저장 출력" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-53/mtu-boundary.png" alt="실제 Calico 파드에서 ping 데이터 1452는 두 번 응답하고 1453은 local message too long mtu 1480으로 실패한 저장 출력" style="max-width:100%"></p>
 <p class="obsv-figcap">실행 기록 1. 저장된 두 명령 출력을 이미지로 만들었어요. 대상 Pod IP만 자리표시자로 바꿨어요.</p>
 <div class="obsv-callout"><div class="obsv-ct">⚠️ 이 결과로 모든 MTU 장애를 설명할 수는 없어요</div>현재 tunl0에는 <code>nopmtudisc</code>가 표시됐어요. 내부 ping의 DF와 터널 바깥 패킷의 DF를 같은 것으로 취급하면 안 돼요. 이번 정상 경계 측정은 출발지 한도와 왕복 성공을 확인한 것이며, Calico 터널 아래에 MTU 장애를 넣어 바깥 단편화 동작까지 검증한 실험은 아니에요.</div>
 
@@ -91,7 +91,7 @@ http=000 uploaded=65536 total=4.002032
 </svg></div>
 <p class="obsv-figcap">그림 3. 같은 1300바이트 경로에서도 ICMP 피드백 유무에 따라 결과가 달랐어요.</p>
 <p>서버는 <code>received=65536</code>을 반환했고 curl은 HTTP 200, 종료 코드 0으로 끝났어요. 출발지의 <code>ip route get 198.51.100.2</code>에는 <code>cache expires 599sec mtu 1300</code>이 보였어요. 그 뒤 ping 데이터 1272는 성공하고 1273은 로컬 MTU 1300 검사에서 거절됐어요. 이제는 출발지 커널도 더 작은 경로 한도를 알고 있었어요.</p>
-<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/CS/DevOps/k8s-study/images/calico-53/pmtud-feedback.png" alt="격리 경로에서 ICMP3/4 차단 시 curl4초timeout, 규칙삭제 후 received65536 HTTP200으로 성공한 저장 출력" style="max-width:100%"></p>
+<p><img src="https://raw.githubusercontent.com/DDINGJOO/Platform-study/main/posts/cs/devops/k8s-study/images/calico-53/pmtud-feedback.png" alt="격리 경로에서 ICMP3/4 차단 시 curl4초timeout, 규칙삭제 후 received65536 HTTP200으로 성공한 저장 출력" style="max-width:100%"></p>
 <p class="obsv-figcap">실행 기록 2. 같은 원문에서 차단·허용 결과를 발췌하고 카운터 줄의 공백만 정리했어요.</p>
 
 <h2>6. 큰 요청 장애는 로컬 거절, 경로 피드백, 패킷 캡처를 나눠 본다</h2>

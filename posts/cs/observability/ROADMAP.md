@@ -115,7 +115,7 @@ Gil Tene 이 만든 말이다. 원래 맥락은 **부하 생성기**다. 서버�
   Envoy 의 outlier detection, 서비스 메시가 가져가는 것과 못 가져가는 것
 
 ### B-2. 지속적 전달의 안전성 → `delivery-safety/`
-`posts/Work/ops/bluegreen` 에 실무 일지가 있으니 **겹치지 않게** 써야 한다. 그쪽은 우리 배포
+`posts/work/ops/bluegreen` 에 실무 일지가 있으니 **겹치지 않게** 써야 한다. 그쪽은 우리 배포
 이야기고, 이쪽은 원리다. k8s 스터디 발표(롤링·블루그린·카나리 비교)와도 맞물린다.
 
 - IaaS 패키징과 컨테이너 스케줄러 패키징이 **왜 다른 모양이 되는가**
@@ -199,7 +199,7 @@ IaC 작업일지에서 "코드 밖에 있는 자원을 어떻게 찾나"를 계�
 | 묶음 | 대상 | 상태 |
 |---|---|---|
 | **1차** | 기존 시리즈 보강: 조율된 누락(A-2), 색각 이상 대시보드(A-4) → `aggregation/` · USL과 용량 설계(A-3, 책2 12장) → `slo-alerting/` · 1·5·15분의 기원(A-1) → `metrics-pipeline/` | 2026-10-11 작성·퇴고·감사 완료(9편). 개념 4편 두 곳(메트릭 수집 4편 EWMA 복원, SLO와 경고 4편 USL 역추론)을 실습대로 고침 |
-| 2차 | 새 시리즈 `posts/CS/DevOps/delivery-safety/`(책1 5장 + 책2 10장), `posts/CS/DevOps/incident-response/`(책2 13~16장) | 배포 안전성 7편(개념 4 + 실습 3, 코드 `labs/devops/`) 2026-10-11 작성·퇴고·감사 완료. 장애 대응 8편(개념 5 + 실습 3, 코드 `labs/devops/ir-0*`) 2026-10-12 작성·퇴고·감사 완료. 카테고리 `DevOps/Delivery Safety`, `DevOps/Incident Response`는 티스토리에 만들어 둠 |
+| 2차 | 새 시리즈 `posts/cs/devops/delivery-safety/`(책1 5장 + 책2 10장), `posts/cs/devops/incident-response/`(책2 13~16장) | 배포 안전성 7편(개념 4 + 실습 3, 코드 `labs/devops/`) 2026-10-11 작성·퇴고·감사 완료. 장애 대응 8편(개념 5 + 실습 3, 코드 `labs/devops/ir-0*`) 2026-10-12 작성·퇴고·감사 완료. 카테고리 `DevOps/Delivery Safety`, `DevOps/Incident Response`는 티스토리에 만들어 둠 |
 | 3차 | 새 시리즈 넷: `DevOps/code-observability/`(책1 6장), `Observability/reliability-design/`(책2 2·7·8장), `Observability/troubleshooting/`(책2 5장·7장 일부), `DevOps/toil-automation/`(책2 9장). 28편(개념 15 + 실습 13) | 2026-10-16 전부 작성·감사 완료. 소스 코드 관찰 8편(먼저 업로드), 신뢰성 설계 9편(개념 5 + 실습 4), 트러블슈팅 6편(개념 3 + 실습 3), 운영 자동화 5편(개념 3 + 실습 2). 실습이 개념 글을 고친 곳: 트러블슈팅 1편(M/M/1 표는 무작위 도착 가정, 균등 도착이면 수직으로 꺾임)·3편(템플릿→소스 검색은 한 번에 안 닿음, 마스킹은 값을 지우고 검색을 도움), 운영 자동화 3편(`nginx -s stop`은 설정을 먼저 파싱해 멈추기부터 실패, 적용 단계 오류만 reload exit 0, Alertmanager 기본값은 한 번 돌고 멈춤) |
 | 4차 | 새 시리즈 `DevOps/platform-culture/`(책1 1장 + 책2 1·3장) | 2026-10-17 작성·감사 완료. 플랫폼 엔지니어링 8편(개념 6 + 실습 2, 코드 `labs/devops/pc-0*`). 카테고리 `DevOps/Platform Engineering`. 감사로 제목 셋을 바꿈: 2편(닮음 → 공통 문제를 맡을 사람, 넷플릭스 원문 근거), 실습-1(라이브러리 → jar에 구운 값), 실습-2(복제의 절반 → 바뀐 복제의 절반). 책 오류 정정: 넷플릭스 SRE 없음, S3 HA, 설정 카나리 무용론, DB 일부러 다운, L-USE 분류 등 |
 

@@ -76,7 +76,7 @@ CAPTURE_PYTHON="$HOME/.local/share/tistory-uploader/venv/bin/python"
 docker compose down
 ```
 
-The script reads completed run IDs, opens the real Deck report/Grafana dashboard, waits for report data and runs the tracked repository `.claude/skills/blog-post-pipeline/assets/mask-check.py` before screenshots. Deck displays a 2-second step as `0.03333333333333333 mins`; that exact recurring decimal is explicitly allowed for capture after DOM/source review. Images live in `posts/CS/DevOps/deployment-experiments/images/lab-01/` at repository root.
+The script reads completed run IDs, opens the real Deck report/Grafana dashboard, waits for report data and runs the tracked repository `.claude/skills/blog-post-pipeline/assets/mask-check.py` before screenshots. Deck displays a 2-second step as `0.03333333333333333 mins`; that exact recurring decimal is explicitly allowed for capture after DOM/source review. Images live in `posts/cs/devops/deployment-experiments/images/lab-01/` at repository root.
 
 ## Troubleshooting and limits
 

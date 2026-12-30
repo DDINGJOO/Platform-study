@@ -35,7 +35,7 @@
 - `worker1-rules.txt`, `worker2-rules.txt`: 실험 마지막 단계의 전체 iptables-save -c. `server-endpoint-chain.txt`는 서버로 가는 endpoint 체인 발췌다. deny 직후 스냅샷이나 개별 요청별 카운터가 아니다.
 - `calico-v3.33.0-endpoints.go`: 설치 버전의 공식 소스 원문. appendConntrackRules와 정책보다 앞의 호출 위치를 확인했다. 소스 상단 라이선스를 보존했다.
 - `render_results.py`: 원문 JSONL과 결과를 읽어 `connection-summary.txt`, `policy-matrix.txt`를 만든다. 값은 샘플에서 산출하며 주소는 화면에서 생략한다.
-- 이미지 `posts/CS/DevOps/k8s-study/images/calico-54/{keepalive,matrix}.png`: 위 두 텍스트를 term-shot --from으로 렌더링했다. 실제 터미널 GUI 촬영이나 실시간 대시보드는 아니다. 화면 바닥글은 대응하는 원자료 경로다.
+- 이미지 `posts/cs/devops/k8s-study/images/calico-54/{keepalive,matrix}.png`: 위 두 텍스트를 term-shot --from으로 렌더링했다. 실제 터미널 GUI 촬영이나 실시간 대시보드는 아니다. 화면 바닥글은 대응하는 원자료 경로다.
 - `write_post.py`: 템플릿 CSS와 고정 시리즈 목록으로 담당 HTML을 생성한다. 리뷰 후 HTML 직접 수정 시 이 생성기의 본문도 동기화하거나 재실행하지 않도록 주의한다.
 - `validation.json`: 담당 글만 검증한 결과. h2 6개, 용어박스 6개, SVG 3개, 이미지 2개, 오류 0.
 

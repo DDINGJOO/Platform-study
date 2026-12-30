@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[3]
-IMAGES = REPO / 'posts/CS/DevOps/deployment-experiments/images/lab-02'
+IMAGES = REPO / 'posts/cs/devops/deployment-experiments/images/lab-02'
 summary = json.loads((ROOT / 'out/summary.json').read_text())
 for _ in range(90):
     try:

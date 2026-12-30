@@ -10,7 +10,7 @@
 
 ## 2편: 고정 할당과 사용자 분모
 
-대상 글: `posts/CS/DevOps/deployment-experiments/02_2편 - A·B 테스트 사용자는 새로고침해도 같은 그룹이어야 한다.html`
+대상 글: `posts/cs/devops/deployment-experiments/02_2편 - A·B 테스트 사용자는 새로고침해도 같은 그룹이어야 한다.html`
 
 아래 상대 경로는 `labs/devops/deployment-experiments/sticky-ab/` 기준이다.
 
@@ -44,7 +44,7 @@
 
 ## 1편: 실제 Kayenta와 새 베이스라인
 
-대상 글: `posts/CS/DevOps/deployment-experiments/01_1편 - 오래된 A 대신 새 베이스라인 A′와 B를 비교한다.html`. 상대 경로는 `canary/` 기준이다.
+대상 글: `posts/cs/devops/deployment-experiments/01_1편 - 오래된 A 대신 새 베이스라인 A′와 B를 비교한다.html`. 상대 경로는 `canary/` 기준이다.
 
 | ID | 판정 | 검증한 주장 | 직접 대조한 원자료·코드 근거 |
 |---|---|---|---|
@@ -71,7 +71,7 @@
 
 ## 3편: 고정 창과 사용자 단위 판정
 
-대상 글: `posts/CS/DevOps/deployment-experiments/03_3편 - 전환율이 높아도 표본과 가드레일부터 확인한다.html`. 상대 경로는 `decision/` 기준이다.
+대상 글: `posts/cs/devops/deployment-experiments/03_3편 - 전환율이 높아도 표본과 가드레일부터 확인한다.html`. 상대 경로는 `decision/` 기준이다.
 
 | ID | 판정 | 검증한 주장 | 직접 대조한 원자료·코드 근거 |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 # 메트릭 수집 실습-4: 코드 없이 프로파일과 지표를 얻는다
 
-글: `posts/CS/Observability/metrics-pipeline/09_실습-4 - 코드 없이 프로파일과 지표를 얻는다.html`
+글: `posts/cs/observability/metrics-pipeline/09_실습-4 - 코드 없이 프로파일과 지표를 얻는다.html`
 
 의존성이 `spring-boot-starter-webmvc` 하나뿐인 앱에 Pyroscope 자바 에이전트(CPU·할당 프로파일)와
 Grafana Beyla(eBPF, HTTP RED 지표)를 붙인다.

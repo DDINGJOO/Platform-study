@@ -21,7 +21,7 @@
 
 ## 1편
 
-posts/CS/Observability/otel/01_1편 - API와 SDK는 왜 나뉘어 있을까.html
+posts/cs/observability/otel/01_1편 - API와 SDK는 왜 나뉘어 있을까.html
 
 - [desktop top](screenshots/01-desktop-top.png)
 - [desktop detail](screenshots/01-desktop-detail.png)
@@ -30,7 +30,7 @@ posts/CS/Observability/otel/01_1편 - API와 SDK는 왜 나뉘어 있을까.html
 
 ## 2편
 
-posts/CS/Observability/otel/02_2편 - 스레드가 바뀌면 컨텍스트는 어떻게 이어질까.html
+posts/cs/observability/otel/02_2편 - 스레드가 바뀌면 컨텍스트는 어떻게 이어질까.html
 
 - [desktop top](screenshots/02-desktop-top.png)
 - [desktop detail](screenshots/02-desktop-detail.png)
@@ -39,7 +39,7 @@ posts/CS/Observability/otel/02_2편 - 스레드가 바뀌면 컨텍스트는 어
 
 ## 3편
 
-posts/CS/Observability/otel/03_3편 - 전송이 밀리면 스팬은 어디서 사라질까.html
+posts/cs/observability/otel/03_3편 - 전송이 밀리면 스팬은 어디서 사라질까.html
 
 - [desktop top](screenshots/03-desktop-top.png)
 - [desktop detail](screenshots/03-desktop-detail.png)
@@ -48,7 +48,7 @@ posts/CS/Observability/otel/03_3편 - 전송이 밀리면 스팬은 어디서 �
 
 ## 4편
 
-posts/CS/Observability/otel/04_4편 - 샘플링하면 무엇이 남고 무엇이 빠질까.html
+posts/cs/observability/otel/04_4편 - 샘플링하면 무엇이 남고 무엇이 빠질까.html
 
 - [desktop top](screenshots/04-desktop-top.png)
 - [desktop detail](screenshots/04-desktop-detail.png)
@@ -57,7 +57,7 @@ posts/CS/Observability/otel/04_4편 - 샘플링하면 무엇이 남고 무엇이
 
 ## 5편
 
-posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html
+posts/cs/observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가 가져갈까.html
 
 - [desktop top](screenshots/05-desktop-top.png)
 - [desktop detail](screenshots/05-desktop-detail.png)
@@ -66,7 +66,7 @@ posts/CS/Observability/otel/05_5편 - 메트릭은 어디서 집계되고 누가
 
 ## 6편
 
-posts/CS/Observability/otel/06_6편 - Collector를 두면 무엇을 중앙에서 바꿀 수 있을까.html
+posts/cs/observability/otel/06_6편 - Collector를 두면 무엇을 중앙에서 바꿀 수 있을까.html
 
 - [desktop top](screenshots/06-desktop-top.png)
 - [desktop detail](screenshots/06-desktop-detail.png)
@@ -75,7 +75,7 @@ posts/CS/Observability/otel/06_6편 - Collector를 두면 무엇을 중앙에서
 
 ## 7편
 
-posts/CS/Observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html
+posts/cs/observability/otel/07_7편 - 자동 계측은 애플리케이션을 어디까지 알 수 있을까.html
 
 - [desktop top](screenshots/07-desktop-top.png)
 - [desktop detail](screenshots/07-desktop-detail.png)
@@ -84,7 +84,7 @@ posts/CS/Observability/otel/07_7편 - 자동 계측은 애플리케이션을 어
 
 ## 8편
 
-posts/CS/Observability/otel/08_8편 - 같은 요청을 같은 이름으로 기록하려면 무엇이 필요할까.html
+posts/cs/observability/otel/08_8편 - 같은 요청을 같은 이름으로 기록하려면 무엇이 필요할까.html
 
 - [desktop top](screenshots/08-desktop-top.png)
 - [desktop detail](screenshots/08-desktop-detail.png)

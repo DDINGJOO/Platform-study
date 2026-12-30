@@ -1,6 +1,6 @@
 # 계측 라이브러리 실습-2: 한 요청에 Timer, DistributionSummary, LongTaskTimer를 걸어 본다
 
-글: `posts/CS/Observability/instrumentation/06_실습-2 - 한 요청에 Timer, DistributionSummary, LongTaskTimer를 걸어 본다.html`
+글: `posts/cs/observability/instrumentation/06_실습-2 - 한 요청에 Timer, DistributionSummary, LongTaskTimer를 걸어 본다.html`
 
 `POST /reports?ms=N` 하나에 미터 네 개를 건다.
 
