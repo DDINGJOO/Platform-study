@@ -1,0 +1,393 @@
+<!-- tags: JNI, Rust FFI, native 메서드, LLVM IR, 정적 분석 -->
+<!-- lead: Java에서 JNI로 Rust 함수를 부르면 바이트코드에는 native 메서드 호출까지만 나와요. 같은 빌드에서 뽑은 정적 호출 후보와 함수에 직접 넣은 실행 기록을 나란히 놓고, 기록이 없는 함수를 실행되지 않은 걸로 봐도 되는지 예제로 확인했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+@media (prefers-reduced-motion: no-preference) {
+  .jjam43a-in { animation: jjam43a-in 12s linear infinite; }
+  .jjam43a-up { animation: jjam43a-up 12s linear infinite; }
+  .jjam43a-down { animation: jjam43a-down 12s linear infinite; }
+  .jjam43a-out { animation: jjam43a-out 12s linear infinite; }
+  .jjam43b-dot { animation: jjam43b-dot 16s linear infinite; }
+  .jjam43b-r1 { animation: jjam43b-r1 16s linear infinite; }
+  .jjam43b-r2 { animation: jjam43b-r2 16s linear infinite; }
+  .jjam43b-r3 { animation: jjam43b-r3 16s linear infinite; }
+  .jjam43b-n1 { animation: jjam43b-n1 16s linear infinite; }
+  .jjam43b-n2 { animation: jjam43b-n2 16s linear infinite; }
+  .jjam43b-n3 { animation: jjam43b-n3 16s linear infinite; }
+  .jjam43b-n4 { animation: jjam43b-n4 16s linear infinite; }
+  .jjam43b-n5 { animation: jjam43b-n5 16s linear infinite; }
+  .jjam43b-n6 { animation: jjam43b-n6 16s linear infinite; }
+  .jjam43b-n7 { animation: jjam43b-n7 16s linear infinite; }
+  .jjam43b-c1 { animation: jjam43b-c1 16s linear infinite; }
+  .jjam43b-c2 { animation: jjam43b-c2 16s linear infinite; }
+  .jjam43b-c3 { animation: jjam43b-c3 16s linear infinite; }
+  .jjam43b-c4 { animation: jjam43b-c4 16s linear infinite; }
+}
+@keyframes jjam43a-in { 0% { opacity: 0; } 1.9% { transform: translate(0.0px, 0.0px); opacity: 0; } 2.50% { transform: translate(0.0px, 0.0px); opacity: 1; } 3.75% { transform: translate(7.2px, 0.0px); opacity: 1; } 5.00% { transform: translate(14.5px, 0.0px); opacity: 1; } 6.25% { transform: translate(21.8px, 0.0px); opacity: 1; } 7.50% { transform: translate(29.0px, 0.0px); opacity: 1; } 8.1% { transform: translate(29.0px, 0.0px); opacity: 0; } 100% { opacity: 0; } }
+@keyframes jjam43a-up { 0% { opacity: 0; } 15.4% { transform: translate(0.0px, 0.0px); opacity: 0; } 16.00% { transform: translate(0.0px, 0.0px); opacity: 1; } 17.50% { transform: translate(11.5px, -12.1px); opacity: 1; } 19.00% { transform: translate(22.9px, -26.0px); opacity: 1; } 20.50% { transform: translate(35.6px, -39.9px); opacity: 1; } 22.00% { transform: translate(51.0px, -52.0px); opacity: 1; } 22.6% { transform: translate(51.0px, -52.0px); opacity: 0; } 100% { opacity: 0; } }
+@keyframes jjam43a-down { 0% { opacity: 0; } 15.4% { transform: translate(0.0px, 0.0px); opacity: 0; } 16.00% { transform: translate(0.0px, 0.0px); opacity: 1; } 17.50% { transform: translate(11.5px, 12.1px); opacity: 1; } 19.00% { transform: translate(22.9px, 26.0px); opacity: 1; } 20.50% { transform: translate(35.6px, 39.9px); opacity: 1; } 22.00% { transform: translate(51.0px, 52.0px); opacity: 1; } 22.6% { transform: translate(51.0px, 52.0px); opacity: 0; } 100% { opacity: 0; } }
+@keyframes jjam43a-out { 0% { opacity: 0; } 29.4% { transform: translate(0.0px, 0.0px); opacity: 0; } 30.00% { transform: translate(0.0px, 0.0px); opacity: 1; } 31.50% { transform: translate(21.2px, 0.0px); opacity: 1; } 33.00% { transform: translate(42.5px, 0.0px); opacity: 1; } 34.50% { transform: translate(63.8px, 0.0px); opacity: 1; } 36.00% { transform: translate(85.0px, 0.0px); opacity: 1; } 36.6% { transform: translate(85.0px, 0.0px); opacity: 0; } 100% { opacity: 0; } }
+@keyframes jjam43b-dot { 0% { opacity: 0; } 19.4% { transform: translate(0.0px, 0.0px); opacity: 0; } 20.00% { transform: translate(0.0px, 0.0px); opacity: 1; } 20.62% { transform: translate(8.8px, 0.0px); opacity: 1; } 21.25% { transform: translate(17.5px, 0.0px); opacity: 1; } 21.88% { transform: translate(26.2px, 0.0px); opacity: 1; } 22.50% { transform: translate(35.0px, 0.0px); opacity: 1; } 23.1% { transform: translate(35.0px, 0.0px); opacity: 0; } 23.4% { transform: translate(130.0px, -21.0px); opacity: 0; } 24.00% { transform: translate(130.0px, -21.0px); opacity: 1; } 24.75% { transform: translate(144.5px, -39.0px); opacity: 1; } 25.50% { transform: translate(159.4px, -58.8px); opacity: 1; } 26.25% { transform: translate(176.3px, -78.1px); opacity: 1; } 27.00% { transform: translate(197.0px, -95.0px); opacity: 1; } 27.6% { transform: translate(197.0px, -95.0px); opacity: 0; } 27.8% { transform: translate(130.0px, -21.0px); opacity: 0; } 28.40% { transform: translate(130.0px, -21.0px); opacity: 1; } 29.15% { transform: translate(144.5px, -39.0px); opacity: 1; } 29.90% { transform: translate(159.4px, -58.8px); opacity: 1; } 30.65% { transform: translate(176.3px, -78.1px); opacity: 1; } 31.40% { transform: translate(197.0px, -95.0px); opacity: 1; } 32.0% { transform: translate(197.0px, -95.0px); opacity: 0; } 38.9% { transform: translate(0.0px, 0.0px); opacity: 0; } 39.50% { transform: translate(0.0px, 0.0px); opacity: 1; } 40.12% { transform: translate(8.8px, 0.0px); opacity: 1; } 40.75% { transform: translate(17.5px, 0.0px); opacity: 1; } 41.38% { transform: translate(26.2px, 0.0px); opacity: 1; } 42.00% { transform: translate(35.0px, 0.0px); opacity: 1; } 42.6% { transform: translate(35.0px, 0.0px); opacity: 0; } 42.9% { transform: translate(134.0px, 0.0px); opacity: 0; } 43.50% { transform: translate(134.0px, 0.0px); opacity: 1; } 44.25% { transform: translate(149.8px, 0.0px); opacity: 1; } 45.00% { transform: translate(165.5px, 0.0px); opacity: 1; } 45.75% { transform: translate(181.2px, 0.0px); opacity: 1; } 46.50% { transform: translate(197.0px, 0.0px); opacity: 1; } 47.1% { transform: translate(197.0px, 0.0px); opacity: 0; } 49.9% { transform: translate(0.0px, 0.0px); opacity: 0; } 50.50% { transform: translate(0.0px, 0.0px); opacity: 1; } 51.12% { transform: translate(8.8px, 0.0px); opacity: 1; } 51.75% { transform: translate(17.5px, 0.0px); opacity: 1; } 52.38% { transform: translate(26.2px, 0.0px); opacity: 1; } 53.00% { transform: translate(35.0px, 0.0px); opacity: 1; } 53.6% { transform: translate(35.0px, 0.0px); opacity: 0; } 53.9% { transform: translate(130.0px, 21.0px); opacity: 0; } 54.50% { transform: translate(130.0px, 21.0px); opacity: 1; } 55.25% { transform: translate(144.5px, 39.0px); opacity: 1; } 56.00% { transform: translate(159.4px, 58.8px); opacity: 1; } 56.75% { transform: translate(176.3px, 78.1px); opacity: 1; } 57.50% { transform: translate(197.0px, 95.0px); opacity: 1; } 58.1% { transform: translate(197.0px, 95.0px); opacity: 0; } 100% { opacity: 0; } }
+@keyframes jjam43b-r1 { 0%, 18.5% { opacity: 0; } 19.5%, 37% { opacity: 1; } 38%, 100% { opacity: 0; } }
+@keyframes jjam43b-r2 { 0%, 38% { opacity: 0; } 39%, 48% { opacity: 1; } 49%, 100% { opacity: 0; } }
+@keyframes jjam43b-r3 { 0%, 49% { opacity: 0; } 50%, 58.5% { opacity: 1; } 59.5%, 100% { opacity: 0; } }
+@keyframes jjam43b-n1 { 0%, 22% { opacity: .22; } 24%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n2 { 0%, 31% { opacity: .22; } 33%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n3 { 0%, 46% { opacity: .22; } 48%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n4 { 0%, 50% { opacity: .22; } 52%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n5 { 0%, 57% { opacity: .22; } 59%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n6 { 0%, 33.5% { opacity: .22; } 35.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-n7 { 0%, 59.5% { opacity: .22; } 61.5%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam43b-c1 { 0%, 22% { stroke: #8a8272; fill: #fffdf7; } 24%, 96% { stroke: #5a9e6f; fill: #fffdf7; } 100% { stroke: #8a8272; fill: #fffdf7; } }
+@keyframes jjam43b-c2 { 0%, 31% { stroke: #8a8272; fill: #fffdf7; } 33%, 96% { stroke: #5a9e6f; fill: #fffdf7; } 100% { stroke: #8a8272; fill: #fffdf7; } }
+@keyframes jjam43b-c3 { 0%, 46% { stroke: #8a8272; fill: #fffdf7; } 48%, 96% { stroke: #5a9e6f; fill: #fffdf7; } 100% { stroke: #8a8272; fill: #fffdf7; } }
+@keyframes jjam43b-c4 { 0%, 33.5% { stroke: #8a8272; fill: #fffdf7; } 35.5%, 96% { stroke: #e5533c; fill: #fbeee7; } 100% { stroke: #8a8272; fill: #fffdf7; } }
+</style>
+
+<div class="obsv-wrap">
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 43편</div>
+  38편. SHA-256으로 설치 전 SDK JAR 파일의 무결성 검증하기<br>
+  39편. CMDB에서 자산 선언과 실행 중인 자원의 관측 기록 분리하기<br>
+  40편. 응답 헤더의 권한 버전으로 늦게 도착한 fetch 응답 걸러내기<br>
+  41편. PostgreSQL 이력 조회에서 빈 페이지와 마지막 페이지 구분하기<br>
+  42편. APFS·OverlayFS·NTFS에서 기존 파일을 덮어쓰지 않고 JAR 설치하기<br>
+  <b>43편. Java가 호출한 Rust 함수의 정적 호출 후보와 실제 실행 대조하기</b> &larr; 지금 이 글
+</div>
+
+<p>Java에서 <code>score(7)</code>을 불렀더니 16이 돌아왔어요. JNI(Java에서 다른 언어로 만든 함수를 부르는 규격)로 이어 둔 Rust 라이브러리가 계산한 값이에요. 그런데 컴파일한 Java 클래스를 열어 봐도 <code>score</code>를 부르는 데까지만 나와요. 그 안에서 또 어떤 Rust 함수가 불렸는지는 Java 쪽만 봐서는 알 수 없어요.</p>
+<p><b>Java에서 JNI로 부른 Rust 코드 안에서 어떤 함수가 실제로 실행됐는지는 어떻게 확인할까요?</b> 알고 싶은 함수의 첫 줄에 기록을 남기는 코드를 넣고 실행해 보면 돼요. 기록이 남았으면 실행된 함수예요. 하지만 기록이 없다고 해서 실행되지 않았다고 바로 말할 수는 없어요. 기록하는 코드를 빠뜨렸을 수도 있거든요.</p>
+<p>이럴 때는 <b>정적 호출 후보</b>를 옆에 놓고 봐요. 정적 호출 후보는 컴파일러가 만든 파일을 읽어서 찾아낸 호출 대상이라, 프로그램을 실행하지 않아도 뽑을 수 있어요. 실행한 라이브러리와 같은 빌드에서 뽑아 두면 기록이 없는 함수마다 무엇을 더 확인해야 할지 정할 수 있어요. 코드의 어느 부분이 실행됐는지는 rustc의 <a href="https://doc.rust-lang.org/rustc/instrument-coverage.html">커버리지 기능</a>이나 디버거로도 볼 수 있지만, 이 글에서는 함수에 기록을 직접 넣는 방법만 다룰게요.</p>
+<p>이번 실험은 실제 장애를 쫓다가 한 건 아니에요. 저는 코드와 실행 기록을 모아 시스템 안에서 무슨 일이 있었는지 살펴보는 관측성 플랫폼 짬통(JJAM-TONG)을 만들고 있어요. 짬통에는 Rust의 호출 후보를 찾는 기능과 Rust 함수의 실행을 기록하는 기능을 따로 넣었고, 둘을 한 번에 대조하는 건 짬통 코드를 쓰지 않은 작은 예제를 만들어서 해 봤어요. 1절부터 6절까지 실은 실행 결과는 모두 이 예제에서 얻었어요.</p>
+
+<p><b>이번 글에서 다룰 것</b></p>
+<ul>
+  <li>Java 쪽에서는 Rust 호출이 어디까지 보일까요?</li>
+  <li>정적 호출 후보와 실행 기록은 각각 어떻게 얻을까요?</li>
+  <li>기록된 횟수가 0이면 어떻게 읽어야 할까요?</li>
+  <li>최적화한 빌드와 짬통에서는 무엇을 확인했고 무엇이 남았을까요?</li>
+</ul>
+
+<h2>1. Java 바이트코드에는 native 메서드를 부르는 데까지만 나와요</h2>
+<p>예제의 Java 코드에서 Rust와 이어지는 곳은 세 줄이에요.</p>
+<div class="obsv-code">static native int score(int value);
+
+System.load(args[0]);
+System.out.println(score(Integer.parseInt(args[1])));</div>
+<p><code>score</code> 앞에 붙은 <code>native</code>는 구현이 Java 밖에 있다는 표시예요. 그래서 이 메서드에는 본문이 없어요. <code>System.load()</code>로 Rust 라이브러리를 읽어 들인 다음 <code>score</code>를 불러요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: JNI (Java Native Interface)</div>
+  JNI로 부른 Rust 함수는 Java와 같은 프로세스에서 실행돼요. 이 글에서는 이렇게 한 프로세스 안에서 일어나는 호출만 다루고, HTTP로 다른 서버에 보내는 요청은 다루지 않아요.
+</div>
+<p><a href="https://docs.oracle.com/en/java/javase/21/docs/specs/jni/design.html#resolving-native-method-names">JNI 명세</a>를 보면 따로 등록해 두지 않은 native 메서드는 JVM이 라이브러리에서 이름이 맞는 함수를 하나씩 찾아 이어 줘요. 이때 라이브러리 쪽 이름은 <code>Java_</code>로 시작하기 때문에 <code>Lab</code> 클래스의 <code>score</code>는 <code>Java_Lab_score</code>가 돼요. 뒤에서 Rust 안의 호출을 따라갈 때도 이 함수에서 출발할 거예요. <code>RegisterNatives</code>로 메서드와 함수를 직접 이어 둔 라이브러리라면 이름이 다를 수 있으니, 그때는 등록한 함수에서 출발해야 해요.</p>
+<p>컴파일한 클래스는 <code>javap -c -p</code>로 열어 봤어요. <code>javap</code>는 클래스 파일에 든 바이트코드(JVM이 실행하는 명령)를 글자로 보여 주는 JDK 도구예요. 여기서 <code>score</code>와 관련된 내용만 스크립트로 추리면 이렇게 나와요.</p>
+<div class="obsv-code">Java 쪽 정적 호출: main -&gt; score / 구현이 Java 밖에 있음(native)</div>
+<p><code>main</code>이 <code>score</code>를 부르고 그 구현은 Java 밖에 있다는 것까지만 나와요. <code>score</code>가 Rust 안에서 무엇을 부르는지는 Rust 쪽에서 찾아야 해요.</p>
+
+<h2>2. 정적 호출 후보를 뽑을 파일과 실행할 라이브러리를 빌드 한 번으로 함께 만들어요</h2>
+<p>후보를 뽑은 빌드와 실행한 빌드가 다르면 후보와 기록이 어긋나도 이유를 알기 어려워요. 코드가 달라서 그럴 수도 있고 입력 때문에 그럴 수도 있으니까요. 그래서 Rust 컴파일러인 <code>rustc</code>를 한 번만 실행해서 후보를 뽑을 파일과 Java에서 실행할 라이브러리를 같이 만들었어요.</p>
+<div class="obsv-code">rustc --crate-name lab --crate-type cdylib --edition=2021 \
+  -Ccodegen-units=1 -Copt-level=0 \
+  --emit=llvm-ir=lab-0.ll,link=liblab.native lab.rs</div>
+<p>실험 스크립트가 실행하는 명령에서 폴더 경로만 뺐어요. <a href="https://doc.rust-lang.org/rustc/command-line-arguments.html#--emit-specifies-the-types-of-output-files-to-generate">rustc 문서</a>를 보면 <code>--emit</code>에는 만들 파일의 종류를 쉼표로 이어서 여러 개 적을 수 있어요. <code>llvm-ir</code>라고 적으면 LLVM 중간 표현이 나오고, <code>link</code>라고 적으면 <code>--crate-type</code>으로 정한 결과물이 나와요. 여기서는 네이티브 동적 라이브러리를 만드는 <code>cdylib</code>으로 정했어요. Java에서는 이 라이브러리를 <code>System.load()</code>로 읽어요. <code>-Copt-level=0</code>은 최적화를 끄는 옵션인데, 켰을 때 어떻게 되는지는 6절에서 볼게요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: LLVM 중간 표현 (LLVM IR)</div>
+  <code>rustc</code>가 Rust 코드를 기계어로 바꾸는 도중에 만드는 코드예요. 텍스트 파일로 받을 수 있어서, 어느 함수가 어느 함수를 부르는지 실행하지 않고도 읽을 수 있어요.
+</div>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 크레이트 (crate)</div>
+  Rust가 한 번에 컴파일하는 단위예요. 예제에서는 <code>lab.rs</code> 파일 하나가 크레이트 하나예요. 정적 호출 후보도 이 크레이트 안에 있는 함수에서만 찾아요.
+</div>
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="rustc를 한 번 실행해 만든 LLVM 중간 표현에서는 정적 호출 후보를 뽑고, 함께 만든 라이브러리는 Java에서 실행해 기록을 남긴 뒤 둘을 함수마다 대조해요.">
+<defs><marker id="jjam43-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="jjam43-arr1r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#b3502f" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M24 119 C 58 116, 86 121, 120 118 C 122 138, 121 154, 119 174 C 86 176, 58 172, 25 175 C 22 154, 23 138, 24 119 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="72" y="151" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">lab.rs</text>
+<g class="fm-1">
+<path d="M124 146 C 134 145, 142 147, 153 146" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr1)"/>
+</g>
+<g class="fm-2">
+<path d="M160 119 C 196 116, 226 121, 262 118 C 264 138, 263 154, 261 174 C 226 176, 196 172, 161 175 C 158 154, 159 138, 160 119 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="211" y="142" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">rustc</text>
+<text x="211" y="164" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272" text-anchor="middle">한 번 실행</text>
+</g>
+<g class="fm-3">
+<path d="M262 132 C 278 118, 290 94, 313 80" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr1)"/>
+<path d="M262 160 C 278 174, 290 198, 313 212" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr1)"/>
+</g>
+<g class="fm-4">
+<path d="M320 47 C 366 44, 406 49, 452 46 C 454 66, 453 82, 451 102 C 406 104, 366 100, 321 103 C 318 82, 319 66, 320 47 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="386" y="81" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">LLVM 중간 표현</text>
+<path d="M320 191 C 366 188, 406 193, 452 190 C 454 210, 453 226, 451 246 C 406 248, 366 244, 321 247 C 318 226, 319 210, 320 191 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="386" y="225" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">라이브러리</text>
+</g>
+<g class="fm-5">
+<path d="M456 74 C 480 72, 510 76, 541 74" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr1)"/>
+<text x="499" y="60" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">호출 찾기</text>
+<path d="M456 218 C 480 216, 510 220, 541 218" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr1)"/>
+<text x="499" y="204" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="middle">Java에서 실행</text>
+</g>
+<g class="fm-6">
+<path d="M548 47 C 593 44, 631 49, 676 46 C 678 66, 677 82, 675 102 C 631 104, 593 100, 549 103 C 546 82, 547 66, 548 47 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="612" y="81" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">정적 호출 후보</text>
+<path d="M548 191 C 593 188, 631 193, 676 190 C 678 210, 677 226, 675 246 C 631 248, 593 244, 549 247 C 546 226, 547 210, 548 191 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="612" y="225" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41" text-anchor="middle">실행 기록</text>
+</g>
+<g class="fm-7">
+<path d="M612 110 C 614 132, 610 158, 612 182" fill="none" stroke="#b3502f" stroke-width="2.2" stroke-linecap="round" marker-start="url(#jjam43-arr1r)" marker-end="url(#jjam43-arr1r)"/>
+<text x="600" y="153" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="end">대조</text>
+</g>
+<g class="fm-8">
+<text x="350" y="290" font-family="'Nanum Pen Script', cursive" font-size="23" fill="#b3502f" text-anchor="middle">같은 빌드에서 나온 후보와 기록이라 함수마다 맞춰 볼 수 있어요</text>
+</g>
+<circle class="fm-mo jjam43a-in" cx="124" cy="146" r="6" fill="#b3502f"/>
+<circle class="fm-mo jjam43a-up" cx="262" cy="132" r="6" fill="#b3502f"/>
+<circle class="fm-mo jjam43a-down" cx="262" cy="160" r="6" fill="#b3502f"/>
+<circle class="fm-mo jjam43a-out" cx="456" cy="74" r="6" fill="#b3502f"/>
+<circle class="fm-mo jjam43a-out" cx="456" cy="218" r="6" fill="#b3502f"/>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. rustc를 한 번만 실행해서 정적 호출 후보를 뽑을 파일과 Java에서 실행할 라이브러리를 함께 만들어요.</div>
+<p>정적 호출 후보는 실험 스크립트가 중간 표현을 한 줄씩 읽어서 찾아요. 스크립트에서 후보를 가려내는 부분만 옮기면 아래와 같아요. 보기 쉽게 줄을 나누고 주석을 달았어요.</p>
+<div class="obsv-code">direct = re.search(r'\b(?:call|invoke)\b.*?@"?([\w.$]+)"?\(', line)
+if direct:
+    # 부르는 함수의 이름이 있으면 후보로 넣는다
+    target = short(direct[1])
+    target and edges[current].append(target)
+elif re.search(r"\b(?:call|invoke)\b[^@]*%\w+\(", line):
+    # 이름이 없으면 개수만 센다
+    indirect[current] = indirect.get(current, 0) + 1</div>
+<p>함수를 부르는 줄에 <code>@</code>로 시작하는 이름이 있으면 그 함수를 후보로 넣어요. 컴파일러가 <code>_ZN3lab6adjust17h…E</code>처럼 길게 바꿔 놓은 이름에서 <code>adjust</code>만 꺼내는 일은 <code>short()</code>가 해요. 이름 대신 <code>%</code>로 시작하는 값으로 부르는 줄은 대상을 알 수 없으니 개수만 세고요. 3절에서 볼 기록용 함수 <code>enter</code>는 후보에서 뺐어요.</p>
+<p>다만 <code>short()</code>는 이 예제에 맞춰 만들어서, 이름이 <code>lab</code>인 크레이트의 맨 바깥에 선언한 함수만 읽어요. 다른 크레이트의 함수뿐 아니라 같은 크레이트의 모듈 안에 있는 함수나 메서드, 클로저도 여기서 걸러져요. 이렇게 걸러진 호출은 대상을 모르는 호출로도 세지 않으니, 다른 코드에 쓰려면 이 부분부터 고쳐야 해요. 예제에서 살펴볼 함수는 모두 맨 바깥에 선언해서 걸러지지 않아요. 스크립트로 찾은 결과는 아래 세 줄이에요.</p>
+<div class="obsv-code">adjust -&gt; clamp
+score -&gt; fallback, adjust, adjust, 대상을 모르는 호출 1개
+Java_Lab_score -&gt; score</div>
+<p><code>Java_Lab_score</code>는 <code>score</code>를 불러요. <code>score</code>는 <code>fallback</code>을 한 곳에서, <code>adjust</code>를 두 곳에서 부르고, <code>adjust</code>는 다시 <code>clamp</code>를 불러요. 이렇게 프로그램을 실행하지 않고 코드를 읽는 걸 정적 분석이라고 해요. 정적 분석으로 찾은 호출은 실제로 일어났는지 알 수 없어서 후보라고 불러요. 자세한 얘기는 <a href="https://dding-shark.tistory.com/828">35편</a>에 있어요.</p>
+<p><code>score</code>에는 대상을 모르는 호출이 1개 남았어요. 이 결과만 봐서는 무엇을 부르는지 알 수 없으니 4절에서 실행 기록과 맞춰 볼게요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실험 조건</div>
+  macOS에서 rustc 1.85.1과 JDK 21.0.11로 돌렸고, JDK 17.0.19에서도 호출 결과가 같았어요. 스크립트는 입력마다 Java를 새로 실행하는데, 기록을 켜고 한 번, 끄고 한 번 돌려요. 외부 크레이트 없이 파일 하나로 만든 예제예요. 일반 Cargo 프로젝트나 C 라이브러리에서도 통하는지는 확인하지 않았어요.<br><br>
+  <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/project/jjam-tong/43-jni-rust-calls">실험 코드와 결과</a>를 내려받아 <code>python3 run.py &lt;JDK 홈&gt; &lt;rustc 1.85.1 경로&gt;</code>를 실행하면 같은 비교를 해 볼 수 있어요. rustc 버전은 맞춰서 돌려야 해요. 후보를 뽑는 코드는 <code>_ZN</code>으로 시작하는 옛 이름 형식만 읽는데, <a href="https://doc.rust-lang.org/stable/releases.html#version-1970-2026-07-09">Rust 1.97.0</a>부터 기본 형식이 <a href="https://doc.rust-lang.org/rustc/codegen-options/index.html#symbol-mangling-version"><code>v0</code></a>로 바뀌었거든요. 저는 1.85.1에서만 돌려 봤지만, 코드대로라면 1.97.0부터는 오류 없이 끝나도 후보 목록이 비어서 4절 표의 후보 칸이 모두 ‘없음’이 될 거예요.
+</div>
+
+<h2>3. 함수 첫 줄에 기록하는 코드를 넣고 입력마다 어떤 함수가 실행됐는지 확인해요</h2>
+<p>예제의 Rust 코드에서는 함수가 불릴 때마다 첫 줄의 <code>enter()</code>가 함수 이름을 남겨요. <code>clamp</code>에는 일부러 넣지 않았어요. 기록을 빠뜨린 함수가 4절의 표에서 어떻게 보이는지 함께 보려고요. 아래는 <code>lab.rs</code>에서 핵심 줄만 옮기고 긴 줄은 나눈 코드예요.</p>
+<div class="obsv-code">// 기록을 넣지 않은 함수
+fn clamp(value: i32) -&gt; i32 { if value &gt; 100 { 100 } else { value } }
+
+fn adjust(value: i32) -&gt; i32 { let _call = enter("adjust"); clamp(value + 1) }
+fn bonus(value: i32) -&gt; i32 { let _call = enter("bonus"); value + 50 }
+fn fallback(value: i32) -&gt; i32 {
+    let _call = enter("fallback");
+    value.saturating_abs()
+}
+
+// 이름이 아니라 함수 포인터로 부른다
+static HOOKS: [fn(i32) -&gt; i32; 1] = [bonus];
+
+fn score(value: i32) -&gt; i32 {
+    let _call = enter("score");
+    if value &lt; 0 { return fallback(value); }
+    if value == 0 { return HOOKS[value as usize](value); }
+    adjust(adjust(value * 2))
+}</div>
+<p>입력이 음수면 <code>fallback</code>을 부르고, 0이면 <code>HOOKS</code>에서 함수 포인터를 꺼내 불러요. 양수면 두 배로 늘린 다음 <code>adjust</code>를 두 번 거쳐요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 함수 포인터 (function pointer)</div>
+  함수의 주소를 담은 값이에요. 코드에 함수 이름을 적지 않고 이 값으로 부르기 때문에, 호출하는 줄만 봐서는 무엇이 불리는지 알 수 없어요.
+</div>
+<p><code>enter()</code>는 환경 변수 <code>LAB_RECORD</code>가 있을 때만 이름을 남기고 호출 깊이(몇 겹 안쪽에서 불렸는지)를 1 늘려요. 이름과 깊이는 스레드마다 따로 둔 저장소 <code>RECORD</code>에 넣는데, 첫 번째 칸(<code>.0</code>)이 지금 깊이고 두 번째 칸이 기록한 이름이에요. <code>enter()</code>의 전체 코드는 2절에 링크한 실험 코드의 <code>lab.rs</code>에 있어요.</p>
+<p>깊이는 함수가 끝날 때 다시 줄여야 해요. 그래서 <code>enter()</code>가 돌려준 <code>Entered</code>라는 값을 <code>_call</code>에 담아 두고, 함수가 끝나 이 값이 사라질 때 아래 코드가 실행되게 했어요.</p>
+<div class="obsv-code">impl Drop for Entered {
+    fn drop(&amp;mut self) { RECORD.with(|r| r.borrow_mut().0 -= 1); }
+}</div>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 가드 (guard)</div>
+  함수가 끝날 때 할 일을 맡겨 두는 값이에요. 예제에서는 <code>_call</code>이 가드라서 <code>score</code>처럼 중간에 <code>return</code>하는 함수에서도 깊이가 어긋나지 않아요.
+</div>
+<p><code>RECORD</code>에 쌓아 둔 기록은 <code>score</code>가 끝난 뒤에 <code>Java_Lab_score</code>에서 한꺼번에 표준 오류로 내보내요. 그래서 실행 도중에 프로세스가 죽으면 기록을 못 볼 수도 있는데, 이런 경우는 시험해 보지 않았어요. 기록을 켜면 얼마나 느려지는지도 재지 않았어요.</p>
+<p>Java에서 7, 60, -3, 0을 차례로 넣어 불렀어요. 표준 출력에 나온 결과와 표준 오류에 나온 기록을 스크립트로 모아서 입력마다 한 줄씩 적으면 이렇게 나와요.</p>
+<div class="obsv-code">score(7) = 16: score |   adjust |   adjust
+score(60) = 100: score |   adjust |   adjust
+score(-3) = 3: score |   fallback
+score(0) = 50: score |   bonus</div>
+<p>등호 뒤는 Java가 받은 결과고 쌍점 뒤는 불린 순서대로 남은 기록이에요. 이름 앞을 두 칸 띄운 함수는 <code>score</code> 안에서 불렸어요. 입력이 7일 때는 <code>adjust</code>가 두 번, -3일 때는 <code>fallback</code>이 한 번 불렸어요. 둘 다 2절에서 찾은 후보에 있는 함수지만 입력에 따라 실행된 쪽은 달랐어요. <span class="obsv-mark">후보를 보면 코드에 어떤 호출이 있는지 알 수 있고, 기록을 보면 그 입력에서 무엇이 불렸는지 알 수 있어요.</span></p>
+
+<h2>4. 기록이 0인 함수에는 불리지 않은 것과 기록을 빠뜨린 것이 섞여 있어요</h2>
+<p>이제 함수마다 정적 호출 후보에 있는지, 입력별로 몇 번 기록됐는지 표로 나란히 볼게요.</p>
+<div role="region" aria-label="함수별 정적 호출 후보와 입력별 기록 횟수" tabindex="0" style="max-width:100%;overflow-x:auto;margin:12px 0 26px"><table data-jjam-table="1" style="border-collapse:collapse;width:100%;min-width:620px;margin:0;font-size:15px;line-height:1.55;color:#3d3a34;background:#fffdf7">
+<thead><tr><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">함수</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">정적 호출 후보</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">입력 7</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">입력 60</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">입력 -3</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">입력 0</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>score</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">있음</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>1</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>1</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>1</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>1</b></td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>adjust</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">있음</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>2</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>2</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>clamp</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">있음</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;">0</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>fallback</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">있음</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;"><b>1</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>bonus</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">없음</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">0</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;"><b>1</b></td></tr>
+</tbody>
+</table></div>
+<p><code>Java_Lab_score</code>에서 출발해 이름으로 부르는 호출을 계속 따라갔을 때 나오는 함수를 ‘있음’으로 적었어요. <code>score</code>가 바로 부르지 않는 <code>clamp</code>도 <code>adjust</code>를 거치면 나오니까 ‘있음’이에요. 같은 결과를 호출 관계로 그리면 그림 2가 돼요.</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 420" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="이름으로 부르는 score, adjust, clamp, fallback은 정적 호출 후보에 있지만 clamp에는 기록을 넣지 않았고, 함수 포인터로 부르는 bonus는 후보에 없지만 입력 0에서 기록됐어요.">
+<defs><marker id="jjam43-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker><marker id="jjam43-arr2o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#c07f18" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M30 30 C 48 28, 62 32, 82 30" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr2)"/>
+<text x="92" y="36" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#3d3a34" text-anchor="start">이름으로 부름: 정적 호출 후보에 있음</text>
+<path d="M20 183 C 68 180, 110 185, 158 182 C 160 201, 159 217, 157 236 C 110 238, 68 234, 21 237 C 18 217, 19 201, 20 183 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="89" y="214" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">Java_Lab_score</text>
+<g class="fm-1">
+<path d="M162 209 C 174 207, 184 211, 197 209" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr2)"/>
+<path class="jjam43b-c1" d="M204 183 C 235 180, 261 185, 292 182 C 294 201, 293 217, 291 236 C 261 238, 235 234, 205 237 C 202 217, 203 201, 204 183 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="248" y="214" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">score</text>
+</g>
+<g class="fm-2">
+<path d="M292 188 C 312 166, 328 134, 359 114" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr2)"/>
+<text x="312" y="138" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#8a8272" text-anchor="end">두 곳에서 부름</text>
+<path class="jjam43b-c2" d="M366 83 C 400 80, 428 85, 462 82 C 464 101, 463 117, 461 136 C 428 138, 400 134, 367 137 C 364 117, 365 101, 366 83 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="414" y="114" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">adjust</text>
+<path d="M296 209 C 316 207, 336 211, 359 209" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr2)"/>
+<path class="jjam43b-c3" d="M366 183 C 400 180, 428 185, 462 182 C 464 201, 463 217, 461 236 C 428 238, 400 234, 367 237 C 364 217, 365 201, 366 183 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="414" y="214" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">fallback</text>
+</g>
+<g class="fm-3">
+<path d="M466 109 C 488 107, 510 111, 535 109" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam43-arr2)"/>
+<path class="jjam43b-c4" d="M542 83 C 576 80, 604 85, 638 82 C 640 101, 639 117, 637 136 C 604 138, 576 134, 543 137 C 540 117, 541 101, 542 83 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="590" y="114" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">clamp</text>
+</g>
+<g class="jjam43b-n1">
+<text x="248" y="262" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">입력마다 1번</text>
+</g>
+<g class="jjam43b-n2">
+<text x="414" y="72" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">입력 7과 60에서 2번씩</text>
+</g>
+<g class="jjam43b-n3">
+<text x="474" y="216" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="start">입력 -3에서 1번</text>
+</g>
+<g class="jjam43b-n4">
+<path d="M390 30 C 408 28, 422 32, 442 30" fill="none" stroke="#c07f18" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 7" marker-end="url(#jjam43-arr2o)"/>
+<text x="452" y="36" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18" text-anchor="start">함수 포인터로 부름: 후보에 없음</text>
+<path d="M292 230 C 312 252, 328 284, 359 304" fill="none" stroke="#c07f18" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 7" marker-end="url(#jjam43-arr2o)"/>
+</g>
+<g class="jjam43b-n5">
+<path d="M366 283 C 400 280, 428 285, 462 282 C 464 301, 463 317, 461 336 C 428 338, 400 334, 367 337 C 364 317, 365 301, 366 283 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="414" y="314" font-family="Menlo, monospace" font-size="14" fill="#3d3a34" text-anchor="middle">bonus</text>
+<text x="474" y="316" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#c07f18" text-anchor="start">입력 0에서 1번</text>
+</g>
+<g class="jjam43b-n6">
+<text x="590" y="72" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#b3502f" text-anchor="middle">기록을 넣지 않음</text>
+<text x="590" y="158" font-family="'Nanum Pen Script', cursive" font-size="18" fill="#b3502f" text-anchor="middle">입력 60의 결과로 실행 확인</text>
+</g>
+<g class="jjam43b-n7">
+<text x="350" y="392" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f" text-anchor="middle">후보만 보면 bonus를 놓치고, 기록만 보면 clamp를 놓쳐요</text>
+</g>
+<text class="fm-mo jjam43b-r1" x="89" y="262" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">입력 7과 60의 기록</text>
+<text class="fm-mo jjam43b-r2" x="89" y="262" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">입력 -3의 기록</text>
+<text class="fm-mo jjam43b-r3" x="89" y="262" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">입력 0의 기록</text>
+<circle class="fm-mo jjam43b-dot" cx="162" cy="209" r="6" fill="#b3502f"/>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 어느 함수가 어느 함수를 부르는지 화살표로 나타내고, 상자 옆에는 입력 네 개를 넣었을 때 기록된 횟수를 적었어요.</div>
+<p>표에는 0이 여러 개 있는데 이유가 다 같지는 않아요. 후보에는 없는데 기록된 함수도 있고요. <code>fallback</code>, <code>clamp</code>, <code>bonus</code>를 차례로 볼게요.</p>
+
+<h3>fallback: 기록을 넣은 함수라서 0이면 불리지 않은 거예요</h3>
+<p><code>fallback</code>은 입력이 7, 60, 0일 때 한 번도 기록되지 않았어요. 그런데 입력 -3에서는 한 번 기록됐으니 기록하는 코드는 분명히 들어 있어요. 네 입력 모두 기록을 켜고 같은 라이브러리로 실행했기 때문에, 나머지 세 칸의 0은 그 입력에서 <code>fallback</code>이 불리지 않았다는 뜻으로 읽을 수 있어요. 소스를 봐도 값이 음수일 때만 <code>fallback</code>을 불러요.</p>
+
+<h3>clamp: 한 번도 기록되지 않았지만 결과를 보면 실행된 걸 알 수 있어요</h3>
+<p><code>clamp</code>도 후보에 있는데 네 입력에서 모두 0이에요. 표만 보면 한 번도 안 불린 것 같지만 입력 60의 결과가 100이었어요. 소스대로 따라가 보면 60은 먼저 두 배인 120이 되고, 첫 번째 <code>adjust</code>에서 1을 더한 121은 <code>clamp</code>에서 100으로 잘려요. 두 번째 <code>adjust</code>에서도 101이 다시 100으로 잘리고요. <code>clamp</code>를 거치지 않았다면 122가 나왔을 거예요.</p>
+<p>그러니까 <code>clamp</code>는 실행됐는데 제가 기록하는 코드를 넣지 않아서 0으로 나왔어요. 다만 결과로 확인한 건 입력 60뿐이에요. 입력이 7일 때는 계산한 값이 100을 넘지 않아서, 16이라는 결과만 보고는 <code>clamp</code>가 실행됐는지 알 수 없어요. 소스에서 <code>adjust</code>가 늘 <code>clamp</code>를 부르니 이때도 실행됐을 거라고 짐작할 뿐이에요. <span class="obsv-mark">어느 입력에서도 기록되지 않은 함수라면 0만 보고 불리지 않았다고 말할 수 없어요.</span></p>
+
+<h3>bonus: 후보에 없던 함수가 기록됐어요</h3>
+<p><code>bonus</code>는 정적 호출 후보에 없는데 입력 0에서 한 번 기록됐어요. 코드에서 이름을 적어 부르지 않고 <code>HOOKS</code> 배열에 넣어 둔 함수 포인터로 부르거든요. 2절에서 <code>score</code>에 남아 있던 ‘대상을 모르는 호출 1개’가 이거예요. <code>score</code>에서 함수 포인터로 부르는 곳은 이 한 줄뿐이라 기록과 바로 이을 수 있었어요. <code>bonus</code>에도 기록하는 코드가 있다는 걸 여기서 확인했으니, 나머지 세 입력의 0도 <code>fallback</code> 때와 마찬가지로 불리지 않았다는 뜻으로 읽으면 돼요.</p>
+<p>후보에 없으니 불리지 않는 함수라고 생각하면 이런 호출을 놓쳐요. 부르는 쪽에 대상을 모르는 호출이 남아 있으면 후보 목록에서 빠진 함수가 있을 수 있어요. <code>bonus</code>가 어느 입력에서도 기록되지 않았다면 후보와 기록 어디에도 이름이 나오지 않아서, ‘대상을 모르는 호출’ 개수만 실마리로 남았을 거예요.</p>
+<p>거꾸로 기록만 모았다면 <code>clamp</code>는 이름도 나오지 않았을 거예요. 후보 목록이 옆에 있으니까 한 번도 기록되지 않은 함수라는 게 눈에 띄어요. 둘을 나란히 놓으면 이렇게 한쪽에만 나오는 함수부터 살펴볼 수 있어요.</p>
+
+<h2>5. 기록이 0이면 기록을 켰는지, 그 함수에 기록을 넣었는지부터 확인해요</h2>
+<p>같은 입력 네 개를 이번에는 <code>LAB_RECORD</code> 없이 불러 봤어요.</p>
+<div class="obsv-code">기록을 끄면: score(7) = 16, score(60) = 100, score(-3) = 3, score(0) = 50 / 기록 0 줄</div>
+<p>계산 결과는 네 개 모두 그대로인데 기록은 한 줄도 없어요. 이 실행으로 표를 만들면 분명히 불린 <code>score</code>까지 0이 돼요. 그래서 0이 나오면 함수를 살펴보기 전에 기록을 켜고 실행했는지부터 확인해요. 후보와 기록을 대조할 때 확인할 것을 모으면 네 가지예요.</p>
+<div role="region" aria-label="후보와 기록을 대조할 때 확인할 것" tabindex="0" style="max-width:100%;overflow-x:auto;margin:12px 0 26px"><table data-jjam-table="1" style="border-collapse:collapse;width:100%;min-width:620px;margin:0;font-size:15px;line-height:1.55;color:#3d3a34;background:#fffdf7">
+<thead><tr><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">언제 보나</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">확인할 것</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">어떻게 읽나</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">예제에서는</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">1. 대조하기 전</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">후보와 기록이 같은 빌드에서 나왔나</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">다르면 나란히 놓지 말고 후보를 다시 뽑아요.</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>rustc</code>를 한 번 실행해 중간 표현과 라이브러리를 같이 만들었어요.</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">2. 기록이 0일 때</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">기록을 켜고 실행해서 끝까지 받았나</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">껐거나 도중에 프로세스가 죽었다면 그 실행의 0만 보고는 불렸는지 알 수 없어요.</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>LAB_RECORD</code> 없이 부르면 <code>score</code>도 0이에요.</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">3. 기록이 0일 때</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">그 함수에 기록을 넣었나</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">다른 입력에서 한 번이라도 기록됐으면 넣은 거예요. 한 번도 없으면 소스를 열어 봐요.</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>fallback</code>은 넣었고 <code>clamp</code>는 안 넣었어요.</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">4. 후보에 없을 때</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">부르는 쪽에 대상을 모르는 호출이 남았나</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">남았으면 후보에 없는 함수도 불릴 수 있어요. 0개여도 후보를 뽑는 코드가 읽지 못하고 버린 이름이 없는지 봐요.</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>score</code>에 남은 1개가 <code>bonus</code>였어요.</td></tr>
+</tbody>
+</table></div>
+<p>기록을 켠 채 끝까지 실행했고, 그 함수에 기록하는 코드가 있고, 그 함수를 <code>Java_Lab_score</code>와 같은 스레드에서만 부른다면 0을 ‘이 입력에서는 불리지 않았다’로 읽어도 돼요.</p>
+<p>다른 스레드로 넘어간 호출은 네 가지를 모두 확인해도 알 수 없어요. 예제에서는 기록을 스레드마다 따로 쌓고 <code>Java_Lab_score</code>를 실행한 스레드의 기록만 내보내거든요. 비동기로 넘어간 호출을 어떻게 이을지는 아직 답을 찾지 못했어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 기록을 더 넣을 함수는 후보 목록에서 골라요</div>
+  후보에 있는데 어느 입력에서도 기록되지 않은 함수부터 소스를 열어 보면 돼요. 예제에서는 <code>clamp</code> 하나였어요. 대상을 모르는 호출이 남은 함수도 함께 열어서 함수 포인터에 무엇이 들어가는지 확인해요.
+</div>
+
+<h2>6. 최적화한 빌드에서는 정적 호출 후보가 사라질 수 있어요</h2>
+<p>지금까지 본 표는 최적화를 끈 빌드에서 나왔어요. <a href="https://doc.rust-lang.org/rustc/codegen-options/index.html#opt-level">rustc 문서</a>를 보면 <code>opt-level</code>은 0이 기본값이고 이때는 최적화를 하지 않아요. 3으로 올리면 모든 최적화가 켜져요. 같은 소스를 3으로 빌드해서 중간 표현을 다시 읽어 봤어요.</p>
+<div class="obsv-code">같은 소스를 -Copt-level=3으로 빌드하면: 같은 크레이트 안의 직접 호출 5개 -&gt; 0개</div>
+<p>2절에서 찾은 호출 다섯 개가 하나도 남지 않았어요. 함수를 부르던 자리에 그 함수의 코드를 옮겨 넣는 최적화를 인라인이라고 하는데, 다섯 호출도 이렇게 사라진 것으로 보여요. 함수마다 이유를 확인하지는 않았어요.</p>
+<p>이 빌드에서는 중간 표현만 만들고 라이브러리를 Java에서 실행하지는 않아서, 최적화를 켜도 함수에 넣은 기록이 그대로 남는지는 아직 몰라요. 입력마다 어떤 함수가 불리는지는 최적화를 끈 빌드에서만 확인했고, 최적화한 빌드에서 사라진 호출을 찾는 방법도 아직 시험해 보지 않았어요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ 후보가 0개여도 부르는 함수가 없다고 읽으면 안 돼요</div>
+  후보를 뽑을 때 쓴 <code>opt-level</code>을 결과 옆에 같이 적어 두세요. 운영에 내보내는 라이브러리를 최적화해서 빌드한다면, 최적화를 끈 빌드에서 만든 표를 그대로 옮겨 쓸 수 없어요.
+</div>
+
+<h2>7. 짬통에서는 후보 조회와 실행 기록이 따로예요</h2>
+<p>짬통에는 두 기능을 나눠서 넣었고, 2027년 1월 1일에 둘 다 병합했어요.</p>
+<ul>
+  <li><b>후보 조회</b>(<a href="https://github.com/DDINGJOO/JJAM-TONG/pull/411">PR #411</a>): 조회할 Rust 빌드마다 중간 표현 파일의 지문(SHA-256)과 빌드 정보를 미리 적어 둬야 해요. 그 빌드의 중간 표현에서 시작 함수를 고르면, 거기서 출발해 같은 크레이트 안의 직접 호출을 따라가면서 후보를 찾아 줘요. 함수 포인터를 거친 호출처럼 대상을 확인하지 못한 건 후보에 넣지 않고 미해결 호출로 따로 보여 줘요. 이런 호출이 있으면 일부만 확인했다는 뜻으로 결과 상태를 <code>PARTIAL</code>로 표시해요.</li>
+  <li><b>실행 기록</b>(<a href="https://github.com/DDINGJOO/JJAM-TONG/pull/415">PR #415</a>): Java가 요청을 처리하면서 부른 Rust 함수 가운데 기록하는 코드를 직접 넣은 것만 호출 순서대로 보여 줘요. 한 요청에서 8건까지만 받아요.</li>
+</ul>
+<p>짬통의 실행 기록 보고서에는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/6de3643f557bf337b56fb4bcb54e5308a671b263/docs/wiki/Java-Rust-Trace.md">정적 호출 후보가 들어가지 않아요</a>. 그래서 4절처럼 둘을 나란히 놓은 표는 이 보고서에서 볼 수 없어요.</p>
+<p>기록을 모으라고 했는데 한 건도 없으면 짬통은 성공으로 처리하지 않아요. 상태를 <code>PARTIAL</code>로 두고 사유에 <code>native-functions-incomplete</code>를 남겨요. 그래서 5절에서 기록을 껐을 때처럼 한 줄도 남지 않으면 상태와 사유만 봐도 기록을 제대로 모으지 못했다는 걸 알 수 있어요.</p>
+<p>그래도 기록이 일부만 있으면 나머지 함수가 실행되지 않은 건지, 기록하는 코드가 빠진 건지는 짬통도 가려내지 못해요. 기록할 함수 이름은 실행할 JAR과 Rust 라이브러리의 지문과 함께 승인 명세라는 파일에 미리 적어 두기는 해요. 하지만 여기에 적은 함수가 모두 실행되는 건 아니에요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/6de3643f557bf337b56fb4bcb54e5308a671b263/tests/test_jni_trace.py#L160-L172">시험 코드</a>에서는 <code>score</code>, <code>adjust</code>, <code>fallback</code>을 적어 뒀는데, 두 번째 요청의 기록에는 <code>score</code> 아래에 <code>adjust</code>가 두 번 나왔고 <code>fallback</code>은 없었어요. 그 입력에서는 <code>fallback</code>이 실행되지 않거든요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/6de3643f557bf337b56fb4bcb54e5308a671b263/docs/wiki/Java-Rust-Trace.md#예제-결과-읽기">짬통 문서</a>에도 보고서의 호출 목록에 없는 함수는 실행되지 않았을 수도 있고, 기록하는 코드가 빠졌을 수도 있다고 적어 뒀어요.</p>
+<p>두 기능 모두 macOS와 Rust 1.85.1에서 시험했고, 실행 기록은 JDK 17과 21에서 각각 돌려 봤어요. 비동기 스레드로 넘어간 호출과 다른 서버에서 실행된 코드는 짬통에서도 다루지 않아요.</p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>Java에서 JNI로 부른 Rust 코드 안에서 어떤 함수가 실행됐는지는 함수 첫 줄에 기록하는 코드를 넣고 실행해서 확인해요. 기록이 있으면 그 입력에서 실행된 함수예요.</b><br><br>
+  기록이 없으면 기록을 켰는지, 그 함수에 기록을 넣었는지부터 봐요. 그다음 같은 빌드에서 뽑은 정적 호출 후보를 옆에 놓고 대상을 모르는 호출이 남았는지 확인해요. 이번에는 최적화를 끈 빌드에 입력 네 개를 넣어 대조했어요. 다른 스레드로 넘어간 호출은 이 예제의 기록에 나오지 않아요. 최적화한 빌드에서도 기록이 남는지, 기록을 켜면 얼마나 느려지는지는 아직 확인하지 않았어요.
+</div>
+
+</div>

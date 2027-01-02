@@ -1,0 +1,409 @@
+<!-- tags: rename, O_EXCL, O_TMPFILE, 하드 링크, 원자적 파일 쓰기 -->
+<!-- lead: 먼저 파일이 있는지 확인하고 rename해도 두 프로그램이 겹치면 한쪽 파일이 사라질 수 있어요. 기존 파일을 덮어쓰지 않으면서 다 쓴 파일만 보이게 하는 방법을 APFS와 OverlayFS, ext4, tmpfs에서 비교했어요. -->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&family=Gowun+Dodum&display=swap');
+.obsv-wrap { max-width: 760px; margin: 0 auto; font-family: 'Gowun Dodum', -apple-system, 'Apple SD Gothic Neo', sans-serif; color: #3d3a34; line-height: 1.85; font-size: 16.5px; background: #fdfaf3; padding: 8px 4px 40px; }
+.obsv-wrap h2 { font-family: 'Nanum Pen Script', cursive; font-size: 34px; color: #2f2c26; margin: 56px 0 16px; border-bottom: 3px dashed #d8cfba; padding-bottom: 6px; line-height: 1.3; }
+.obsv-wrap h3 { font-size: 20px; color: #2f2c26; margin: 36px 0 12px; }
+.obsv-wrap p { margin: 0 0 18px; }
+.obsv-mark { background: linear-gradient(transparent 55%, #ffe08a 55%); font-weight: 700; padding: 0 2px; }
+.obsv-series { border: 2.5px solid #3d3a34; border-radius: 14px 255px 15px 225px / 255px 15px 225px 15px; padding: 18px 22px; background: #fffdf7; margin: 24px 0 34px; }
+.obsv-series .obsv-st { font-family: 'Nanum Pen Script', cursive; font-size: 26px; margin-bottom: 6px; }
+.obsv-code { background: #2f2c26; color: #f3edd9; border-radius: 10px; padding: 16px 20px; font-family: 'D2Coding', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-x: auto; margin: 0 0 18px; white-space: pre; }
+.obsv-callout { border-left: 5px solid #e5a33c; background: #fdf3dd; border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 0 0 18px; }
+.obsv-callout .obsv-ct { font-family: 'Nanum Pen Script', cursive; font-size: 24px; color: #a86b12; }
+.obsv-term { border: 2px dashed #6b8fb8; border-radius: 12px; background: #f1f5fa; padding: 12px 16px; margin: 0 0 18px; }
+.obsv-term .obsv-tt { font-family: 'Nanum Pen Script', cursive; font-size: 23px; color: #3d6591; }
+.obsv-summary { border: 2.5px solid #b3502f; border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; background: #fbeee7; padding: 18px 22px; margin: 28px 0; }
+.obsv-summary .obsv-st2 { font-family: 'Nanum Pen Script', cursive; font-size: 26px; color: #b3502f; margin-bottom: 4px; }
+.obsv-fig { margin: 26px 0 8px; text-align: center; }
+.obsv-figcap { text-align: center; font-family: 'Nanum Pen Script', cursive; font-size: 20px; color: #8a8272; margin: 4px 0 26px; }
+/* 그림 움직임: 스크립트 없이 CSS 로만 움직인다. 움직임 줄이기를 켠 사람에게는 완성된 그림이 멈춰 보인다 */
+.fm { --fm-t: 12s; }
+.fm-long { --fm-t: 16s; }
+.fm-mo { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .fm-1 { animation: fm-k1 var(--fm-t) linear infinite; }
+  .fm-2 { animation: fm-k2 var(--fm-t) linear infinite; }
+  .fm-3 { animation: fm-k3 var(--fm-t) linear infinite; }
+  .fm-4 { animation: fm-k4 var(--fm-t) linear infinite; }
+  .fm-5 { animation: fm-k5 var(--fm-t) linear infinite; }
+  .fm-6 { animation: fm-k6 var(--fm-t) linear infinite; }
+  .fm-7 { animation: fm-k7 var(--fm-t) linear infinite; }
+  .fm-8 { animation: fm-k8 var(--fm-t) linear infinite; }
+  .fm-flow { stroke-dasharray: 9 6; animation: fm-flow 1.2s linear infinite; }
+  .fm-beat { transform-box: fill-box; transform-origin: center; animation: fm-beat 2.4s ease-in-out infinite; }
+  .fm:hover * { animation-play-state: paused !important; }
+}
+@keyframes fm-k1 { 0% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k2 { 0%, 7% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k3 { 0%, 14% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k4 { 0%, 21% { opacity: .22; } 25%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k5 { 0%, 28% { opacity: .22; } 32%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k6 { 0%, 35% { opacity: .22; } 39%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k7 { 0%, 42% { opacity: .22; } 46%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-k8 { 0%, 49% { opacity: .22; } 53%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes fm-flow { to { stroke-dashoffset: -15; } }
+@keyframes fm-beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+/* 그림 움직임 끝 */
+@media (prefers-reduced-motion: no-preference) {
+  .jjam42a-veil { transform-box: fill-box; transform-origin: right center; animation: jjam42a-veil 14s linear infinite; }
+  .jjam42a-now { animation: jjam42a-now 14s linear infinite; }
+  .jjam42a-mid { animation: jjam42a-mid 14s linear infinite; }
+  .jjam42a-end { animation: jjam42a-end 14s linear infinite; }
+  .jjam42b-fill { transform-box: fill-box; transform-origin: left center; animation: jjam42b-fill var(--fm-t) linear infinite; }
+  .jjam42c-ok { animation: jjam42c-ok var(--fm-t) linear infinite; }
+  .jjam42c-anon { animation: jjam42c-anon var(--fm-t) linear infinite; }
+  .jjam42c-link { animation: jjam42c-link var(--fm-t) linear infinite; }
+  .jjam42c-no { animation: jjam42c-no var(--fm-t) linear infinite; }
+  .jjam42c-named { animation: jjam42c-named var(--fm-t) linear infinite; }
+  .jjam42c-err { animation: jjam42c-err var(--fm-t) linear infinite; }
+  .jjam42c-fail { animation: jjam42c-fail var(--fm-t) linear infinite; }
+  .jjam42c-end { animation: jjam42c-end var(--fm-t) linear infinite; }
+  .jjam42c-dot1 { animation: jjam42c-dot1 var(--fm-t) linear infinite; }
+  .jjam42c-dot2 { animation: jjam42c-dot2 var(--fm-t) linear infinite; }
+  .jjam42c-dot3 { animation: jjam42c-dot3 var(--fm-t) linear infinite; }
+}
+@keyframes jjam42a-veil { 0% { opacity: .84; transform: scaleX(1); } 54% { opacity: .84; transform: scaleX(0); } 54.01% { opacity: 0; transform: scaleX(0); } 54.02%, 96% { opacity: 0; transform: scaleX(1); } 100% { opacity: .84; transform: scaleX(1); } }
+@keyframes jjam42a-now { 0% { opacity: 1; transform: translateX(0); } 54% { opacity: 1; transform: translateX(582px); } 57% { opacity: 0; transform: translateX(582px); } 57.01%, 97% { opacity: 0; transform: translateX(0); } 100% { opacity: 1; transform: translateX(0); } }
+@keyframes jjam42a-mid { 0%, 17% { opacity: .22; } 20%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42a-end { 0%, 54% { opacity: .22; } 57%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42b-fill { 0%, 2% { opacity: 1; transform: scaleX(0); } 20%, 96% { opacity: 1; transform: scaleX(1); } 99.9% { opacity: 0; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(0); } }
+@keyframes jjam42c-ok { 0%, 2% { opacity: .22; } 4%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-anon { 0%, 9% { opacity: .22; } 11%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-link { 0%, 16% { opacity: .22; } 18%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-no { 0%, 22% { opacity: .22; } 24%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-named { 0%, 29% { opacity: .22; } 31%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-err { 0%, 42% { opacity: .22; } 44%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-fail { 0%, 49% { opacity: .22; } 51%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-end { 0%, 55% { opacity: .22; } 57%, 96% { opacity: 1; } 100% { opacity: .22; } }
+@keyframes jjam42c-dot1 { 0% { opacity: 0; transform: translate(128px, 150px); } 4% { opacity: 0; transform: translate(128px, 150px); } 4.6% { opacity: 1; transform: translate(128px, 150px); } 10%, 10% { opacity: 1; transform: translate(286px, 72px); } 11.4% { opacity: 0; transform: translate(286px, 72px); } 13% { opacity: 0; transform: translate(476px, 72px); } 13.6% { opacity: 1; transform: translate(476px, 72px); } 17%, 17% { opacity: 1; transform: translate(536px, 106px); } 18.4% { opacity: 0; transform: translate(536px, 106px); } 100% { opacity: 0; transform: translate(536px, 106px); } }
+@keyframes jjam42c-dot2 { 0% { opacity: 0; transform: translate(174px, 184px); } 24% { opacity: 0; transform: translate(174px, 184px); } 24.6% { opacity: 1; transform: translate(174px, 184px); } 30%, 30% { opacity: 1; transform: translate(286px, 184px); } 31.4% { opacity: 0; transform: translate(286px, 184px); } 33% { opacity: 0; transform: translate(476px, 180px); } 33.6% { opacity: 1; transform: translate(476px, 180px); } 37%, 37% { opacity: 1; transform: translate(536px, 146px); } 38.4% { opacity: 0; transform: translate(536px, 146px); } 100% { opacity: 0; transform: translate(536px, 146px); } }
+@keyframes jjam42c-dot3 { 0% { opacity: 0; transform: translate(128px, 218px); } 44% { opacity: 0; transform: translate(128px, 218px); } 44.6% { opacity: 1; transform: translate(128px, 218px); } 50%, 54% { opacity: 1; transform: translate(286px, 298px); } 55.4% { opacity: 0; transform: translate(286px, 298px); } 100% { opacity: 0; transform: translate(286px, 298px); } }
+</style>
+
+<div class="obsv-wrap">
+
+<div class="obsv-series">
+  <div class="obsv-st">📚 JJAM-TONG 개발기 · 42편</div>
+  37편. JVM 재시작과 재배포 사이에서 요청의 실행 기록 식별하기<br>
+  38편. SHA-256으로 설치 전 SDK JAR 파일의 무결성 검증하기<br>
+  39편. CMDB에서 자산 선언과 실행 중인 자원의 관측 기록 분리하기<br>
+  40편. 응답 헤더의 권한 버전으로 늦게 도착한 fetch 응답 걸러내기<br>
+  41편. PostgreSQL 이력 조회에서 빈 페이지와 마지막 페이지 구분하기<br>
+  <b>42편. APFS·OverlayFS·NTFS에서 기존 파일을 덮어쓰지 않고 JAR 설치하기</b> &larr; 지금 이 글
+</div>
+
+<p>두 프로그램이 같은 폴더에 <code>app.jar</code>를 놓으려고 해요. 둘 다 같은 이름의 파일이 없는 걸 먼저 확인했고, 둘 다 성공으로 끝났어요. 그런데 나중에 놓은 쪽이 먼저 놓은 파일을 덮어써서 한쪽 파일은 사라졌어요. 실제로 난 사고는 아니고, 두 프로세스가 모두 확인을 마친 뒤에 파일을 놓도록 일부러 시점을 맞춘 실험이에요. 이렇게 200번을 돌렸더니 매번 둘 다 성공했다고 나왔어요.</p>
+<p><b>이미 있는 파일을 덮어쓰지 않으면서 새 파일을 원자적으로 만들려면 어떻게 해야 할까요?</b> 내용은 같은 폴더의 임시 파일에 다 쓰고, 최종 이름을 붙일 때는 같은 이름이 이미 있으면 실패하는 호출을 한 번만 쓰면 돼요. 그러면 둘이 겹쳐도 한쪽만 성공하고, 파일을 쓰다가 죽어도 최종 이름에 반쪽짜리 파일이 남지 않아요.</p>
+<p>제가 만드는 관측성 플랫폼 짬통(JJAM-TONG)에는 승인한 SDK JAR(자바 라이브러리 파일)을 기존 프로젝트의 <code>lib</code>에 넣는 설치 도구가 있어요. macOS의 APFS에서만 되던 이 도구를 OverlayFS 같은 Linux 파일시스템과 Windows의 NTFS에서도 쓸 수 있게 고치다 보니 최종 이름을 붙이는 호출이 운영체제마다 달라졌어요. 방법마다 결과가 어떻게 다른지는 짬통과 별개로 작은 예제를 만들어 APFS와 OverlayFS, ext4, 그리고 파일을 메모리에 두는 tmpfs에서 비교했어요. 이 가운데 OverlayFS는 여러 계층의 폴더를 겹쳐 하나처럼 보여 주는 파일시스템인데, 새로 쓴 파일은 맨 위의 쓰기 계층에 들어가요. NTFS에서는 이 예제를 돌리지 않았으니 짬통의 CI 결과만 옮길게요. 설치할 파일의 바이트를 대조하는 이야기는 38편에서 했으니, 여기서는 두 프로그램이 같은 이름으로 파일을 놓으려 할 때 누가 성공하고 무엇이 남는지만 볼게요.</p>
+<p><b>이번 글에서 다룰 것</b></p>
+<ul>
+<li>먼저 확인하고 <code>rename</code>했는데 왜 한쪽 파일이 사라질까요? (1·2절)</li>
+<li>처음부터 최종 이름으로 파일을 만들면 무엇이 문제일까요? (3절)</li>
+<li>덮어쓰지 않으면서 다 쓴 파일만 보이게 하려면 어떤 호출을 써야 할까요? (4·5절)</li>
+<li>파일시스템이 그 기능을 지원하지 않으면 어떻게 할까요? (6절)</li>
+<li>이렇게 설치하면 어디까지 믿어도 될까요? (7절)</li>
+<li>그래서 내 설치 코드에는 무엇을 쓰면 될까요? (마지막 절)</li>
+</ul>
+
+<h2>1. rename은 기존 파일을 새 파일로 바꾸고 성공으로 끝나요</h2>
+<p>파일을 설치할 때는 임시 파일에 내용을 다 쓴 다음 <code>rename</code>으로 최종 이름을 붙이는 방법을 많이 써요. 쓰는 도중에 다른 프로그램이 파일을 열어도 반쪽짜리를 읽지 않게 하려는 거예요. 그런데 최종 이름에 이미 다른 파일이 있으면 어떻게 될까요?</p>
+<p><code>app.jar</code>가 있는 폴더에서 새 파일을 같은 이름으로 <code>rename</code>해 봤어요. 오류 없이 성공했고, <code>app.jar</code>를 열어 보니 새 파일의 내용으로 바뀌어 있었어요. macOS의 APFS에서도, Linux의 OverlayFS와 ext4, tmpfs에서도 똑같았어요.</p>
+<p>Linux의 <a href="https://man7.org/linux/man-pages/man2/rename.2.html">rename 문서</a>에도 그렇게 나와 있어요. 새 이름이 이미 있으면 원자적으로 바꾸기 때문에, 다른 프로세스가 그 이름을 찾지 못하는 순간은 생기지 않는다고 해요(“If newpath already exists, it will be atomically replaced”). <span class="obsv-mark">원자적이라는 말에 기존 파일을 지켜 준다는 뜻은 없어요.</span></p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 원자적 (atomic)</div>
+  중간 상태를 남에게 보이지 않고 한 번에 끝난다는 말이에요. 새 파일을 원자적으로 만들면 다른 프로그램이 볼 때 최종 이름에 파일이 아예 없거나, 다 쓴 파일이 있거나 둘 중 하나예요.
+</div>
+<p>파이썬의 <code>os.rename()</code>은 운영체제마다 동작이 달라서 더 조심해야 해요. <a href="https://docs.python.org/3/library/os.html#os.rename">파이썬 문서</a>를 보면 Unix에서는 원본과 대상이 모두 파일이고 권한이 있으면 아무 오류 없이 바꾸는데, Windows에서는 대상이 이미 있으면 항상 <code>FileExistsError</code>를 내요. Windows에서 기존 파일을 지키던 코드라도 Linux로 옮기면 덮어쓸 수 있는 거죠.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 실험 조건</div>
+  macOS의 APFS(Darwin 27.4.0, Python 3.9.6)와 Docker로 띄운 Linux 6.12.76의 OverlayFS, ext4, tmpfs(Python 3.12.15)에서 64KiB짜리 파일로 돌렸어요. OverlayFS는 Docker 컨테이너 안에 볼륨을 붙이지 않고 만든 폴더였어요. 방법마다 세 가지를 봤어요.<br>
+  &bull; 최종 이름에 이미 파일이 있으면 어떻게 되나<br>
+  &bull; 두 프로세스가 동시에 이름을 붙이면 몇이나 성공하나(200번)<br>
+  &bull; 절반을 쓴 순간 강제로 죽이면 무엇이 남고, 다시 설치할 수 있나<br>
+  NTFS에서는 돌리지 않았고, NTFS 이야기는 6절에 따로 적었어요. 코드와 출력은 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/project/jjam-tong/42-no-replace">실험 폴더</a>에 있어요.
+</div>
+
+<h2>2. 먼저 있는지 확인해도 둘이 겹치면 둘 다 성공해요</h2>
+<p>그럼 <code>rename</code>하기 전에 파일이 있는지 보면 되지 않을까요? 예제에서는 아래처럼 확인했어요. 글에 옮기면서 두 프로세스가 서로를 기다리게 하는 줄은 빼고 그 자리에 주석을 달았어요.</p>
+<div class="obsv-code">if os.path.exists(final):
+    raise FileExistsError(errno.EEXIST, "있음")
+# 이 사이에 다른 프로그램이 final을 만들 수 있다
+os.rename(path, final)</div>
+<p><code>app.jar</code>가 있는 폴더에서 이 코드를 혼자 실행했더니 같은 이름이 이미 있다는 뜻의 오류 <code>EEXIST</code>로 멈췄고, <code>app.jar</code>의 내용도 그대로였어요. 다만 이 오류는 커널이 낸 게 아니라 위 코드의 <code>if</code> 문에서 낸 거예요.</p>
+<p>이번에는 두 프로세스를 함께 돌리고, 둘 다 확인을 마친 뒤에 <code>rename</code>하게 했어요. 그랬더니 네 파일시스템 어디에서 돌려도 200번 모두 두 프로세스가 함께 성공했어요. 양쪽 다 오류를 받지 않으니 설치 결과만 봐서는 한쪽 파일이 사라진 걸 알 수 없어요.</p>
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 384" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="프로그램 A와 B가 모두 app.jar가 없는 걸 확인한 뒤에 A가 먼저 rename하고 이어서 B가 rename해요. 둘 다 성공하지만 A의 파일은 B의 파일로 바뀌어요.">
+<defs><marker id="jjam42-arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M112 28 C 299 25, 485 31, 672 28" fill="none" stroke="#8a8272" stroke-width="1.8" stroke-linecap="round" marker-end="url(#jjam42-arr1)"/>
+<text x="56" y="34" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272" text-anchor="middle">시간</text>
+<text x="56" y="90" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">프로그램 A</text>
+<path d="M112 61 C 156 58, 194 63, 238 60 C 240 76, 239 90, 237 106 C 194 108, 156 104, 113 107 C 110 90, 111 76, 112 61 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="175" y="90" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">확인: 없음</text>
+<path d="M332 61 C 376 58, 414 63, 458 60 C 460 76, 459 90, 457 106 C 414 108, 376 104, 333 107 C 330 90, 331 76, 332 61 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="395" y="90" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41" text-anchor="middle">rename 성공</text>
+<text x="56" y="168" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">프로그램 B</text>
+<path d="M112 139 C 156 136, 194 141, 238 138 C 240 154, 239 168, 237 184 C 194 186, 156 182, 113 185 C 110 168, 111 154, 112 139 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="175" y="168" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">확인: 없음</text>
+<path d="M486 139 C 530 136, 568 141, 612 138 C 614 154, 613 168, 611 184 C 568 186, 530 182, 487 185 C 484 168, 485 154, 486 139 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="549" y="168" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#2e6b41" text-anchor="middle">rename 성공</text>
+<path d="M458 112 C 456 159, 460 205, 458 252" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 6"/>
+<path d="M612 190 C 610 211, 614 231, 612 252" fill="none" stroke="#8a8272" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 6"/>
+<text x="56" y="288" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">app.jar</text>
+<path d="M112 259 C 231 256, 333 261, 452 258 C 454 275, 453 289, 451 306 C 333 308, 231 304, 113 307 C 110 289, 111 275, 112 259 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="282" y="289" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#8a8272" text-anchor="middle">없음</text>
+<path d="M460 259 C 511 256, 555 261, 606 258 C 608 275, 607 289, 605 306 C 555 308, 511 304, 461 307 C 458 289, 459 275, 460 259 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="533" y="289" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">A의 파일</text>
+<path d="M614 259 C 639 256, 661 261, 686 258 C 688 275, 687 289, 685 306 C 661 308, 639 304, 615 307 C 612 289, 613 275, 614 259 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="650" y="289" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">B의 파일</text>
+<rect class="fm-mo jjam42a-veil" x="109" y="54" width="582" height="258" fill="#fdfaf3"/>
+<g class="jjam42a-mid">
+<path d="M304 50 C 302 102, 306 154, 304 206" fill="none" stroke="#e5a33c" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="4 6"/>
+<text x="304" y="226" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18" text-anchor="middle">둘 다 확인을 마침</text>
+</g>
+<path class="fm-mo jjam42a-now" d="M109 28 C 110 120, 108 220, 109 314" fill="none" stroke="#b3502f" stroke-width="2.4" stroke-linecap="round"/>
+<text class="jjam42a-end" x="350" y="356" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f" text-anchor="middle">A도 성공했는데 A의 파일은 남지 않아요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 1. 확인할 때는 A와 B 모두 파일이 없다고 봤지만, 나중에 rename한 쪽이 먼저 놓인 파일을 덮어써요.</div>
+<p><span class="obsv-mark">확인과 이름 붙이기가 서로 다른 호출이라 그 사이에 다른 프로그램이 끼어들 수 있어요.</span> 확인할 때 파일이 없었다고 해서 <code>rename</code>할 때까지 없으리라는 보장은 없고, 그사이 파일이 생겼으면 <code>rename</code>하면서 그 파일을 덮어쓰게 돼요. 그림 1은 A가 먼저 이름을 붙인 경우를 그린 거예요. 실험에서는 둘 다 성공한 횟수만 세고, 둘 중 어느 쪽 내용이 남았는지는 기록하지 않았어요.</p>
+<p>실제로도 이렇게 자주 겹치는지는 이 실험으로 알 수 없어요. 둘 다 확인을 마칠 때까지 기다렸다가 <code>rename</code>하도록 맞춰 놓고 돌렸으니까요.</p>
+
+<h2>3. O_EXCL로 바로 만들면 한쪽만 성공하지만, 쓰다가 죽으면 반쪽짜리 파일이 남아요</h2>
+<p>확인과 만들기를 호출 하나로 합치면 끼어들 틈이 없어져요. 파일을 열 때 <code>O_CREAT</code>과 <code>O_EXCL</code>을 함께 주면 돼요. <a href="https://man7.org/linux/man-pages/man2/open.2.html">open 문서</a>를 보면 이렇게 열었을 때는 파일을 새로 만드는 경우에만 성공하고, 같은 이름이 이미 있으면 <code>EEXIST</code>로 실패해요. 파일을 열면 커널이 파일 디스크립터(fd)라는 번호를 하나 주는데, 아래 코드에서는 이 번호로 파일을 가리켜 내용을 써요.</p>
+<div class="obsv-code">fd = os.open(final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+# 열린 fd에 내용을 쓴다</div>
+<p>이렇게 바꾸니 200번 모두 한쪽만 성공했고 성공한 쪽의 내용이 그대로 남아 있었어요. 진 쪽은 오류를 받으니까 자기 파일을 못 놓았다는 것도 알 수 있어요.</p>
+<p>그런데 이렇게 하면 내용을 쓰기도 전에 최종 이름부터 생겨요. 절반을 쓴 순간 프로세스를 강제로 죽였더니 50%만 채워진 <code>app.jar</code>가 남았어요. 다시 설치하려고 해도 이름이 이미 있으니 <code>EEXIST</code>로 막혔고요. 누군가 이 파일을 지워 줘야 설치를 다시 할 수 있어요.</p>
+<p>1절의 <code>rename</code>과 나란히 놓고 보면 지켜야 할 조건이 두 가지로 나뉘어요.</p>
+<ul>
+<li><b>덮어쓰지 않기</b>: 최종 이름에 이미 무언가 있으면 실패해야 해요.</li>
+<li><b>다 쓴 파일만 보이기</b>: 최종 이름이 보인다면 내용도 끝까지 들어 있어야 해요.</li>
+</ul>
+<p><span class="obsv-mark"><code>rename</code>으로는 뒤의 조건만, <code>O_EXCL</code>로 바로 쓰는 방법으로는 앞의 조건만 지킬 수 있어요.</span> 기존 파일을 지켜야 하는 설치 코드라면 둘 다 필요해요.</p>
+
+<h2>4. 내용부터 다 쓰고, 이미 있으면 실패하는 호출로 이름을 붙여요</h2>
+<p>두 조건을 함께 지키려면 내용을 쓰는 일과 이름 붙이는 일을 나눠야 해요. 최종 이름과 같은 폴더에 임시 파일을 만들어 내용을 다 쓴 다음, 이름이 이미 있으면 실패하는 호출로 최종 이름을 붙이면 돼요.</p>
+<div class="obsv-fig">
+<svg class="fm" viewBox="0 0 700 400" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="O_EXCL로 최종 이름에 바로 쓰다가 절반에서 죽으면 50%짜리 app.jar가 남고, 임시 파일에 쓰다가 죽으면 link로 이름을 붙이기 전이라 app.jar 없이 임시 파일만 남아요.">
+<defs><marker id="jjam42-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<text x="40" y="36" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">O_EXCL로 app.jar를 바로 열어 쓰기</text>
+<path d="M40 55 C 138 52, 222 57, 320 54 C 322 71, 321 85, 319 102 C 222 104, 138 100, 41 103 C 38 85, 39 71, 40 55 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path class="jjam42b-fill" d="M40 55 C 89 52, 131 57, 180 54 C 182 71, 181 85, 179 102 C 131 104, 89 100, 41 103 C 38 85, 39 71, 40 55 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="110" y="83" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">app.jar</text>
+<text x="250" y="84" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272" text-anchor="middle">나머지 절반</text>
+<g class="fm-4">
+<path d="M180 49 C 178 71, 182 92, 180 114" fill="none" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
+<text x="180" y="136" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">여기서 강제 종료</text>
+</g>
+<g class="fm-5">
+<path d="M470 47 C 544 44, 606 49, 680 46 C 682 71, 681 93, 679 118 C 606 120, 544 116, 471 119 C 468 93, 469 71, 470 47 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="575" y="77" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">50%짜리 app.jar가 남음</text>
+<text x="575" y="103" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">다시 설치하면 EEXIST</text>
+</g>
+<path d="M30 172 C 243 169, 457 175, 670 172" fill="none" stroke="#d8cfba" stroke-width="2" stroke-linecap="round" stroke-dasharray="8 8"/>
+<text x="40" y="214" font-family="'Nanum Pen Script', cursive" font-size="22" fill="#3d3a34" text-anchor="start">임시 파일에 다 쓰고 link로 이름 붙이기</text>
+<path d="M40 233 C 138 230, 222 235, 320 232 C 322 249, 321 263, 319 280 C 222 282, 138 278, 41 281 C 38 263, 39 249, 40 233 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<path class="jjam42b-fill" d="M40 233 C 89 230, 131 235, 180 232 C 182 249, 181 263, 179 280 C 131 282, 89 278, 41 281 C 38 263, 39 249, 40 233 Z" fill="#f1f5fa" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="110" y="261" font-family="Menlo, monospace" font-size="13" fill="#3d3a34" text-anchor="middle">.tmp-...</text>
+<text x="250" y="262" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272" text-anchor="middle">나머지 절반</text>
+<g class="fm-4">
+<path d="M180 227 C 178 249, 182 270, 180 292" fill="none" stroke="#e5533c" stroke-width="2.6" stroke-linecap="round"/>
+<text x="180" y="314" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">여기서 강제 종료</text>
+</g>
+<path d="M326 256 C 339 253, 351 259, 364 256" fill="none" stroke="#8a8272" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 5" marker-end="url(#jjam42-arr2)"/>
+<text x="345" y="244" font-family="Menlo, monospace" font-size="12" fill="#8a8272" text-anchor="middle">link</text>
+<path d="M370 233 C 395 230, 417 235, 442 232 C 444 249, 443 263, 441 280 C 417 282, 395 278, 371 281 C 368 263, 369 249, 370 233 Z" fill="#fffdf7" stroke="#8a8272" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<text x="406" y="261" font-family="Menlo, monospace" font-size="13" fill="#8a8272" text-anchor="middle">app.jar</text>
+<text class="fm-4" x="388" y="314" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#8a8272" text-anchor="middle">link 전에 죽음</text>
+<g class="fm-7">
+<path d="M470 225 C 544 222, 606 227, 680 224 C 682 249, 681 271, 679 296 C 606 298, 544 294, 471 297 C 468 271, 469 249, 470 225 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="575" y="255" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#2e6b41" text-anchor="middle">app.jar 없음, 임시 파일 1개</text>
+<text x="575" y="281" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="middle">다시 설치하면 성공</text>
+</g>
+<text class="fm-8" x="350" y="372" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f" text-anchor="middle">이름을 나중에 붙이면 쓰다 만 app.jar가 보이지 않아요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 2. 똑같이 절반을 쓰고 죽어도 최종 이름을 언제 붙이느냐에 따라 남는 것이 달라요.</div>
+<p>가장 단순한 건 <code>link()</code>예요. 실험 코드에서 필요한 줄만 추려 이어 봤어요.</p>
+<div class="obsv-code">fd, path = tempfile.mkstemp(prefix=".tmp-", dir=folder)  # 최종 이름과 같은 폴더
+try:
+    write(fd, data)          # 내용을 다 쓰고 fsync로 디스크까지 내린다
+finally:
+    os.close(fd)
+
+try:
+    os.link(path, final)     # final이 이미 있으면 EEXIST로 실패한다
+finally:
+    os.unlink(path)          # 임시 이름을 지운다</div>
+<p><a href="https://docs.python.org/3/library/tempfile.html#tempfile.mkstemp"><code>mkstemp</code></a>로 만든 파일은 만든 사용자만 읽고 쓸 수 있는데(<code>0600</code>), <code>link</code>로 이름을 붙이면 이 권한이 최종 파일에도 그대로 남아요. 다른 계정이 읽어야 하는 파일이라면 <code>fd</code>를 닫기 전에 <code>os.fchmod</code>로 권한을 맞춰 두세요.</p>
+<p><code>link</code>는 새 이름이 이미 있으면 덮어쓰지 않고 <code>EEXIST</code>로 실패한다고 <a href="https://man7.org/linux/man-pages/man2/link.2.html">문서</a>에 적혀 있어요(“If newpath exists, it will not be overwritten”). 다만 두 이름이 서로 다른 파일시스템에 있으면 <code>EXDEV</code>가 나고, 같은 파일시스템이라도 마운트한 곳이 다르면 마찬가지예요. 그래서 임시 파일을 <code>/tmp</code> 같은 곳이 아니라 최종 이름과 같은 폴더에 만들어요.</p>
+<p>파일시스템이 하드 링크를 지원하지 않을 수도 있는데, 그러면 Linux에서는 <code>EPERM</code>이 나요. 이때 <code>rename</code>으로 넘어가면 1절처럼 기존 파일을 덮어쓸 수 있으니, 기존 파일을 그대로 둔 채 실패로 끝내는 편이 안전해요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: 하드 링크 (hard link)</div>
+  이미 있는 파일에 이름을 하나 더 붙인 거예요. 두 이름이 같은 파일을 가리키니까 임시 이름을 지워도 최종 이름으로 계속 읽을 수 있어요.
+</div>
+<p><code>link</code> 말고도 Linux와 macOS에서 쓸 수 있는 비슷한 호출 세 가지를 더 돌려 봤어요. 예제에서는 파이썬에서 C 함수를 부를 때 쓰는 표준 모듈 <code>ctypes</code>로 셋 다 불렀어요.</p>
+<ul>
+<li><b>Linux의 <code>renameat2</code></b>: <code>RENAME_NOREPLACE</code>를 주면 새 이름의 파일이 이미 있을 때 덮어쓰지 않고 오류를 내요. 파일시스템이 지원해야 하고, 지원하지 않으면 <code>EINVAL</code>이 나요(<a href="https://man7.org/linux/man-pages/man2/rename.2.html">rename 문서</a>).</li>
+<li><b>macOS의 <code>renamex_np</code></b>: <code>RENAME_EXCL</code>을 주면 대상이 이미 있을 때 <code>EEXIST</code>가 나요. 이것도 지원하는 파일시스템에서만 돼요(macOS에서 <code>man 2 renamex_np</code>).</li>
+<li><b>macOS의 <code>clonefile</code></b>: 임시 파일을 복제해서 최종 이름으로 새 파일을 만들어요. 대상 이름이 없어야 성공해요. 문서에는 원자적 호출이라서 새 파일이 온전히 만들어지거나 아예 만들어지지 않는다고 나와요(<code>man 2 clonefile</code>).</li>
+</ul>
+<p>지금까지 나온 방법을 모두 돌린 결과예요. 같은 방법은 어느 파일시스템에서 돌려도 결과가 같아서 한 줄로 묶었어요. 맨 아래 줄은 5절에서 설명할게요.</p>
+<div role="region" aria-label="최종 이름을 붙이는 방법 여덟 가지를 돌린 결과" tabindex="0" style="max-width:100%;overflow-x:auto;margin:12px 0 26px"><table data-jjam-table="1" style="border-collapse:collapse;width:100%;min-width:760px;margin:0;font-size:15px;line-height:1.55;color:#3d3a34;background:#fffdf7">
+<thead><tr><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">방법</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">이미 파일이 있음</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">둘이 동시에</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">절반 쓰고 강제 종료</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">그 뒤 다시 설치</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">돌린 곳</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>rename</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;"><b>새 파일로 바뀜</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;"><b>둘&nbsp;다&nbsp;성공<br>200번</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS, OverlayFS,<br>ext4, tmpfs</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">확인하고 <code>rename</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;"><b>둘&nbsp;다&nbsp;성공<br>200번</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS, OverlayFS,<br>ext4, tmpfs</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>O_EXCL</code>로 바로 쓰기</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;"><b>최종 이름에<br>50%짜리 파일</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fbeee7;color:#b3502f;"><b>EEXIST로 실패</b></td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS, OverlayFS,<br>ext4, tmpfs</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>link</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS, OverlayFS,<br>ext4, tmpfs</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>renameat2</code><br>RENAME_NOREPLACE</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">OverlayFS,<br>ext4, tmpfs</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>renamex_np</code><br>RENAME_EXCL</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>clonefile</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#fdf3dd;color:#8a5a10;">최종 이름 없음,<br>임시 파일 1개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">APFS</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;"><code>O_TMPFILE</code><br>+ <code>linkat</code></th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">기존 그대로</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">한쪽만&nbsp;성공<br>200번</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">최종 이름 없음,<br>임시 파일 0개</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;color:#2e6b41;">성공</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">OverlayFS,<br>ext4, tmpfs</td></tr>
+</tbody>
+</table></div>
+<p>표에서 <code>link</code>와 그 아래 네 방법은 기존 파일을 그대로 뒀고, 둘이 겹쳐도 200번 모두 한쪽만 성공했어요. 그때마다 성공한 쪽의 내용이 온전히 남아 있었고요. 절반을 쓰고 죽었을 때는 최종 이름으로 된 파일이 없어서 바로 다시 설치할 수 있었어요. 다만 <code>link</code>와 <code>renameat2</code>, <code>renamex_np</code>, <code>clonefile</code>은 쓰다가 죽으면 임시 파일이 하나 남아요.</p>
+
+<h2>5. O_TMPFILE을 쓰면 쓰다가 죽어도 임시 파일이 남지 않아요</h2>
+<p>설치가 여러 번 끊기면 임시 파일도 그만큼 쌓일 수 있어요. Linux에서는 처음부터 이름이 없는 파일을 만들면 이 문제를 피할 수 있어요. <code>O_TMPFILE</code>로 만든 파일은 이름을 붙이지 않고 닫으면 내용도 함께 사라지거든요(<a href="https://man7.org/linux/man-pages/man2/open.2.html">open 문서</a>). 프로세스가 죽으면 열어 둔 파일도 닫히니까 치울 것이 없어요.</p>
+<div class="obsv-code">folder = os.open(os.path.dirname(final), os.O_RDONLY | os.O_DIRECTORY)
+fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o644, dir_fd=folder)  # 이름이 없는 파일
+write(fd, data)
+os.link(f"/proc/self/fd/{fd}", os.path.basename(final),
+        dst_dir_fd=folder, follow_symlinks=True)                   # linkat을 부른다</div>
+<p>파일을 닫는 줄은 빼고 옮겼어요. 내용을 다 쓴 뒤에 <code>link</code>처럼 하드 링크를 만드는 <code>linkat</code>으로 최종 이름을 붙이는데, 임시 이름이 없으니 원본은 <code>/proc/self/fd/번호</code>로 가리켜요. 그래서 <code>/proc</code>을 볼 수 없는 환경에서는 이 코드를 쓸 수 없어요.</p>
+<div class="obsv-term">
+  <div class="obsv-tt">📖 용어: /proc/self/fd</div>
+  Linux에서는 지금 프로세스가 열어 둔 파일을 <code>/proc/self/fd/번호</code>라는 경로로도 찾을 수 있어요. 번호 자리에 파일 디스크립터를 넣으면 이름이 없는 파일도 가리킬 수 있어요.
+</div>
+<p>OverlayFS와 ext4, tmpfs에서 돌려 보니 200번 모두 한쪽만 성공했어요. 절반을 쓰고 강제로 죽였을 때는 최종 이름도, 임시 파일도 없었어요. open 문서에서도 <code>O_TMPFILE</code>의 주된 쓰임새를 두 가지 꼽는데, 그중 하나가 이름 없는 파일에 내용을 다 채운 뒤 완성된 상태로 이름을 붙이는 거예요.</p>
+<div class="obsv-callout">
+  <div class="obsv-ct">⚠️ os.link에 dir_fd를 넘기지 않으면 EXDEV가 나요</div>
+  위 코드에서 <code>dst_dir_fd</code>를 빼고 불러 보니 <code>EXDEV</code>(Invalid cross-device link)로 실패했어요. 같은 폴더에 만든 파일인데도 서로 다른 파일시스템이라고 나온 거예요. <code>dst_dir_fd</code>나 <code>src_dir_fd</code>를 넘기면 성공했고요. Python 3.12.15에서 확인했어요.<br><br>
+  <a href="https://github.com/python/cpython/blob/v3.12.15/Modules/posixmodule.c#L4155-L4163">같은 버전의 CPython 소스</a>를 보면 둘 중 하나를 넘기거나 <code>follow_symlinks</code>를 끌 때만 <code>linkat</code>을 부르고, 아니면 <code>link</code>를 불러요. Linux의 <code>link</code>는 <code>/proc</code> 안의 링크가 가리키는 파일을 찾아가지 않고 그 링크 자체에 새 이름을 붙이려고 해서 이런 오류가 나요. <code>follow_symlinks=True</code>만 적어서는 달라지지 않아요.
+</div>
+<p><code>O_TMPFILE</code>도 파일시스템이 지원해야 쓸 수 있고, 지원하지 않으면 <code>EOPNOTSUPP</code>가 나요. 짬통의 설치 도구를 만들 때도 OverlayFS에서 <code>O_TMPFILE</code>이 거절된 적이 있어요.</p>
+
+<h2>6. 설치 도구는 운영체제마다 다른 호출로 이름을 붙여요</h2>
+<p>짬통의 설치 도구는 환경마다 이렇게 최종 이름을 붙여요.</p>
+<div role="region" aria-label="짬통 설치 도구가 운영체제마다 최종 이름을 붙이는 방법" tabindex="0" style="max-width:100%;overflow-x:auto;margin:12px 0 26px"><table data-jjam-table="1" style="border-collapse:collapse;width:100%;min-width:620px;margin:0;font-size:15px;line-height:1.55;color:#3d3a34;background:#fffdf7">
+<thead><tr><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">환경</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">내용을 먼저 쓰는 곳</th><th scope="col" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">최종 이름을 붙이는 호출</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">macOS APFS</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">따로 만든 확인용 파일.<br>승인한 바이트와 대조한 뒤 복제해 후보 파일을 만들고 다시 대조</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>fclonefileat</code>로 후보를 최종 이름으로 복제</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">Linux</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>O_TMPFILE</code>로 만든 이름 없는 파일.<br>지원하지 않으면 <code>O_EXCL</code>을 주고 임의의 이름으로 만든 파일</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">열어 둔 파일을 <code>/proc/self/fd</code>로 가리켜 하드 링크</td></tr>
+<tr><th scope="row" style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;background:#f1e9d4;font-weight:700;">Windows NTFS</th><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;">새로 만들어 열어 둔 임시 파일</td><td style="padding:9px 10px;text-align:left;vertical-align:middle;word-break:keep-all;border:1px solid #dbd3bd;"><code>NtSetInformationFile</code>로 이름 변경.<br><code>ReplaceIfExists</code>는 0</td></tr>
+</tbody>
+</table></div>
+<p>APFS에서 쓰는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L862-L873"><code>fclonefileat</code></a>은 4절의 <code>clonefile</code>과 같은 계열이고, 원본을 경로 대신 열어 둔 파일로 받아요. Windows NTFS에서는 열어 둔 임시 파일의 이름을 바꾸면서 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L1273-L1276"><code>ReplaceIfExists</code> 자리에 0을 넣어요</a>. 이 값이 0(FALSE)이면 대상이 이미 있을 때 이름을 바꾸지 않고 실패해요(<a href="https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information">Microsoft 문서</a>). 도구는 이때 나오는 오류 80(<code>ERROR_FILE_EXISTS</code>)과 183(<code>ERROR_ALREADY_EXISTS</code>)을 ‘이미 있음’으로 처리해요.</p>
+<p>어느 환경이든 최종 이름이 이미 있으면 기존 것을 그대로 두고 <code>output-exists</code>라는 사유를 출력하며 멈춰요. 내용을 쓰기 전에도 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L733-L739">최종 이름이 이미 있는지 확인</a>하는데, 그 자리에 있는 게 다른 경로를 가리키는 심볼릭 링크면 <code>output-symlink</code>라는 사유로 따로 알려요. 하지만 이 확인만으로는 2절처럼 뒤늦게 끼어드는 프로그램을 막지 못해요. 그래서 마지막 호출도 이름이 이미 있으면 실패하게 해 뒀어요.</p>
+<p>Linux와 macOS에서는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L742-L749"><code>lib</code>에 잠금도 걸어요</a>. 같은 도구를 동시에 실행하면 잠금을 못 얻은 쪽이 <code>output-busy</code>라는 사유로 멈춰요. 그러니 두 환경에서 최종 이름이 겹치는 건 따로 만든 배포 스크립트처럼 이 잠금을 확인하지 않는 프로그램이 같은 이름으로 파일을 놓으려 할 때예요. <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L1244-L1283">Windows 쪽 코드</a>에는 이 잠금이 없어서, 같은 도구끼리 겹쳐도 마지막 이름 변경에서 막아야 해요.</p>
+
+<h3>OverlayFS에서 O_TMPFILE이 거절돼서 이름 있는 임시 파일도 쓰게 했어요</h3>
+<p>2026년 12월 29일에 병합한 <a href="https://github.com/DDINGJOO/JJAM-TONG/pull/392">PR #392</a>로 Linux를 지원할 때는 <code>O_TMPFILE</code>만 썼는데, Linux 6.8의 OverlayFS 쓰기 계층에서는 이름 없는 임시 파일을 만들지 못했어요. 이럴 때 도구가 이 환경은 지원하지 않는다고 알리고 기존 파일을 그대로 두는지까지 확인한 다음 병합했어요. 오류 원문은 남겨 두지 않아서 어떤 오류 코드였는지는 지금 알 수 없어요.</p>
+<p>같은 날 병합한 <a href="https://github.com/DDINGJOO/JJAM-TONG/pull/394">PR #394</a>에서는 <code>O_TMPFILE</code>이 안 될 때 임의의 이름으로 임시 파일을 만드는 방법을 더했어요. 이 PR의 OverlayFS 시험은 통과했지만, 그때 <code>O_TMPFILE</code>과 이름 있는 임시 파일 가운데 어느 쪽을 썼는지는 PR에 적혀 있지 않아요. 어떤 오류일 때 넘어갈지는 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L997-L1012">코드</a>에 정해 뒀어요.</p>
+<div class="obsv-code">try:
+    fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=lib_fd)
+except OSError as exc:
+    if exc.errno not in (errno.EINVAL, errno.EISDIR, errno.EOPNOTSUPP, errno.ENOSYS):
+        raise
+# 여기까지 왔는데 fd가 없으면 임의의 이름에 O_CREAT | O_EXCL로 임시 파일을 만든다</div>
+<p>마지막 주석은 뒤에 이어지는 코드를 한 줄로 줄인 거예요. 괄호 안의 네 오류가 아니면 그대로 실패해요. <code>EOPNOTSUPP</code>는 파일시스템이, <code>EISDIR</code>은 커널이 <code>O_TMPFILE</code>을 지원하지 않을 때 나와요(<a href="https://man7.org/linux/man-pages/man2/open.2.html">open 문서</a>). 이 문서에서 <code>EINVAL</code>과 <code>ENOSYS</code>를 <code>O_TMPFILE</code> 미지원 오류로 설명하지는 않지만, 도구에서는 이 둘이 나와도 지원하지 않는 것으로 봐요. 특히 <code>EINVAL</code>은 인자가 잘못됐을 때도 나오니, 이 목록만으로 지원하지 않는 경우를 정확히 가려낼 수는 없어요. 문서에는 커널이 지원하는지 보려면 <code>ENOENT</code>도 확인하라고 나오는데 이 목록에는 빠져 있어요.</p>
+<p>권한이 거절된 건 지원 여부와 상관없는 문제라 다른 방법으로 다시 해 보지 않아요.</p>
+<div class="obsv-fig">
+<svg class="fm fm-long" viewBox="0 0 700 392" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:700px;height:auto;" role="img" aria-label="O_TMPFILE이 되면 이름 없는 임시 파일을 쓰고, 지원하지 않는다는 오류면 임의의 이름으로 임시 파일을 만들어요. 권한 거절 같은 다른 오류면 그대로 실패해요. 두 임시 파일 모두 바이트를 확인한 뒤 하드 링크로 최종 이름을 붙여요.">
+<defs><marker id="jjam42-arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 C 4 3, 6 4, 8.5 5 C 6 6, 4 7, 1 8.5" fill="none" stroke="#3d3a34" stroke-width="1.6" stroke-linecap="round"/></marker></defs>
+<path d="M20 157 C 72 154, 116 159, 168 156 C 170 176, 169 192, 167 212 C 116 214, 72 210, 21 213 C 18 192, 19 176, 20 157 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="94" y="181" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">O_TMPFILE로</text>
+<text x="94" y="203" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">임시 파일 만들기</text>
+<g class="jjam42c-ok">
+<path d="M128 150 C 181 121, 233 101, 286 72" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam42-arr3)"/>
+<text x="186" y="96" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#2e6b41" text-anchor="middle">됨</text>
+</g>
+<g class="jjam42c-no">
+<path d="M174 184 C 211 181, 249 187, 286 184" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam42-arr3)"/>
+<text x="229" y="172" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#c07f18" text-anchor="middle">지원 안 함</text>
+</g>
+<g class="jjam42c-err">
+<path d="M128 218 C 181 242, 233 274, 286 298" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam42-arr3)"/>
+<text x="166" y="284" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">권한 거절 등</text>
+<text x="166" y="306" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#b3502f" text-anchor="middle">다른 오류</text>
+</g>
+<g class="jjam42c-anon">
+<path d="M292 43 C 354 40, 408 45, 470 42 C 472 60, 471 74, 469 92 C 408 94, 354 90, 293 93 C 290 74, 291 60, 292 43 Z" fill="#fffdf7" stroke="#5a9e6f" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="381" y="74" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#3d3a34" text-anchor="middle">이름 없는 임시 파일</text>
+</g>
+<g class="jjam42c-named">
+<path d="M292 157 C 354 154, 408 159, 470 156 C 472 176, 471 192, 469 212 C 408 214, 354 210, 293 213 C 290 192, 291 176, 292 157 Z" fill="#fdf3dd" stroke="#e5a33c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="381" y="181" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">임의의 이름 + O_EXCL로</text>
+<text x="381" y="203" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">만든 임시 파일</text>
+</g>
+<g class="jjam42c-fail">
+<path d="M292 275 C 354 272, 408 277, 470 274 C 472 292, 471 306, 469 324 C 408 326, 354 322, 293 325 C 290 306, 291 292, 292 275 Z" fill="#fbeee7" stroke="#e5533c" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="381" y="306" font-family="'Nanum Pen Script', cursive" font-size="21" fill="#b3502f" text-anchor="middle">그대로 실패</text>
+</g>
+<path class="jjam42c-anon" d="M476 72 C 496 80, 516 98, 536 106" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam42-arr3)"/>
+<path class="jjam42c-named" d="M476 180 C 496 166, 516 160, 536 146" fill="none" stroke="#3d3a34" stroke-width="2.2" stroke-linecap="round" marker-end="url(#jjam42-arr3)"/>
+<g class="jjam42c-link">
+<path d="M542 91 C 591 88, 633 93, 682 90 C 684 116, 683 138, 681 164 C 633 166, 591 162, 543 165 C 540 138, 541 116, 542 91 Z" fill="#fffdf7" stroke="#4a7fb5" stroke-width="2.4" stroke-linejoin="round"/>
+<text x="612" y="121" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">바이트를 확인하고</text>
+<text x="612" y="145" font-family="'Nanum Pen Script', cursive" font-size="20" fill="#3d3a34" text-anchor="middle">하드 링크</text>
+<text x="612" y="192" font-family="'Nanum Pen Script', cursive" font-size="19" fill="#8a8272" text-anchor="middle">이름이 이미 있으면</text>
+<text x="612" y="212" font-family="Menlo, monospace" font-size="13" fill="#8a8272" text-anchor="middle">output-exists</text>
+</g>
+<circle class="fm-mo jjam42c-dot1" r="7" fill="#5a9e6f"/>
+<circle class="fm-mo jjam42c-dot2" r="7" fill="#e5a33c"/>
+<circle class="fm-mo jjam42c-dot3" r="7" fill="#b3502f"/>
+<text class="jjam42c-end" x="350" y="368" font-family="'Nanum Pen Script', cursive" font-size="24" fill="#b3502f" text-anchor="middle">지원하지 않는다는 오류일 때만 다른 방법으로 넘어가요</text>
+</svg>
+</div>
+<div class="obsv-figcap">그림 3. 어느 임시 파일을 쓰든 바이트를 확인한 다음 하드 링크로 최종 이름을 붙여요.</div>
+<p>이름 있는 임시 파일로 넘어가도 <a href="https://github.com/DDINGJOO/JJAM-TONG/blob/512ef57/jjamtong/tools/build_inventory/sdk_artifact_receipt.py#L1063-L1068">최종 이름을 붙일 때</a>는 임시 이름을 쓰지 않고, 바이트를 확인한 뒤 계속 열어 둔 파일을 <code>/proc/self/fd</code>로 가리켜요. 4절처럼 임시 이름으로 연결해도 덮어쓰기는 막을 수 있어요. 다만 확인을 마친 뒤에 누가 그 이름의 파일을 바꿔 놓으면 모르고 연결할 수 있어요. 짬통은 바이트를 확인한 바로 그 파일을 놓아야 하니까 열어 둔 파일을 가리키게 했어요.</p>
+<p>어느 임시 파일을 쓰든 마지막에는 하드 링크가 필요해요. 그러니 하드 링크를 지원하지 않는 파일시스템에서는 이름 있는 임시 파일로 넘어가도 설치할 수 없어요.</p>
+<p>이번 예제를 돌린 Linux 6.12의 OverlayFS에서는 <code>O_TMPFILE</code>을 쓸 수 있었어요. 같은 OverlayFS인데 결과가 달랐던 이유가 커널 버전인지 다른 설정인지는 확인하지 못했어요. 그래서 파일시스템 이름만 보고 지원 여부를 판단하기보다 이름 없는 파일을 직접 만들어 보고, <span class="obsv-mark">지원하지 않는다는 오류가 날 때만 다른 방법으로 넘어가는 편이 안전해요.</span></p>
+
+<h3>NTFS는 CI 결과까지만 확인했어요</h3>
+<p>4절의 비교는 NTFS에서 돌리지 않았어요. NTFS에서 확인한 건 Windows Server 2022와 JDK 21로 돌린 CI 기록이 전부예요. 실행 기록은 <a href="https://github.com/DDINGJOO/JJAM-TONG/pull/394">PR #394</a>의 「검증과 한계」에 링크로 남겨 뒀어요. 시험 12건이 통과했는데, 그 가운데 두 건이 이 글의 질문과 관련이 있어요.</p>
+<ul>
+<li><a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b17bcba0c07825fde13ca8418774e83790852fb8/tests/test_sdk_jar_attach.py#L454-L460">같은 JAR을 설치하는 작업 두 개</a>를 스레드 두 개로 함께 실행했더니 하나는 설치됨(<code>ATTACHED</code>), 하나는 거절됨(<code>RESTRICTED</code>)으로 끝났고, 최종 파일의 바이트는 승인한 JAR과 같았어요.</li>
+<li><a href="https://github.com/DDINGJOO/JJAM-TONG/blob/b17bcba0c07825fde13ca8418774e83790852fb8/tests/test_sdk_jar_attach.py#L447-L452">최종 이름 자리에 폴더가 이미 있으면</a> 설치가 거절되고 그 안에 있던 파일도 그대로 남았어요.</li>
+</ul>
+<p>첫 번째 시험에서는 두 작업을 함께 시작하게만 했어요. 먼저 끝난 쪽이 놓은 파일을 보고 나머지 하나가 쓰기 전 확인에서 멈췄을 수도 있어서, 두 작업이 이름을 붙이는 순간까지 겹쳤는지는 이 시험으로 알 수 없어요.</p>
+
+<h2>7. 이렇게 설치해도 나중에 파일이 바뀌거나 전원이 꺼지는 경우까지는 보장하지 못해요</h2>
+<p>3절에서 나눈 두 조건이 지켜지는지는 예제로 세 가지 경우만 확인했어요. 최종 이름에 이미 파일이 있을 때, 두 프로세스가 동시에 이름을 붙일 때, 파일을 쓰다가 강제로 죽었을 때예요. 여기까지 해도 막지 못하거나 확인하지 못한 일이 남아요.</p>
+<ul>
+<li><b>설치한 뒤의 변경</b>: 짬통이 macOS에 설치한 최종 JAR에는 변경을 막는 불변 플래그가 붙지만, Linux와 Windows에서는 설치가 끝난 뒤 소유자가 파일을 바꾸거나 지우는 걸 막지 않아요. 그래서 짬통 설치 안내에는 실행할 때마다 JAR의 지문(SHA-256)이 승인한 값과 같은지 다시 확인하라고 적었어요.</li>
+<li><b>전원이 꺼질 때</b>: 예제에서는 프로세스를 강제로 죽인 경우만 봐서, 전원이 꺼져도 결과가 같은지는 알 수 없어요.</li>
+<li><b>이름을 붙인 직후에 죽을 때</b>: <code>link</code>로 최종 이름을 붙이고 임시 이름을 지우기 전에 죽는 경우는 돌려 보지 않았어요.</li>
+<li><b>네트워크 파일시스템</b>: NFS나 Windows 네트워크 드라이브에서는 시험하지 않아서 어떻게 되는지 몰라요.</li>
+</ul>
+<div class="obsv-callout">
+  <div class="obsv-ct">💡 남은 임시 파일은 확인하고 지워요</div>
+  짬통 설치 안내에는 Linux에서 설치 도구가 강제로 종료되고 <code>.sdk-*.tmp</code>가 남았다면, 설치를 더 진행하지 말고 이 파일의 소유자와 내용을 확인한 다음 정리하라고 적어 뒀어요. 직접 만든 설치 도구에서도 이름만 보고 지우면 다른 설치가 한창 쓰고 있는 임시 파일을 지울 수 있어요.
+</div>
+<p>예제 코드를 설치 도구로 그대로 가져다 쓰지는 마세요. 이름을 붙이는 방법만 비교하려고 만든 거라 폴더와 권한을 확인하고 바이트를 다시 읽어 대조하는 과정이 빠져 있어요.</p>
+
+<h2>내 설치 코드에는 link부터 써 보고, 환경에 따라 다른 호출을 골라요</h2>
+<ul>
+<li><b>기존 파일을 덮어써도 된다면</b> macOS나 Linux에서는 임시 파일에 쓰고 <code>rename</code>하면 돼요. 파이썬 코드를 Windows에서도 돌린다면 <code>os.rename()</code> 대신 <a href="https://docs.python.org/3/library/os.html#os.replace"><code>os.replace()</code></a>를 써요.</li>
+<li><b>덮어쓰면 안 된다면</b> 최종 이름과 같은 폴더에 임시 파일을 만들고 <code>link</code>로 이름을 붙여요. 이번에 돌린 네 파일시스템에서 모두 됐어요.</li>
+<li><b>Linux에서 임시 이름을 따로 지우고 싶지 않다면</b> <code>renameat2</code>에 <code>RENAME_NOREPLACE</code>를 줘요. <code>link</code>는 최종 이름을 붙인 뒤 임시 이름을 지워야 하는데, <code>renameat2</code>는 이름을 옮기는 호출이라 성공하면 지울 임시 이름이 없어요. 이번에 돌린 OverlayFS와 ext4, tmpfs에서 모두 됐어요.</li>
+<li><b>Linux에서 남는 임시 파일까지 줄이고 싶다면</b> <code>O_TMPFILE</code>과 <code>linkat</code>을 먼저 쓰고, 지원하지 않을 때만 이름 있는 임시 파일로 넘어가요.</li>
+<li><b>macOS의 APFS라면</b> <code>renamex_np</code>나 <code>clonefile</code>도 쓸 수 있어요.</li>
+<li><b>Windows의 NTFS라면</b> 대상이 이미 있을 때 실패하는 이름 변경을 써요. 파이썬 문서대로라면 <code>os.rename()</code>이 이때 <code>FileExistsError</code>를 내는데, NTFS에서 직접 돌려 보지는 않았어요. 짬통은 <code>ReplaceIfExists</code>를 0으로 둔 <code>NtSetInformationFile</code>을 써요.</li>
+</ul>
+<p>배포할 서버의 파일시스템에서 무엇이 되는지는 <a href="https://github.com/DDINGJOO/Platform-study/tree/main/labs/project/jjam-tong/42-no-replace">실험 코드</a>로 직접 확인할 수 있어요. macOS나 Linux에서 Python 3.9 이상으로 아래 명령을 실행하면서 시험할 폴더를 넘기면 돼요.</p>
+<div class="obsv-code">python3 claim.py &lt;시험할 폴더&gt;</div>
+<p>방법마다 4절의 표와 같은 항목이 나와요. <code>O_TMPFILE</code>처럼 임시 파일을 만드는 단계에서 거절되면 ‘쓸 수 없음’과 오류 코드가 나오지만, <code>link</code>와 <code>renameat2</code>는 파일시스템이 지원하지 않아도 이 표시가 안 나올 수 있어요. 예제의 첫 시험은 최종 이름에 파일을 미리 둔 채로 하는데, Linux 6.12 소스를 보면 <a href="https://github.com/torvalds/linux/blob/v6.12/fs/namei.c#L4032-L4034"><code>link</code></a>와 <a href="https://github.com/torvalds/linux/blob/v6.12/fs/namei.c#L5125-L5127"><code>renameat2</code></a> 모두 이름이 이미 있는지부터 보고 <code>EEXIST</code>를 내거든요. 그러니 ‘하나만 성공 200번’과 ‘다시 설치하면 성공’이 함께 나오는지까지 보고 판단하세요.</p>
+<p>넘긴 폴더 안에 시험용 폴더를 만들었다가 지우니 쓰기 권한이 필요해요.</p>
+
+<div class="obsv-summary">
+  <div class="obsv-st2">✍️ 오늘의 요약</div>
+  <b>기존 파일을 덮어쓰지 않으면서 새 파일을 원자적으로 만들려면, 같은 폴더의 임시 파일에 내용을 다 쓴 다음 이름이 이미 있으면 실패하는 호출로 최종 이름을 붙여요.</b><br><br>
+  <code>rename</code>은 기존 파일을 바꿔 버리고, 먼저 확인하더라도 그 사이에 다른 프로그램이 끼어들 수 있어요. <code>O_EXCL</code>로 최종 이름에 바로 쓰다가 죽으면 반쪽짜리 파일이 남고요. 내용을 다 쓴 뒤에 <code>link</code>를 쓰거나 <code>O_TMPFILE</code>로 만든 파일에 <code>linkat</code>으로 이름을 붙였을 때는 기존 파일이 그대로 있었고, 쓰다 만 파일이 최종 이름에 남지도 않았어요.<br><br>
+  짬통의 설치 도구는 APFS에서는 <code>fclonefileat</code>, OverlayFS를 포함한 Linux에서는 하드 링크, NTFS에서는 <code>ReplaceIfExists</code>를 0으로 둔 이름 변경으로 최종 이름을 붙여요. 파일시스템이 지원하지 않을 때 쓸 방법도 정해 두되, 권한 거절 같은 다른 오류까지 그 방법으로 넘기지는 마세요.
+</div>
+
+</div>
